@@ -1,0 +1,44 @@
+# 单智能体采集验收样例。在项目已支持的采集字段上定义任务。
+# 录制 10 秒仿真时间：200 个世界步，每一步保存两路观测。
+recording:
+  map: Town12
+  weather: HardRainNight
+  frame_total: 200
+  frame_step: 1
+
+world_settings:
+  synchronous_mode: true
+  fixed_delta_seconds: 0.05
+  substepping: true
+  max_substep_delta_time: 0.01
+  max_substeps: 10
+
+traffic_lights:
+  red_time: 5.0
+  green_time: 5.0
+  yellow_time: 1.0
+
+actors:
+  - name: ego_vehicle
+    type: vehicle.tesla.model3
+    spawn_point: 1
+    sensors:
+      - name: rgb_front
+        type: sensor.camera.rgb
+        image_size_x: 800
+        image_size_y: 600
+        fov: 90.0
+        sensor_tick: 0.05
+        spawn_point: {x: 2.0, y: 0.0, z: 1.5, roll: 0.0, pitch: 0.0, yaw: 0.0}
+      - name: lidar_roof
+        type: sensor.lidar.ray_cast
+        channels: 32
+        range: 50.0
+        points_per_second: 320000
+        rotation_frequency: 20.0
+        sensor_tick: 0.05
+        spawn_point: {x: 0.0, y: 0.0, z: 2.5, roll: 0.0, pitch: 0.0, yaw: 0.0}
+
+other_vehicles:
+  count: 5
+  spawn_points: []

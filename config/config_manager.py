@@ -3,10 +3,13 @@
 Configuration Manager for CARLA Dataset Tools
 Provides unified YAML configuration loading and validation
 """
+import json
+import math
 import os
-import yaml
 from pathlib import Path
 from typing import Dict, Any, Optional
+
+import yaml
 
 
 class ConfigValidationError(Exception):
@@ -14,41 +17,45 @@ class ConfigValidationError(Exception):
     pass
 
 
+def _check_fields(value, allowed, path):
+    if not isinstance(value, dict):
+        raise ConfigValidationError(f"{path} must be a mapping")
+    for key in value:
+        if key not in allowed:
+            raise ConfigValidationError(f"Unknown configuration field {path}.{key}")
+
+
+def _number(value, path, *, minimum=None, integer=False):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ConfigValidationError(f"{path} must be a finite number")
+    if integer and not isinstance(value, int):
+        raise ConfigValidationError(f"{path} must be an integer")
+    if minimum is not None and value < minimum:
+        raise ConfigValidationError(f"{path} must be >= {minimum}")
+
+
+def _check_name(value, path):
+    if (not isinstance(value, str) or not value.strip() or value in ('.', '..')
+            or any(c in value for c in ('/', '\\', '\x00'))):
+        raise ConfigValidationError(f"{path} must be a non-empty directory name")
+
+
+def _check_pose(value, path):
+    _check_fields(value, {'x', 'y', 'z', 'roll', 'pitch', 'yaw'}, path)
+    for key, coord in value.items():
+        _number(coord, f"{path}.{key}")
+
+
 class ConfigManager:
     """Manages loading and validation of YAML configuration files"""
 
-    # Valid sensor types according to CARLA 0.9.16
-    VALID_SENSOR_TYPES = {
-        'sensor.camera.rgb',
-        'sensor.camera.depth',
-        'sensor.camera.semantic_segmentation',
-        'sensor.camera.instance_segmentation',  # Instance segmentation camera
-        'sensor.camera.dvs',                    # Dynamic Vision Sensor (event camera)
-        'sensor.camera.optical_flow',          # Optical flow camera
-        'sensor.lidar.ray_cast',
-        'sensor.lidar.ray_cast_semantic',
-        'sensor.other.radar',
-        'sensor.other.imu',                     # Inertial Measurement Unit
-        'sensor.other.gnss',                    # Global Navigation Satellite System
-        'sensor.other.v2x',                     # V2X CAM sensor (Cooperative Awareness Message)
-        'sensor.other.v2x_custom',              # V2X Custom message sensor
-    }
+    # Attribute names exposed by the packaged 1.0 server (see the catalog's source).
+    SENSOR_ATTRIBUTES = json.loads(
+        Path(__file__).with_name('sensor_attributes_1_0.json').read_text(encoding='utf-8')
+    )['blueprints']
+    VALID_SENSOR_TYPES = set(SENSOR_ATTRIBUTES)
 
-    # Available maps in CARLA 0.9.16
-    VALID_MAPS = {
-        'AnnotationColorLandscape',
-        'Town01', 'Town01_Opt',
-        'Town02', 'Town02_Opt',
-        'Town03', 'Town03_Opt',
-        'Town04', 'Town04_Opt',
-        'Town05', 'Town05_Opt',
-        'Town06', 'Town06_Opt',
-        'Town07', 'Town07_Opt',
-        'Town10HD', 'Town10HD_Opt',
-        'Town11', 'Town12', 'Town13', 'Town15',
-    }
-
-    # Available weather presets in CARLA 0.9.16
+    # Weather presets supported by the profiles.
     VALID_WEATHER_PRESETS = {
         'Default',
         'ClearNoon', 'ClearSunset', 'ClearNight',
@@ -89,6 +96,7 @@ class ConfigManager:
 
         self.profiles_dir = self.config_root / 'profiles'
         self.config = None
+        self.source_bytes = None
 
     def load_profile(self, profile_name: str) -> Dict[str, Any]:
         """
@@ -105,7 +113,7 @@ class ConfigManager:
             ConfigValidationError: If configuration is invalid
         """
         profile_path = self.profiles_dir / f"{profile_name}.yaml"
-        return self.load_config(str(profile_path))
+        return self._load_file(profile_path, apply_env=True)
 
     def load_config(self, config_path: str) -> Dict[str, Any]:
         """
@@ -121,36 +129,26 @@ class ConfigManager:
             FileNotFoundError: If config file doesn't exist
             ConfigValidationError: If configuration is invalid
         """
-        config_path = Path(config_path)
+        return self._load_file(Path(config_path), apply_env=False)
 
-        if not config_path.exists():
-            raise FileNotFoundError(
-                f"Configuration file not found: {config_path}\n"
-                f"Available profiles: {self.list_profiles()}"
-            )
-
-        # Security: Check file size to prevent DoS attacks
-        file_size = os.path.getsize(config_path)
-        if file_size > self.MAX_CONFIG_SIZE:
-            raise ConfigValidationError(
-                f"Configuration file too large: {file_size} bytes "
-                f"(max: {self.MAX_CONFIG_SIZE} bytes / {self.MAX_CONFIG_SIZE // 1024 // 1024}MB)"
-            )
-
+    def _load_file(self, config_path, *, apply_env):
+        self.config = None
+        self.source_bytes = None
+        with config_path.open('rb') as stream:
+            source = stream.read(self.MAX_CONFIG_SIZE + 1)
+        if len(source) > self.MAX_CONFIG_SIZE:
+            raise ConfigValidationError(f"Configuration file too large: {config_path}")
         try:
-            with open(config_path, 'r', encoding='utf-8') as f:
-                config = yaml.safe_load(f)
-        except yaml.YAMLError as e:
-            raise ConfigValidationError(
-                f"Failed to parse YAML configuration: {config_path}\n"
-                f"Error: {e}"
-            )
-
-        # Validate and apply environment variable overrides
-        config = self._apply_env_overrides(config)
+            config = yaml.safe_load(source)
+        except yaml.YAMLError as exc:
+            raise ConfigValidationError(f"Failed to parse YAML configuration {config_path}: {exc}") from exc
+        if not isinstance(config, dict):
+            raise ConfigValidationError(f"{config_path} must contain a configuration mapping")
+        if apply_env and isinstance(config.get('recording'), dict):
+            self._apply_env_overrides(config)
         self._validate_config(config, str(config_path))
-
         self.config = config
+        self.source_bytes = source
         return config
 
     def _apply_env_overrides(self, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -189,6 +187,13 @@ class ConfigManager:
         Raises:
             ConfigValidationError: If validation fails
         """
+        _check_fields(config, self.REQUIRED_KEYS.keys() | {'spectator', 'sensor_templates', 'other_vehicles'},
+                      config_path)
+        optional_fields = {
+            'recording': {'weather'},
+            'world_settings': {'vehicle_stabilization'},
+            'traffic_lights': set(),
+        }
         # Check top-level required sections
         for section, required_keys in self.REQUIRED_KEYS.items():
             if section not in config:
@@ -197,7 +202,8 @@ class ConfigManager:
                 )
 
             # Check required keys in section
-            if isinstance(required_keys, list) and required_keys:
+            if required_keys:
+                _check_fields(config[section], set(required_keys) | optional_fields[section], section)
                 for key in required_keys:
                     if key not in config[section]:
                         raise ConfigValidationError(
@@ -210,50 +216,82 @@ class ConfigManager:
         # Validate world settings
         self._validate_world_settings(config['world_settings'], config_path)
 
+        if config.get('spectator') is not None:
+            _check_pose(config['spectator'], 'spectator')
+            for key in ('x', 'y', 'z'):
+                if key not in config['spectator']:
+                    raise ConfigValidationError(f'spectator.{key} is required')
+        traffic = config['traffic_lights']
+        for key, seconds in traffic.items():
+            _number(seconds, f'traffic_lights.{key}', minimum=0)
+        if 'other_vehicles' in config:
+            traffic = config['other_vehicles']
+            _check_fields(traffic, {'count', 'spawn_points'}, 'other_vehicles')
+            _number(traffic.get('count', 0), 'other_vehicles.count', minimum=0, integer=True)
+            points = traffic.get('spawn_points', [])
+            if not isinstance(points, list):
+                raise ConfigValidationError('other_vehicles.spawn_points must be a list of map indices')
+            for i, point in enumerate(points):
+                _number(point, f'other_vehicles.spawn_points[{i}]', integer=True, minimum=0)
+
         # Validate actors
         self._validate_actors(config['actors'], config_path)
+        self._validate_sampling(config)
+
+    @staticmethod
+    def _validate_sampling(config):
+        # The frame barrier expects every periodic stream on every saved world step.
+        delta = config['world_settings']['fixed_delta_seconds']
+        period = delta * config['recording']['frame_step']
+        for i, actor in enumerate(config['actors']):
+            for j, sensor in enumerate(actor.get('sensors', [])):
+                tick = sensor.get('sensor_tick', 0)
+                path = f'actors[{i}].sensors[{j}].sensor_tick'
+                _number(tick, path, minimum=0)
+                if not config['world_settings']['synchronous_mode'] or tick <= delta:
+                    continue
+                if sensor['type'] in ('sensor.other.v2x', 'sensor.other.v2x_custom'):
+                    continue
+                # A slower sensor must be able to produce all requested saved frames.
+                steps = tick / delta
+                if not math.isclose(steps, round(steps)) or config['recording']['frame_step'] % round(steps):
+                    raise ConfigValidationError(
+                        f'{path} ({tick} seconds) cannot align to a {period}-second recording interval'
+                    )
 
     def _validate_recording_settings(self, recording: Dict[str, Any], config_path: str):
         """Validate recording section"""
-        if recording['frame_total'] <= 0:
-            raise ConfigValidationError(
-                f"frame_total must be > 0 in {config_path}"
-            )
-
-        if recording['frame_step'] <= 0:
-            raise ConfigValidationError(
-                f"frame_step must be > 0 in {config_path}"
-            )
-
-        # Validate map name
+        for key in ('frame_total', 'frame_step'):
+            _number(recording[key], f'recording.{key}', integer=True, minimum=1)
         map_name = recording['map']
-        if not map_name:
-            raise ConfigValidationError(
-                f"map name cannot be empty in {config_path}"
-            )
-
-        if map_name not in self.VALID_MAPS:
-            raise ConfigValidationError(
-                f"Invalid map '{map_name}' in {config_path}.\n"
-                f"Available maps: {sorted(self.VALID_MAPS)}"
-            )
+        # Installed content packs determine map availability at connection time.
+        if not isinstance(map_name, str) or not map_name.strip():
+            raise ConfigValidationError(f"Expected a non-empty map name in {config_path}")
 
         # Validate weather preset if specified
         if 'weather' in recording and recording['weather'] is not None:
             weather = recording['weather']
-            if weather not in self.VALID_WEATHER_PRESETS:
+            if not isinstance(weather, str) or weather not in self.VALID_WEATHER_PRESETS:
                 raise ConfigValidationError(
-                    f"Invalid weather preset '{weather}' in {config_path}.\n"
+                    f"Invalid recording.weather preset '{weather}' in {config_path}.\n"
                     f"Available presets: {sorted(self.VALID_WEATHER_PRESETS)}"
                 )
 
     def _validate_world_settings(self, world_settings: Dict[str, Any], config_path: str):
-        """Validate world_settings section according to CARLA 0.9.16 API"""
-        # Validate fixed_delta_seconds
-        if world_settings['fixed_delta_seconds'] < 0:
-            raise ConfigValidationError(
-                f"fixed_delta_seconds must be >= 0 in {config_path}"
-            )
+        """Validate world_settings section for CARLA 1.0"""
+        for key in ('synchronous_mode', 'substepping'):
+            if not isinstance(world_settings[key], bool):
+                raise ConfigValidationError(f'world_settings.{key} must be a boolean')
+        _number(world_settings['fixed_delta_seconds'], 'world_settings.fixed_delta_seconds')
+        if not 0 < world_settings['fixed_delta_seconds'] <= 0.1:
+            raise ConfigValidationError('world_settings.fixed_delta_seconds must be in (0, 0.1] seconds')
+        _number(world_settings['max_substep_delta_time'], 'world_settings.max_substep_delta_time', minimum=0)
+        _number(world_settings['max_substeps'], 'world_settings.max_substeps', integer=True, minimum=0)
+        if 'vehicle_stabilization' in world_settings:
+            path = 'world_settings.vehicle_stabilization'
+            stabilization = world_settings['vehicle_stabilization']
+            _check_fields(stabilization, {'init_tick_num'}, path)
+            _number(stabilization.get('init_tick_num', 5), path + '.init_tick_num', integer=True, minimum=0)
 
         # Validate substepping parameters
         if world_settings['substepping']:
@@ -282,17 +320,27 @@ class ConfigManager:
                 f"'actors' must be a list in {config_path}"
             )
 
+        names = set()
         for i, actor in enumerate(actors):
-            if 'type' not in actor:
-                raise ConfigValidationError(
-                    f"Actor {i} missing 'type' in {config_path}"
-                )
-
-            # Validate spawn_point
+            path = f'actors[{i}]'
+            _check_fields(actor, {'type', 'name', 'role', 'spawn_point', 'sensors', 'route'}, path)
+            if 'spawn_point' in actor:
+                if isinstance(actor['spawn_point'], dict):
+                    _check_pose(actor['spawn_point'], path + '.spawn_point')
+                else:
+                    _number(actor['spawn_point'], path + '.spawn_point', minimum=0, integer=True)
+            actor_type = actor.get('type')
+            if not isinstance(actor_type, str) or not (
+                    actor_type.startswith(('vehicle.', 'infrastructure.')) or actor_type == 'infrastructure'):
+                raise ConfigValidationError(f"{path}.type must be a vehicle blueprint or infrastructure")
+            if 'name' in actor:
+                name = actor['name']
+                _check_name(name, path + '.name')
+                if name in names:
+                    raise ConfigValidationError(f"{path}.name duplicates actor {name!r}")
+                names.add(name)
             if 'spawn_point' not in actor:
-                raise ConfigValidationError(
-                    f"Actor {i} missing 'spawn_point' in {config_path}"
-                )
+                raise ConfigValidationError(f"{path}.spawn_point is required")
 
             # Validate route if present
             if 'route' in actor:
@@ -309,9 +357,14 @@ class ConfigManager:
                 f"Actor {actor_index} route must be a dictionary in {config_path}"
             )
 
+        _check_fields(route, {'mode', 'loop', 'from_file', 'waypoints'}, f'actors[{actor_index}].route')
+        if 'loop' in route and not isinstance(route['loop'], bool):
+            raise ConfigValidationError(f'actors[{actor_index}].route.loop must be a boolean')
         # Check if loading from file
         if 'from_file' in route:
             route_file_str = route['from_file']
+            if not isinstance(route_file_str, str) or not route_file_str:
+                raise ConfigValidationError(f'actors[{actor_index}].route.from_file must be a filename')
 
             # Security: Sanitize path to prevent path traversal attacks
             # Normalize path to resolve .. and . components
@@ -407,6 +460,8 @@ class ConfigManager:
 
             # Check required fields
             required_fields = {'x', 'y', 'z'}
+            path = f'actors[{actor_index}].route.waypoints[{i}]'
+            _check_fields(wp, required_fields, path)
             missing_fields = required_fields - set(wp.keys())
             if missing_fields:
                 raise ConfigValidationError(
@@ -415,10 +470,7 @@ class ConfigManager:
 
             # Validate that coordinates are numbers
             for field in required_fields:
-                if not isinstance(wp[field], (int, float)):
-                    raise ConfigValidationError(
-                        f"Actor {actor_index} waypoint {i} field '{field}' must be a number in {config_path}"
-                    )
+                _number(wp[field], f'{path}.{field}')
 
     def _validate_sensors(self, sensors: list, actor_index: int, config_path: str):
         """Validate sensor configurations"""
@@ -427,28 +479,55 @@ class ConfigManager:
                 f"Actor {actor_index} sensors must be a list in {config_path}"
             )
 
+        names = set()
         for j, sensor in enumerate(sensors):
+            path = f'actors[{actor_index}].sensors[{j}]'
+            if not isinstance(sensor, dict):
+                raise ConfigValidationError(f'{path} must be a mapping')
             if 'type' not in sensor:
                 raise ConfigValidationError(
-                    f"Actor {actor_index} sensor {j} missing 'type' in {config_path}"
+                    f'{path}.type is required in {config_path}'
                 )
 
             sensor_type = sensor['type']
-            if sensor_type not in self.VALID_SENSOR_TYPES:
+            if not isinstance(sensor_type, str) or sensor_type not in self.VALID_SENSOR_TYPES:
                 raise ConfigValidationError(
-                    f"Actor {actor_index} sensor {j} has invalid type '{sensor_type}'. "
+                    f"{path}.type: invalid sensor type '{sensor_type}'. "
                     f"Valid types: {self.VALID_SENSOR_TYPES} in {config_path}"
                 )
 
             if 'name' not in sensor:
                 raise ConfigValidationError(
-                    f"Actor {actor_index} sensor {j} missing 'name' in {config_path}"
+                    f'{path}.name is required in {config_path}'
                 )
 
             if 'spawn_point' not in sensor:
                 raise ConfigValidationError(
-                    f"Actor {actor_index} sensor {j} missing 'spawn_point' in {config_path}"
+                    f'{path}.spawn_point is required in {config_path}'
                 )
+
+            name = sensor['name']
+            _check_name(name, path + '.name')
+            if name in names:
+                raise ConfigValidationError(f'{path}.name duplicates {name!r} in actors[{actor_index}]')
+            names.add(name)
+            _check_pose(sensor['spawn_point'], path + '.spawn_point')
+
+            # Both profile syntaxes produce one flat configuration for spawning and metadata.
+            if 'attributes' in sensor:
+                attributes = sensor['attributes']
+                if not isinstance(attributes, dict):
+                    raise ConfigValidationError(f"Sensor {sensor['name']}: attributes must be a mapping")
+                if any(not isinstance(key, str) for key in attributes):
+                    raise ConfigValidationError(f"Sensor {sensor['name']}: attribute keys must be strings")
+                duplicates = attributes.keys() & sensor.keys()
+                if duplicates:
+                    raise ConfigValidationError(f"Sensor {sensor['name']}: duplicate fields {sorted(duplicates)}")
+                del sensor['attributes']
+                sensor.update(attributes)
+
+            fields = set(self.SENSOR_ATTRIBUTES[sensor_type]) | {'type', 'name', 'spawn_point'}
+            _check_fields(sensor, fields, path)
 
     def list_profiles(self) -> list:
         """

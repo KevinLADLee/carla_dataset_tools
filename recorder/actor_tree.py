@@ -19,7 +19,7 @@ import os
 import logging
 
 import carla
-from recorder.actor_factory import ActorFactory, Node
+from recorder.actor_factory import ActorFactory, Node, NodeType
 from multiprocessing.dummy import Pool as ThreadPool
 
 # Get logger instance
@@ -68,6 +68,13 @@ class ActorTree(object):
 
         # Store vehicle nodes map for later autopilot enabling
         self.vehicle_nodes_map = {}
+
+    def vehicle_counts(self):
+        """Count successful vehicle spawn responses represented by live nodes."""
+        return {
+            'configured': sum(node.get_node_type() == NodeType.VEHICLE for node in self.node_list),
+            'background': sum(node.get_node_type() == NodeType.OTHER_VEHICLE for node in self.node_list),
+        }
 
     def init_legacy(self):
         """Legacy initialization method (kept for reference)"""
@@ -156,7 +163,6 @@ class ActorTree(object):
         batch execution in Phase 2.
         """
         from recorder.world import WorldActor
-        from recorder.actor_factory import NodeType
 
         logger.info("Phase 1: Preparing spawn commands...")
 
@@ -167,6 +173,16 @@ class ActorTree(object):
             base_save_dir=self.actor_factory.base_save_dir
         )
         self.root = Node(world_actor, NodeType.WORLD)
+
+        # Validate indices against the installed map before any actor is spawned.
+        spawn_count = len(self.actor_factory.spawn_points)
+        references = [(f"actors[{i}].spawn_point", actor["spawn_point"])
+                      for i, actor in enumerate(self.config["actors"])]
+        references.extend((f"other_vehicles.spawn_points[{i}]", index)
+                          for i, index in enumerate(self.config.get("other_vehicles", {}).get("spawn_points", [])))
+        for path, index in references:
+            if isinstance(index, int) and not 0 <= index < spawn_count:
+                raise ValueError(f"{path}: index {index} is outside the map's {spawn_count} spawn points")
 
         # Collect vehicle spawn commands
         for actor_info in self.config["actors"]:
@@ -185,7 +201,8 @@ class ActorTree(object):
         # Collect other_vehicles spawn commands
         other_vehicle_info = self.config.get("other_vehicles", {})
         if other_vehicle_info:
-            other_cmds = self.actor_factory.create_other_vehicle_spawn_commands(other_vehicle_info)
+            reserved = [cmd['transform'] for cmd in self.spawn_commands if cmd['type'] == 'vehicle']
+            other_cmds = self.actor_factory.create_other_vehicle_spawn_commands(other_vehicle_info, reserved)
             self.spawn_commands.extend(other_cmds)
 
         logger.info(f"✓ Prepared {len(self.spawn_commands)} spawn commands")
@@ -220,7 +237,7 @@ class ActorTree(object):
         """
         from recorder.actor_factory import get_name_from_json, create_spawn_point
 
-        infrastructure_name = get_name_from_json(actor_info, self.actor_factory.v2x_layer_name_set)
+        infrastructure_name = get_name_from_json(actor_info.copy(), self.actor_factory.v2x_layer_name_set)
         spawn_point = actor_info["spawn_point"]
 
         if type(spawn_point) is int:
@@ -245,9 +262,7 @@ class ActorTree(object):
                         f"Infrastructure '{infrastructure_name}' cannot use 'sensor.other.v2x' (V2X CAM).\n\n"
                         f"Reason: V2X CAM sensors require vehicle dynamics data (speed, acceleration, yaw rate) "
                         f"which static Infrastructure cannot provide.\n\n"
-                        f"Solution: Use 'sensor.other.v2x_custom' instead for Infrastructure.\n\n"
-                        f"Note: Infrastructure V2X Custom sensors support one-way broadcast only (send messages). "
-                        f"For bi-directional V2X communication, use Vehicle actors."
+                        f"Use 'sensor.other.v2x_custom' for Infrastructure."
                     )
 
                 sensor_cmd = self.actor_factory.create_sensor_spawn_command(
@@ -298,11 +313,6 @@ class ActorTree(object):
         success_count = sum(1 for r in responses if not r.error)
         logger.info(f"✓ Spawned {success_count}/{len(responses)} vehicles")
 
-        # Log failures
-        for i, response in enumerate(responses):
-            if response.error:
-                logger.error(f"Failed to spawn vehicle at batch index {i}: {response.error}")
-
         return {
             'all_responses': responses,
             'vehicle_cmd_indices': vehicle_cmd_indices
@@ -320,7 +330,6 @@ class ActorTree(object):
         """
         from recorder.vehicle import Vehicle, OtherVehicle
         from recorder.infrastructure import Infrastructure
-        from recorder.actor_factory import NodeType
 
         logger.info("Phase 3: Building actor nodes...")
 
@@ -328,18 +337,22 @@ class ActorTree(object):
         vehicle_cmd_indices = spawn_result['vehicle_cmd_indices']
 
         actor_nodes_map = {}  # {cmd_index: actor_node}
+        failed_vehicles = []
 
         # Build vehicle nodes from spawn responses
         for cmd_index, batch_index in vehicle_cmd_indices:
             response = responses[batch_index]
+            cmd = self.spawn_commands[cmd_index]
 
             if response.error:
-                logger.warning(f"Skipping failed vehicle spawn (cmd {cmd_index}, batch {batch_index})")
+                if cmd['type'] == 'vehicle':
+                    failed_vehicles.append(f"{cmd['vehicle_name'] or cmd['blueprint'].id}: {response.error}")
+                else:
+                    logger.warning(f"Skipping background vehicle at batch index {batch_index}: {response.error}")
                 continue
 
             # Get spawned vehicle actor
             carla_actor = self.world.get_actor(response.actor_id)
-            cmd = self.spawn_commands[cmd_index]
 
             # Create vehicle object
             if cmd['type'] == 'vehicle':
@@ -365,6 +378,10 @@ class ActorTree(object):
             actor_nodes_map[cmd_index] = vehicle_node
             self.root.add_child(vehicle_node)
             self.node_list.append(vehicle_node)
+
+        # Register successful siblings before raising so destruction reaches them.
+        if failed_vehicles:
+            raise RuntimeError("Failed to spawn configured vehicle(s): " + ", ".join(failed_vehicles))
 
         # Build infrastructure nodes (no spawn needed, virtual actors)
         for cmd_index, cmd in enumerate(self.spawn_commands):
@@ -468,11 +485,6 @@ class ActorTree(object):
         success_count = sum(1 for r in responses if not r.error)
         logger.info(f"✓ Spawned {success_count}/{len(responses)} sensors successfully")
 
-        # Log failures
-        for i, response in enumerate(responses):
-            if response.error:
-                logger.error(f"Failed to spawn sensor at batch index {i}: {response.error}")
-
         return {
             'all_responses': responses,
             'sensor_info_list': sensor_info_list
@@ -486,7 +498,6 @@ class ActorTree(object):
             sensor_result: Result from spawn_sensors_batch
             actor_nodes_map: Map of {cmd_index: actor_node}
         """
-        from recorder.actor_factory import NodeType
         from recorder.infrastructure import Infrastructure
 
         logger.info("Phase 5: Building sensor nodes...")
@@ -495,11 +506,13 @@ class ActorTree(object):
         sensor_info_list = sensor_result['sensor_info_list']
 
         sensor_count = 0
+        failed_sensors = []
         for response_idx, cmd_idx, sensor_cmd, parent_node in sensor_info_list:
             response = responses[response_idx]
 
             if response.error:
-                logger.warning(f"Skipping failed sensor: {sensor_cmd['sensor_name']}")
+                name = sensor_cmd['sensor_name'] or sensor_cmd['sensor_type']
+                failed_sensors.append(f"{parent_node.get_actor().name}/{name}: {response.error}")
                 continue
 
             # Get spawned sensor actor
@@ -524,7 +537,7 @@ class ActorTree(object):
             if sensor_cmd['sensor_type'] == 'sensor.other.v2x_custom':
                 logger.info(f"Found V2X Custom sensor '{sensor_cmd['sensor_name']}', parent type: {type(parent_object).__name__}")
 
-                # Register to Infrastructure for one-way broadcasting
+                # Register the infrastructure broadcaster
                 if isinstance(parent_object, Infrastructure):
                     logger.info(f"  Infrastructure V2X sensor spawn details:")
                     logger.info(f"    Actor ID: {response.actor_id}")
@@ -547,6 +560,9 @@ class ActorTree(object):
                         logger.info(f"✓ Registered V2X Custom sensor '{sensor_cmd['sensor_name']}' to vehicle '{parent_object.name}'")
                     else:
                         logger.info(f"V2X Custom sensor '{sensor_cmd['sensor_name']}' attached to {type(parent_object).__name__}, no registration")
+
+        if failed_sensors:
+            raise RuntimeError("Failed to spawn configured sensor(s): " + ", ".join(failed_sensors))
 
         # Add root to node list
         self.node_list.append(self.root)
@@ -572,7 +588,7 @@ class ActorTree(object):
         logger.info("Batch enabling autopilot for vehicles...")
 
         autopilot_batch = []
-        autopilot_info = []  # For logging (vehicle_name, actor_id)
+        autopilot_info = []
 
         for cmd_idx, vehicle_node in vehicle_nodes_map.items():
             cmd = self.spawn_commands[cmd_idx]
@@ -583,7 +599,7 @@ class ActorTree(object):
                     command.SetAutopilot(vehicle_actor, True, tm_port)
                 )
                 vehicle_name = cmd.get('vehicle_name', 'other_vehicle')
-                autopilot_info.append((vehicle_name, vehicle_actor.id))
+                autopilot_info.append((vehicle_name, vehicle_actor.id, cmd['type']))
 
         if not autopilot_batch:
             logger.info("No vehicles need autopilot")
@@ -599,8 +615,11 @@ class ActorTree(object):
         # Log failures
         for i, response in enumerate(responses):
             if response.error:
-                vehicle_name, actor_id = autopilot_info[i]
-                logger.error(f"Failed to enable autopilot for {vehicle_name} (ID {actor_id}): {response.error}")
+                vehicle_name, actor_id, actor_type = autopilot_info[i]
+                message = f"Failed to enable autopilot for {vehicle_name} (ID {actor_id}): {response.error}"
+                if actor_type == 'vehicle':
+                    raise RuntimeError(message)
+                logger.warning(message)
 
         return success_count
 
@@ -670,21 +689,19 @@ class ActorTree(object):
                 )
 
             # Strict mode: immediately raise exception to abort recording
-            raise RuntimeError(
-                f"Data save failed: {len(failed)} node(s) failed. "
-                f"See logs above for details. Aborting to ensure data integrity."
-            )
+            details = ", ".join(f"{result['node']}: {result['error']}" for result in failed)
+            raise RuntimeError(f"Data save failed on frame {frame_id}: {details}")
 
         # Collect save information from all nodes
         actors_info = {}
-        for result in results:
+        for node, result in zip(self.node_list, results):
             if result['success'] and result.get('save_info'):
                 save_info = result['save_info']
                 actor_name = save_info.get('name')
                 if actor_name:
                     # For vehicles with sensors, group sensors under vehicle
                     if save_info['type'] == 'sensor':
-                        parent_name = self._get_parent_name_for_sensor(result['node'])
+                        parent_name = getattr(node.get_actor().parent, 'name', None)
                         if parent_name:
                             if parent_name not in actors_info:
                                 actors_info[parent_name] = {
@@ -747,31 +764,6 @@ class ActorTree(object):
                 'save_info': None
             }
 
-    def _get_parent_name_for_sensor(self, node_name: str) -> str:
-        """
-        Get parent vehicle name for a sensor node.
-
-        Searches the actor tree to find which vehicle (or actor) a sensor
-        belongs to. Used for organizing save information by parent actor.
-
-        Args:
-            node_name: Sensor node name to find parent for
-
-        Returns:
-            str: Parent vehicle/actor name, or None if no parent found
-        """
-        # Try to find the parent vehicle by looking at node tree structure
-        for node in self.node_list:
-            actor = node.get_actor()
-            if actor and hasattr(actor, 'name'):
-                # Check if this node has children that match the sensor name
-                for child in node.get_children():
-                    child_actor = child.get_actor()
-                    if child_actor and hasattr(child_actor, 'name'):
-                        if child_actor.name == node_name:
-                            return actor.name
-        return None
-
     def _get_node_name(self, node: Node) -> str:
         """
         Get node name safely with error handling.
@@ -831,7 +823,6 @@ class ActorTree(object):
             int: Total number of frames cleared from all sensor queues
         """
         import queue as queue_module
-        from recorder.actor_factory import NodeType
 
         total_cleared = 0
         for node in self.node_list:

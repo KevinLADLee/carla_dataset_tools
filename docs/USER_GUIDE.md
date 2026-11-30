@@ -21,8 +21,8 @@ This guide covers installation, usage, and common workflows for CARLA Dataset To
 
 Before you begin, ensure you have the following:
 
-- **CARLA Simulator** >= 0.9.16
-- **Python** >= 3.8
+- **CARLA Simulator** 1.0
+- **Python** 3.12
 - **CARLA Python API** (included with CARLA distribution)
 - **Operating System**: Linux (recommended) / Windows
 
@@ -42,16 +42,22 @@ cd carla_dataset_tools
 ### Step 2: Install Dependencies
 
 ```bash
-pip3 install -r requirements.txt
+export CARLA_ROOT="$(realpath ../CARLA_1.0/Carla-1.0-Linux-Shipping)"
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt \
+  "$CARLA_ROOT/PythonAPI/carla/dist/carla-1.0-cp312-cp312-linux_x86_64.whl"
+source .venv/bin/activate
 ```
+
+Install AdditionalMaps 1.0 for the built-in profiles. See the [quick start](../README.md).
 
 **Required packages:**
 - opencv-python > 4.0
-- carla >= 0.9.16
+- carla == 1.0
 - numpy < 2.0, >= 1.24.4
 - transforms3d ~= 0.4.2
 - open3d
-- pandas
+- plyfile
 - shapely
 - networkx
 - pyyaml >= 6.0
@@ -76,7 +82,7 @@ source ~/.bashrc  # or source ~/.zshrc
 ### Step 4: Verify Installation
 
 ```bash
-python3 -c "import carla; print(f'CARLA version: {carla.__version__}')"
+python -c "from importlib.metadata import version; print(version('carla'))"
 ```
 
 If you see the CARLA version printed, installation is successful!
@@ -91,13 +97,13 @@ First, launch the CARLA server:
 
 ```bash
 cd $CARLA_ROOT
-./CarlaUE4.sh
+./CarlaUnreal.sh
 ```
 
-For headless mode (no rendering):
+For off-screen rendering:
 
 ```bash
-./CarlaUE4.sh -RenderOffScreen
+./CarlaUnreal.sh -RenderOffScreen
 ```
 
 ### 2. Record Data
@@ -182,7 +188,7 @@ The Route Editor is an interactive tool for creating custom vehicle routes. It a
 Make sure CARLA server is running, then:
 
 ```bash
-python3 tools/editor_route.py --map Town02 --name my_route
+python3 tools/editor_route.py --map Town02_Opt --name my_route
 ```
 
 **2. Create Your Route**
@@ -218,7 +224,7 @@ actors:
     name: vehicle_1st
     spawn_point: 73
     route:
-      from_file: routes/Town02_my_route.yaml
+      from_file: my_route.yaml
     sensors: [...]
 ```
 
@@ -269,10 +275,10 @@ expanded to 453 road waypoints following topology (LOOP)
 
 ```bash
 # 1. Start CARLA
-cd $CARLA_ROOT && ./CarlaUE4.sh
+cd $CARLA_ROOT && ./CarlaUnreal.sh
 
 # 2. Create route (in another terminal)
-python3 tools/editor_route.py --map Town02 --name downtown_loop
+python3 tools/editor_route.py --map Town02_Opt --name downtown_loop
 
 # 3. Click waypoints on the map
 # 4. Press Enter to save
@@ -295,6 +301,7 @@ The toolkit includes several pre-configured profiles located in `config/profiles
 - **`kitti`** - KITTI-style dataset configuration (Velodyne HDL-64E, standard cameras)
 - **`argoverse`** - Argoverse-style with ring cameras and stereo setup
 - **`simple`** - Minimal configuration for quick testing
+- **`fisheye_hss`** — Three synchronized frames of fisheye RGB and hybrid solid-state LiDAR.
 
 ### Using Profiles
 
@@ -350,8 +357,8 @@ Configure these in your YAML profile:
 ```yaml
 recording:
   frame_total: 12000        # Total frames to record
-  frame_step: 3             # Save every N frames
-  map: Town02               # CARLA map name
+  frame_step: 1             # Save every simulation tick by default
+  map: Town02_Opt               # CARLA map name
   weather: ClearNoon        # Weather preset (optional)
 ```
 
@@ -581,19 +588,14 @@ dataset/
 ### Issue: Connection refused to CARLA server
 
 **Solution:**
-1. Ensure CARLA server is running: `./CarlaUE4.sh`
+1. Ensure CARLA server is running: `./CarlaUnreal.sh`
 2. Check the port (default: 2000): `python3 data_recorder.py -p 2000`
 3. Verify firewall settings allow connection
 4. Try connecting to a different host: `python3 data_recorder.py --host localhost`
 
-### Issue: Low FPS / Slow recording
+### Recording takes longer than simulated time
 
-**Solution:**
-1. Reduce sensor count in configuration
-2. Lower sensor resolution (image_size_x, image_size_y)
-3. Increase frame_step to skip frames
-4. Use headless mode: `./CarlaUE4.sh -RenderOffScreen`
-5. Reduce background traffic (other_vehicles count)
+The recorder advances a fixed simulation clock. With a 0.05 s step, adjacent samples remain 0.05 s apart even if rendering and writing a frame takes 200 ms. The log reports tick and writing times separately. Check the master index, native measurement timestamps and complete frame count to verify the run. The default profile saves every tick. Set `frame_step` explicitly when the dataset requires a lower sampling rate. [Offline acceptance and measurements](SENSOR_ACCEPTANCE.md)
 
 ### Issue: Numpy version conflict
 
@@ -607,7 +609,7 @@ pip3 install "numpy>=1.24.4,<2.0"
 **Solution:**
 1. Check YAML syntax is valid
 2. Ensure all required fields are present
-3. Validate sensor types match CARLA 0.9.16 API
+3. Validate sensor types match CARLA 1.0 API
 4. Use validation tool: `python3 tools/config_validate.py --profile <name>`
 
 ### Issue: Spawn point collision

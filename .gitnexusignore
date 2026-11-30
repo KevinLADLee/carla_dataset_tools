@@ -1,0 +1,5 @@
+# Include regression tests and the tracked route examples in the migration graph.
+!tests/
+!tests/*.py
+!routes/README.md
+!routes/*.yaml

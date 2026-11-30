@@ -24,10 +24,10 @@ Use the interactive route editor to create routes:
 
 ```bash
 # Start CARLA server first
-cd $CARLA_ROOT && ./CarlaUE4.sh
+cd $CARLA_ROOT && ./CarlaUnreal.sh
 
 # In another terminal, launch the route editor
-python3 utils/route_editor.py --map Town02 --name my_route_01
+python3 tools/editor_route.py --map Town02_Opt --name my_route_01
 ```
 
 ### Tips for Creating Routes:
@@ -41,7 +41,7 @@ python3 utils/route_editor.py --map Town02 --name my_route_01
 Routes are saved in YAML format:
 
 ```yaml
-map: Town02
+map: Town02_Opt
 waypoints:
   - {x: 107.5, y: -133.2, z: 0.3}  # Must pass through point 1
   - {x: 150.0, y: -130.5, z: 0.3}  # Must pass through point 2
@@ -80,7 +80,7 @@ actors:
     name: vehicle_1st
     spawn_point: 73
     route:
-      from_file: routes/Town02_my_route_01.yaml
+      from_file: my_route_01.yaml
     sensors: [...]
 ```
 
@@ -112,6 +112,6 @@ This means:
 - Waypoints represent **must-pass-through locations**, not direct line segments
 - The system automatically finds the **shortest road path** between waypoints
 - Routes respect **lane topology**, **intersections**, and **turn restrictions**
-- Coordinates use CARLA's coordinate system (right-hand, Z-up)
+- Coordinates use CARLA world coordinates (left-handed, Z-up)
 - Minimum 2 waypoints required per route
 - Route files are also saved as `.pkl` for internal use

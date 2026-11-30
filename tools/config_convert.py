@@ -74,7 +74,7 @@ def load_nested_json_config(world_config_path: str, config_root: str) -> Dict[st
         'recording': {
             'frame_total': world_config.get('frame_total', 12000),
             'frame_step': world_config.get('frame_step', 3),
-            'map': world_config.get('map', 'Town02'),
+            'map': world_config.get('map', 'Town02_Opt'),
         },
         'spectator': world_config.get('spectator_pose', {
             'x': 0, 'y': 0, 'z': 100, 'roll': 0, 'pitch': 45, 'yaw': 0
@@ -110,7 +110,7 @@ def save_yaml(config: Dict[str, Any], output_path: str, add_comments: bool = Tru
     # Add header comment
     header = (
         "# CARLA Dataset Recording Configuration\n"
-        "# Compatible with CARLA 0.9.16\n"
+        "# Compatible with CARLA 1.0\n"
         "# Converted from JSON configuration\n\n"
     )
 

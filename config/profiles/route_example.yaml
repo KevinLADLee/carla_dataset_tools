@@ -7,7 +7,7 @@
 recording:
   frame_total: 6000         # Total frames to record
   frame_step: 3             # Save every 3rd frame
-  map: Town02               # CARLA map
+  map: Town02_Opt               # CARLA map
   weather: ClearNoon        # Weather preset
 
 # ============================================================================
@@ -88,18 +88,18 @@ actors:
 
   # Example 2: Vehicle loading route from file
   # Uncomment and adjust the from_file path to use this
-  # - type: vehicle.audi.a2
+  # - type: vehicle.mini.cooper
   #   name: vehicle_2nd
   #   spawn_point: 76
   #   route:
-  #     from_file: routes/Town02_example_route.yaml  # Load route from file
+  #     from_file: Town02_example_route.yaml  # Load route from file
   #   sensors:
   #     - <<: *rgb_camera
   #       name: image_2
   #       spawn_point: {x: 2.0, y: 0.0, z: 2.0, roll: 0.0, pitch: 0.0, yaw: 0.0}
 
   # Example 3: Vehicle without route (uses default autopilot)
-  - type: vehicle.dodge.charger_police
+  - type: vehicle.dodgecop.charger
     name: vehicle_autopilot
     spawn_point: 80
     # No route specified - uses default CARLA autopilot
@@ -121,16 +121,16 @@ other_vehicles:
 #
 # To create custom routes:
 #   1. Start CARLA server:
-#      cd $CARLA_ROOT && ./CarlaUE4.sh
+#      cd $CARLA_ROOT && ./CarlaUnreal.sh
 #
 #   2. Use the route editor:
-#      python3 utils/route_editor.py --map Town02 --name my_route
+#      python3 tools/editor_route.py --map Town02_Opt --name my_route
 #
 #   3. Click on the map to select waypoints, press Enter to save
 #
 #   4. Use the generated route in this config:
 #      - Inline: Copy waypoints from terminal output
-#      - From file: Use from_file: routes/Town02_my_route.yaml
+#      - From file: Use from_file: my_route.yaml
 #
 # Route modes:
 #   - strict: Vehicle strictly follows the waypoint sequence

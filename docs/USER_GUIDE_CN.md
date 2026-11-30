@@ -21,8 +21,8 @@
 
 在开始之前,请确保您具备以下条件:
 
-- **CARLA 模拟器** >= 0.9.16
-- **Python** >= 3.8
+- **CARLA 模拟器** 1.0
+- **Python** 3.12
 - **CARLA Python API** (包含在 CARLA 发行版中)
 - **操作系统**: Linux (推荐) / Windows
 
@@ -42,16 +42,22 @@ cd carla_dataset_tools
 ### 步骤 2: 安装依赖
 
 ```bash
-pip3 install -r requirements.txt
+export CARLA_ROOT="$(realpath ../CARLA_1.0/Carla-1.0-Linux-Shipping)"
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt \
+  "$CARLA_ROOT/PythonAPI/carla/dist/carla-1.0-cp312-cp312-linux_x86_64.whl"
+source .venv/bin/activate
 ```
+
+内置地图需要安装 AdditionalMaps 1.0。安装命令见[快速开始](../README_CN.md)。
 
 **所需包:**
 - opencv-python > 4.0
-- carla >= 0.9.16
+- carla == 1.0
 - numpy < 2.0, >= 1.24.4
 - transforms3d ~= 0.4.2
 - open3d
-- pandas
+- plyfile
 - shapely
 - networkx
 - pyyaml >= 6.0
@@ -76,7 +82,7 @@ source ~/.bashrc  # 或 source ~/.zshrc
 ### 步骤 4: 验证安装
 
 ```bash
-python3 -c "import carla; print(f'CARLA version: {carla.__version__}')"
+python -c "from importlib.metadata import version; print(version('carla'))"
 ```
 
 如果看到打印的 CARLA 版本,说明安装成功!
@@ -91,13 +97,13 @@ python3 -c "import carla; print(f'CARLA version: {carla.__version__}')"
 
 ```bash
 cd $CARLA_ROOT
-./CarlaUE4.sh
+./CarlaUnreal.sh
 ```
 
-无头模式(无渲染):
+离屏渲染模式
 
 ```bash
-./CarlaUE4.sh -RenderOffScreen
+./CarlaUnreal.sh -RenderOffScreen
 ```
 
 ### 2. 录制数据
@@ -182,7 +188,7 @@ python3 label_tools/argoverse_label.py -r record_2022_0119_1303
 确保 CARLA 服务器正在运行,然后:
 
 ```bash
-python3 tools/editor_route.py --map Town02 --name my_route
+python3 tools/editor_route.py --map Town02_Opt --name my_route
 ```
 
 **2. 创建您的路线**
@@ -218,7 +224,7 @@ actors:
     name: vehicle_1st
     spawn_point: 73
     route:
-      from_file: routes/Town02_my_route.yaml
+      from_file: my_route.yaml
     sensors: [...]
 ```
 
@@ -269,10 +275,10 @@ expanded to 453 road waypoints following topology (LOOP)
 
 ```bash
 # 1. 启动 CARLA
-cd $CARLA_ROOT && ./CarlaUE4.sh
+cd $CARLA_ROOT && ./CarlaUnreal.sh
 
 # 2. 创建路线(在另一个终端中)
-python3 tools/editor_route.py --map Town02 --name downtown_loop
+python3 tools/editor_route.py --map Town02_Opt --name downtown_loop
 
 # 3. 在地图上点击路径点
 # 4. 按 Enter 保存
@@ -295,6 +301,7 @@ python3 data_recorder.py --profile route_example
 - **`kitti`** - KITTI 风格数据集配置 (Velodyne HDL-64E, 标准相机)
 - **`argoverse`** - Argoverse 风格环形相机和立体设置
 - **`simple`** - 快速测试的最小配置
+- **`fisheye_hss`** — 同步录制鱼眼 RGB 和混合固态 LiDAR 的三帧示例。
 
 ### 使用配置文件
 
@@ -350,8 +357,8 @@ python3 data_recorder.py --profile kitti
 ```yaml
 recording:
   frame_total: 12000        # 要录制的总帧数
-  frame_step: 3             # 每 N 帧保存一次
-  map: Town02               # CARLA 地图名称
+  frame_step: 1             # 默认每个仿真步保存一次
+  map: Town02_Opt               # CARLA 地图名称
   weather: ClearNoon        # 天气预设 (可选)
 ```
 
@@ -581,19 +588,14 @@ dataset/
 ### 问题: 连接 CARLA 服务器被拒绝
 
 **解决方案:**
-1. 确保 CARLA 服务器正在运行: `./CarlaUE4.sh`
+1. 确保 CARLA 服务器正在运行: `./CarlaUnreal.sh`
 2. 检查端口 (默认: 2000): `python3 data_recorder.py -p 2000`
 3. 验证防火墙设置允许连接
 4. 尝试连接到不同的主机: `python3 data_recorder.py --host localhost`
 
-### 问题: 低 FPS / 录制缓慢
+### 录制耗时超过仿真时长
 
-**解决方案:**
-1. 减少配置中的传感器数量
-2. 降低传感器分辨率 (image_size_x, image_size_y)
-3. 增加 frame_step 以跳过帧
-4. 使用无头模式: `./CarlaUE4.sh -RenderOffScreen`
-5. 减少背景交通 (other_vehicles 数量)
+离线采集按固定仿真步长推进。例如步长为 0.05 秒时，即使某帧的光追和写盘需要 200 毫秒，相邻采样时间仍相差 0.05 秒。检查运行日志的 tick 和写入耗时可定位瓶颈。按主索引、原生测量时间和完整帧组数判断采集是否成功。默认配置逐 tick 保存；需要更稀疏的时间采样时可显式配置 `frame_step`。[离线验收与实测](SENSOR_ACCEPTANCE.md)
 
 ### 问题: Numpy 版本冲突
 
@@ -607,7 +609,7 @@ pip3 install "numpy>=1.24.4,<2.0"
 **解决方案:**
 1. 检查 YAML 语法是否有效
 2. 确保所有必需字段都存在
-3. 验证传感器类型与 CARLA 0.9.16 API 匹配
+3. 验证传感器类型与 CARLA 1.0 API 匹配
 4. 使用验证工具: `python3 tools/config_validate.py --profile <name>`
 
 ### 问题: 生成点碰撞

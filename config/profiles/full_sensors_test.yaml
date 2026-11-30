@@ -1,8 +1,8 @@
 # CARLA Dataset Tools - Full Sensors Test Configuration
-# This configuration includes all supported sensor types for comprehensive testing
+# Multi-sensor regression rig. The fisheye_hss profile covers fisheye RGB and hybrid solid-state LiDAR.
 
 recording:
-  map: "Town03"
+  map: "Town03_Opt"
   weather: "ClearNoon"
   frame_total: 100
   frame_step: 1

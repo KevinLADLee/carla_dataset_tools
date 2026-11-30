@@ -1,5 +1,5 @@
 # CARLA Dataset Recording Configuration - Unified V2X Test
-# Compatible with CARLA 0.9.16
+# Compatible with CARLA 1.0
 #
 # This configuration provides comprehensive V2X (Vehicle-to-Everything) testing,
 # covering all communication scenarios in a single unified configuration.
@@ -16,7 +16,7 @@
 #
 # 2. V2I/I2V (Vehicle-Infrastructure-Vehicle):
 #    - infrastructure_rsu -> vehicle_01, vehicle_02
-#    - Infrastructure sends broadcast messages (one-way only)
+#    - Infrastructure and vehicles exchange broadcast messages
 #    - Distance: 10-40 meters (near to medium range)
 #
 # 3. Signal Strength Testing:
@@ -36,7 +36,7 @@
 recording:
   frame_total: 200            # Sufficient for comprehensive testing
   frame_step: 1               # Save every frame for detailed V2X analysis
-  map: Town02                 # Compact urban environment
+  map: Town02_Opt                 # Compact urban environment
   weather: ClearNoon
 
 # ============================================================================
@@ -118,7 +118,7 @@ actors:
   # ========================================================================
   # V2V Test: Vehicle 2 (Secondary)
   # ========================================================================
-  - type: vehicle.audi.a2
+  - type: vehicle.mini.cooper
     name: vehicle_02
     spawn_point: 76               # Near spawn_point 60 (~20-30m)
     sensors:
@@ -137,8 +137,7 @@ actors:
   # ========================================================================
   # IMPORTANT: Infrastructure V2X Limitations
   # - Infrastructure ONLY supports 'sensor.other.v2x_custom' (NOT 'sensor.other.v2x')
-  # - V2X Custom on Infrastructure is ONE-WAY communication (broadcast only)
-  # - Infrastructure can send messages but CANNOT receive messages
+  # - V2X Custom on infrastructure sends and receives broadcasts within radio range.
   # - For bi-directional V2X communication, use Vehicle actors instead
   #
   # Technical Reason: V2X CAM sensors require vehicle dynamics data
@@ -149,7 +148,7 @@ actors:
     name: infrastructure_rsu
     spawn_point: {x: 90.0, y: 180.0, z: 5.0}  # Near vehicle spawn points
     sensors:
-      # V2X Custom sensor (broadcast only, no reception)
+      # V2X Custom transceiver
       - <<: *v2x_custom
         name: v2x_custom
         spawn_point: {x: 0.0, y: 0.0, z: 2.0, roll: 0.0, pitch: 0.0, yaw: 0.0}

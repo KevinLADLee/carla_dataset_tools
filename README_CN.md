@@ -1,12 +1,14 @@
 # 🚗 CARLA 数据集工具
 
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue.svg)](https://www.python.org/)
-[![CARLA](https://img.shields.io/badge/CARLA-0.9.16-orange.svg)](https://carla.org/)
+[![Python](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/)
+[![CARLA](https://img.shields.io/badge/CARLA-1.0-orange.svg)](https://carla.org/)
 [![License](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
 
 > 📦 一套完整的 CARLA 仿真器数据采集与标注工具
 
 用于 [CARLA 仿真器](https://carla.org/) 的数据采集和标注工具。本工具包提供了高效的流水线,用于生成高质量的自动驾驶数据集,支持多种传感器类型和标准数据集格式。
+
+本分支支持 **CARLA 1.0**。十个内置配置覆盖三张地图。实机回归覆盖普通 RGB 与旋转 LiDAR，以及鱼眼 RGB 与混合固态 LiDAR 的同步录制。[验收标准与复跑命令](TODO.md)
 
 **⚠️ 重要提示**: 本工具生成的所有原始数据使用**右手坐标系**。
 
@@ -16,37 +18,47 @@
 
 ## ✨ 核心特性
 
-- ✅ **多传感器支持**: RGB 相机、语义分割、激光雷达、语义激光雷达、毫米波雷达
-- ✅ **多种数据集格式**: KITTI Object、YOLOv5、Argoverse
-- ✅ **灵活配置**: 基于 YAML 的配置系统及验证
-- ✅ **路线编辑器**: 交互式工具,用于创建具有拓扑感知路径规划的自定义车辆路线
-- ✅ **路侧单元支持**: 支持 V2X 场景的路侧设备 (RSU) 仿真
-- ✅ **同步录制**: 多车辆和多传感器的同步数据采集
-- ✅ **可视化工具**: 内置点云和数据可视化工具
-- ✅ **自动驾驶集成**: 使用 CARLA 交通管理器的自动车辆控制
+- **多传感器支持**: RGB 相机、语义分割、激光雷达、语义激光雷达、毫米波雷达
+- **多种数据集格式**: KITTI Object、YOLOv5、Argoverse
+- **灵活配置**: 基于 YAML 的配置系统及验证
+- **路线编辑器**: 交互式工具,用于创建具有拓扑感知路径规划的自定义车辆路线
+- **路侧单元支持**: 支持 V2X 场景的路侧设备 (RSU) 仿真
+- **同步录制**: 多车辆和多传感器的同步数据采集
+- **可视化工具**: 内置点云和数据可视化工具
+- **自动驾驶集成**: 使用 CARLA 交通管理器的自动车辆控制
 
 ---
 
-## 🚀 30 秒快速开始
+## 🚀 CARLA 1.0 快速开始
+
+以下命令从本仓库根目录运行，适用于 Linux x86_64。先将 `CARLA_ROOT` 指向解压好的 CARLA 1.0 主包。
 
 ```bash
-# 1. 克隆并安装
-git clone https://github.com/KevinLADLee/carla_dataset_tools.git
-cd carla_dataset_tools
-pip3 install -r requirements.txt
+export CARLA_ROOT="$(realpath ../CARLA_1.0/Carla-1.0-Linux-Shipping)"
+```
 
-# 2. 设置环境变量
-export CARLA_ROOT=/path/to/your/carla
+首次安装时，用 uv 创建虚拟环境并安装发行包自带的 wheel，再为新解压的服务端安装一次配套地图包。
 
-# 3. 启动 CARLA
-cd $CARLA_ROOT && ./CarlaUE4.sh
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r requirements.txt \
+  "$CARLA_ROOT/PythonAPI/carla/dist/carla-1.0-cp312-cp312-linux_x86_64.whl"
+python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz --server "$CARLA_ROOT"
+```
 
-# 4. 录制数据 (在新终端)
-cd carla_dataset_tools
-python3 data_recorder.py --profile kitti
+在第一个终端启动专用仿真实例，以离屏渲染模式采集相机图像。
 
-# 5. 生成标签
-python3 label_tools/kitti_objects_label.py -r record_YYYY_MMDD_HHMM
+```bash
+"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic \
+  '-ExecCmds=r.PathTracing.MaxFramePassCount 64,carla.RTLens.SyncModeBlockingReadback 1'
+```
+
+默认录制每个仿真步。步长设为 0.05 秒时，采样率为仿真时间的 20 Hz，每帧的渲染和写盘可以超过 50 毫秒。上述启动命令为光追镜头启用阻塞回读。[传感器验收](docs/SENSOR_ACCEPTANCE.md)
+
+在第二个终端从仓库根目录运行三帧验收。脚本会加载 `Town01_Opt`，结束时打印 `raw_data/` 下两个录制目录和已核对的帧号。
+
+```bash
+.venv/bin/python tests/smoke_recording.py --port 2000
 ```
 
 ---
@@ -88,27 +100,22 @@ python3 label_tools/kitti_objects_label.py -r record_YYYY_MMDD_HHMM
 - **`kitti`** - KITTI 风格 (Velodyne HDL-64E, 标准相机)
 - **`argoverse`** - Argoverse 风格环形相机
 - **`simple`** - 测试用最小配置
+- **`fisheye_hss`** — 在支持硬件光线追踪的 GPU 上同步录制三帧 640 × 480 鱼眼 RGB 和 128 线混合固态点云。
 - **`route_example`** - 演示车辆路线跟随功能
 
 ```bash
 # 列出可用配置文件
-python3 tools/config_list.py
+.venv/bin/python tools/config_list.py
 
-# 使用配置文件
-python3 data_recorder.py --profile kitti
-
-# 创建自定义车辆路线
-python3 tools/editor_route.py --map Town02 --name my_route
-
-# 验证配置
-python3 tools/config_validate.py --profile kitti
+# 离线验证配置
+.venv/bin/python tools/config_validate.py --profile kitti
 ```
 
 完整配置参考请查看[开发者指南](docs/DEVELOPER_CN.md)。
 
 ---
 
-## 📊 支持的数据集格式
+## 📊 数据集格式
 
 - **KITTI 对象检测** - 3D 边界框和标定
 - **YOLOv5** - 2D 边界框标注
@@ -118,9 +125,9 @@ python3 tools/config_validate.py --profile kitti
 
 ## 🔧 环境要求
 
-- **CARLA 仿真器** >= 0.9.16
-- **Python** >= 3.8
-- **操作系统**: Linux (推荐) / Windows
+- **CARLA 仿真器** 1.0 和配套的 AdditionalMaps 1.0 地图包
+- **Python** 3.12 和主包自带的 `carla` 1.0 wheel
+- **已验证环境** Linux x86_64，使用 GPU 离屏渲染
 
 > 下载 CARLA: [https://github.com/carla-simulator/carla/releases](https://github.com/carla-simulator/carla/releases)
 

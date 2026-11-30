@@ -1,5 +1,5 @@
 # CARLA Dataset Recording Configuration - Cosmos Profile
-# Compatible with CARLA 0.9.16
+# Compatible with CARLA 1.0
 # Configuration for front-view RGB and Semantic Segmentation cameras
 # Suitable for generating datasets with semantic labels
 
@@ -9,7 +9,7 @@
 recording:
   frame_total: 5000           # Total frames to record - 总帧数
   frame_step: 1              # Save every frame - 保存每一帧
-  map: Town03                 # CARLA map - Town03
+  map: Town03_Opt                 # CARLA map - Town03_Opt
   weather: ClearNoon         # Weather preset (optional): ClearNoon, CloudyNoon, WetNoon, HardRainNoon, etc.
 
 # ============================================================================

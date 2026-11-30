@@ -11,7 +11,6 @@ class Radar(Sensor):
     def __init__(self, uid, name: str, base_save_dir: str, parent, carla_actor: carla.Sensor):
         super().__init__(uid, name, base_save_dir, parent, carla_actor)
         self.csv_fieldnames = ['frame', 'timestamp', 'x', 'y', 'z', 'roll', 'pitch', 'yaw']
-        self._first_frame = True
 
     def save_to_disk_impl(self, save_dir, sensor_data) -> dict:
         """
@@ -52,7 +51,6 @@ class Radar(Sensor):
         # Save metadata on first frame
         if self._first_frame:
             self.save_radar_metadata(save_dir)
-            self._first_frame = False
 
         return {
             'success': True,
@@ -74,7 +72,14 @@ class Radar(Sensor):
             'vertical_fov': float(self.carla_actor.attributes.get('vertical_fov', 30.0)),
             'points_per_second': int(self.carla_actor.attributes.get('points_per_second', 1500)),
             'range': float(self.carla_actor.attributes.get('range', 100.0)),
-            'data_format': 'csv'  # Single CSV format for structured radar data
+            'data_format': 'csv',
+            'coordinate_system': 'right_handed_x_forward_y_left_z_up',
+            'data_fields': {
+                'x,y,z': 'm, sensor-local Cartesian coordinates',
+                'depth': 'm, slant range',
+                'azimuth,altitude': 'rad, native CARLA polar angles',
+                'velocity': 'm/s, native radial relative velocity, positive receding',
+            },
         }
 
         import json

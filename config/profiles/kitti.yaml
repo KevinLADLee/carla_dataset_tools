@@ -1,5 +1,5 @@
 # CARLA Dataset Recording Configuration - KITTI Style
-# Compatible with CARLA 0.9.16
+# Compatible with CARLA 1.0
 # Configured for KITTI-style autonomous driving dataset generation
 
 # ============================================================================
@@ -8,7 +8,7 @@
 recording:
   frame_total: 12000        # Total frames to record - 总帧数
   frame_step: 2             # Save every 3rd frame - 每3帧保存
-  map: Town02                # CARLA map
+  map: Town02_Opt                # CARLA map
   weather: ClearNoon        # Weather preset (optional): ClearNoon, CloudyNoon, WetNoon, HardRainNoon, etc.
 
 # ============================================================================

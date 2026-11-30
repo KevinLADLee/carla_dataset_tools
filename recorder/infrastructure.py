@@ -9,14 +9,13 @@ attached to them for broadcasting V2X messages.
 
 Key Features:
 - Static positioning at specified world coordinates
-- V2X Custom sensor support for one-way message broadcasting
+- V2X Custom sensor support for sending and receiving broadcasts
 - JSON-formatted message generation for RSU information
 - Integration with V2X communication protocols
 
 Limitations:
 - Infrastructure does NOT support V2X CAM sensors (requires vehicle dynamics)
 - Only supports V2X Custom sensors for manual message sending
-- One-way communication only (can send but not receive messages)
 """
 
 import json
@@ -151,7 +150,7 @@ class Infrastructure(PseudoActor):
         # Send through all registered V2X Custom sensors
         for sensor in self.v2x_custom_sensors:
             try:
-                sensor.carla_actor.send(message)
+                sensor.send_text(message)
                 if self._control_step_count % 10 == 1:  # Log every 10 calls
                     logger.info(f"✓ Infrastructure '{self.name}' sent V2X message: {message[:60]}...")
             except Exception as e:
@@ -183,12 +182,12 @@ class Infrastructure(PseudoActor):
             "type": "RSU",
             "name": self.name,
             "location": {
-                "x": float(location.x),
-                "y": float(location.y),
-                "z": float(location.z)
+                "x": round(location.x, 3),
+                "y": round(location.y, 3),
+                "z": round(location.z, 3)
             }
         }
-        return json.dumps(message_data)
+        return json.dumps(message_data, separators=(',', ':'), ensure_ascii=False)
 
     def save_to_disk(self, frame_id, timestamp, debug=False):
         """

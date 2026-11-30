@@ -1,5 +1,5 @@
 # CARLA Dataset Recording Configuration - Argoverse Style
-# Compatible with CARLA 0.9.16
+# Compatible with CARLA 1.0
 # Configured for Argoverse-style autonomous driving dataset
 
 # ============================================================================
@@ -8,7 +8,7 @@
 recording:
   frame_total: 12000
   frame_step: 3
-  map: Town03               # Urban environment - 城市环境
+  map: Town03_Opt               # Urban environment - 城市环境
 
 # ============================================================================
 # Spectator Camera Position - 观察者相机位置

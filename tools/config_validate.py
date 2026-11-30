@@ -59,7 +59,7 @@ def main():
     # Validate
     try:
         # Try as file path first
-        if Path(config_to_validate).exists():
+        if args.profile is None and (Path(config_to_validate).is_file() or Path(config_to_validate).suffix):
             print(f"Validating configuration file: {config_to_validate}")
             config = config_manager.load_config(config_to_validate)
         else:
@@ -72,14 +72,19 @@ def main():
         print("\nConfiguration summary:")
         print(f"  Map: {config['recording']['map']}")
         print(f"  Total frames: {config['recording']['frame_total']}")
-        print(f"  Frame step: {config['recording']['frame_step']}")
+        step = config['recording']['frame_step']
+        frames = config['recording']['frame_total']
+        delta = config['world_settings']['fixed_delta_seconds']
+        print(f"  Frame step: {step}")
+        print(f"  Simulation duration: {frames * delta:g} s")
+        print(f"  Requested frame groups: {len(range(0, frames, step))}")
         print(f"  Synchronous mode: {config['world_settings']['synchronous_mode']}")
         print(f"  Fixed delta seconds: {config['world_settings']['fixed_delta_seconds']}")
         print(f"  Number of actors: {len(config['actors'])}")
 
         if 'other_vehicles' in config:
             ov = config['other_vehicles']
-            print(f"  Background vehicles: {ov.get('count', 0)}")
+            print(f"  Requested background vehicles: {ov.get('count', 0) + len(ov.get('spawn_points', []))}")
 
         # Show sensor count
         total_sensors = sum(len(actor.get('sensors', [])) for actor in config['actors'])

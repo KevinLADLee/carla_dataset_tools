@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import sys
+from pathlib import Path
 import csv
 import carla
 import cv2 as cv
@@ -45,11 +45,9 @@ class CameraBase(Sensor):
             sensor_data.convert(self.color_converter)
 
         # Convert raw data to numpy array, image type is 'bgra8'
-        carla_image_data_array = np.ndarray(shape=(sensor_data.height,
-                                                   sensor_data.width,
-                                                   CARLA_IMAGE_CHANNELS),
-                                            dtype=CARLA_IMAGE_DTYPE,
-                                            buffer=sensor_data.raw_data)
+        carla_image_data_array = np.frombuffer(sensor_data.raw_data, dtype=CARLA_IMAGE_DTYPE).reshape(
+            sensor_data.height, sensor_data.width, CARLA_IMAGE_CHANNELS
+        )
 
         # Generate filename using absolute frame ID from sensor_data
         filename = "{}.png".format(IMAGE_FRAME_ID_FORMAT.format(sensor_data.frame))
@@ -73,17 +71,11 @@ class CameraBase(Sensor):
 
         return result
 
-    def save_camera_info(self, save_dir):
+    def save_camera_info(self, save_dir, extra_metadata=None):
         with open('{}/camera_info.csv'.format(save_dir), 'w', encoding='utf-8') as csv_file:
-            fieldnames = {'width',
-                          'height',
-                          'fx',
-                          'fy',
-                          'cx',
-                          'cy'}
-            writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
-            writer.writeheader()
             camera_info = self.get_camera_info()
+            writer = csv.DictWriter(csv_file, fieldnames=list(camera_info))
+            writer.writeheader()
             writer.writerow(camera_info)
 
         # Also save as metadata JSON
@@ -102,6 +94,8 @@ class CameraBase(Sensor):
         if hasattr(self, 'color_converter') and self.color_converter:
             additional_metadata['color_conversion'] = str(self.color_converter)
 
+        if extra_metadata:
+            additional_metadata.update(extra_metadata)
         self.save_sensor_metadata(save_dir, additional_metadata)
 
     def get_camera_info(self):
@@ -109,7 +103,6 @@ class CameraBase(Sensor):
         camera_height = int(self.carla_actor.attributes['image_size_y'])
 
         # CARLA camera calibration formula
-        # Reference: https://carla.readthedocs.io/en/0.9.16/tuto_G_bounding_boxes/
         # focal = w / (2.0 * tan(fov / 2))
         # Note: FOV is the FULL field of view angle, we need the HALF-angle for tan()
         fov_deg = float(self.carla_actor.attributes['fov'])
@@ -125,8 +118,8 @@ class CameraBase(Sensor):
             'fy': fx
         }
 
-    def get_transform(self) -> Transform:
-        c_trans = self.carla_actor.get_transform()
+    @staticmethod
+    def convert_pose(c_trans) -> Transform:
         trans = carla_transform_to_transform(c_trans)
         quat = trans.rotation.get_quaternion()
         quat_swap = transforms3d.quaternions.mat2quat(np.matrix(
@@ -146,16 +139,57 @@ class RgbCamera(CameraBase):
         super().__init__(uid, name, base_save_dir, parent, carla_actor, color_converter)
 
 
+class RayTracedLensCamera(RgbCamera):
+    def get_camera_info(self):
+        attrs = self.carla_actor.attributes
+        width, height = int(attrs['image_size_x']), int(attrs['image_size_y'])
+        info = {
+            'width': width, 'height': height, 'camera_model': attrs['camera_model'],
+            'fov': float(attrs['fov']), 'theta_max_deg': float(attrs['theta_max_deg']),
+            'distortion_coeffs': [float(v) for v in attrs['distortion_coeffs'].split(',') if v.strip()],
+            'lut': attrs['lut'],
+        }
+        for key in ('fx', 'fy', 'cx', 'cy'):
+            info[f'{key}_normalized'] = float(attrs[key])
+        if info['fx_normalized'] > 0:
+            info['intrinsics_source'] = 'explicit'
+            info['fx'] = info['fx_normalized'] * width
+            info['fy'] = info['fy_normalized'] * height if info['fy_normalized'] > 0 else info['fx']
+            info['cx'] = info['cx_normalized'] * width
+            info['cy'] = info['cy_normalized'] * height
+        else:
+            info['intrinsics_source'] = 'fov'
+        return info
+
+
 class SemanticSegmentationCamera(CameraBase):
-    """
-    Semantic segmentation camera using CityScapesPalette color converter.
-    CityScapesPalette encoding provides complete semantic classification with readable colors.
-    """
+    """Preserve raw class tags and the palette image used by label_tools."""
     def __init__(self, uid, name: str, base_save_dir: str, parent, carla_actor: carla.Sensor,
                  color_converter: carla.ColorConverter = None):
         # Use CityScapesPalette for semantic segmentation with proper color mapping
         color_converter = carla.ColorConverter.CityScapesPalette
         super().__init__(uid, name, base_save_dir, parent, carla_actor, color_converter)
+
+
+    def save_to_disk_impl(self, save_dir, sensor_data):
+        # convert(CityScapesPalette) mutates the callback buffer in place.
+        raw = np.frombuffer(sensor_data.raw_data, dtype=np.uint8).reshape(
+            sensor_data.height, sensor_data.width, CARLA_IMAGE_CHANNELS
+        )
+        raw_file = Path('raw') / f'{sensor_data.frame:010d}.png'
+        raw_path = Path(save_dir) / raw_file
+        raw_path.parent.mkdir(exist_ok=True)
+        if not cv.imwrite(str(raw_path), raw):
+            raise OSError(f'Failed to write raw semantic tags to {raw_path}')
+        result = super().save_to_disk_impl(save_dir, sensor_data)
+        result['raw_file'] = raw_file.as_posix()
+        return result
+
+    def save_camera_info(self, save_dir):
+        super().save_camera_info(save_dir, {
+            'raw_observation': {'format': 'png', 'encoding': 'bgra8', 'class_channel': 'R',
+                                'file': 'raw/{frame:010d}.png'},
+        })
 
 
 class DepthCamera(CameraBase):
@@ -178,11 +212,9 @@ class DepthCamera(CameraBase):
         """
         # CARLA Raw converter already encodes depth information in BGRA format
         # Save directly as PNG - this preserves the full depth encoding from CARLA
-        carla_image_data_array = np.ndarray(shape=(sensor_data.height,
-                                                   sensor_data.width,
-                                                   CARLA_IMAGE_CHANNELS),
-                                            dtype=CARLA_IMAGE_DTYPE,
-                                            buffer=sensor_data.raw_data)
+        carla_image_data_array = np.frombuffer(sensor_data.raw_data, dtype=CARLA_IMAGE_DTYPE).reshape(
+            sensor_data.height, sensor_data.width, CARLA_IMAGE_CHANNELS
+        )
 
         # Generate filename using absolute frame ID from sensor_data
         filename = "{}.png".format(IMAGE_FRAME_ID_FORMAT.format(sensor_data.frame))
@@ -203,13 +235,9 @@ class DepthCamera(CameraBase):
 
 
 class InstanceSegmentationCamera(CameraBase):
-    """
-    Instance segmentation camera using CityScapesPalette color converter.
-    CityScapesPalette encoding provides both semantic and instance information with readable colors.
-    """
+    """Keep the raw semantic tag (R) and instance code (G + 256*B)."""
     def __init__(self, uid, name: str, base_save_dir: str, parent, carla_actor: carla.Sensor,
                  color_converter: carla.ColorConverter = None):
-        # Use CityScapesPalette for instance segmentation with proper color mapping
         color_converter = carla.ColorConverter.Raw
         super().__init__(uid, name, base_save_dir, parent, carla_actor, color_converter)
 
@@ -241,9 +269,16 @@ class OpticalFlowCamera(CameraBase):
         flow_data = np.frombuffer(sensor_data.raw_data, dtype=np.float32)
         flow_data = flow_data.reshape((sensor_data.height, sensor_data.width, 2))
 
-        # Convert flow range [-2, 2] to 16-bit PNG for precision preservation
+        raw_file = Path('raw') / f'{sensor_data.frame:010d}.npy'
+        raw_path = Path(save_dir) / raw_file
+        raw_path.parent.mkdir(exist_ok=True)
+        if not np.isfinite(flow_data).all():
+            raise ValueError(f'Non-finite optical flow in frame {sensor_data.frame}')
+        np.save(raw_path, flow_data, allow_pickle=False)
+
+        # Quantize the secondary PNG representation. Raw observations keep all bits.
         # Using formula: uint16_value = ((flow_value + 2) / 4) * 65535
-        flow_16bit = ((flow_data - self.MIN_RANGE) / self.RANGE_SPAN *
+        flow_16bit = ((np.clip(flow_data, self.MIN_RANGE, self.MAX_RANGE) - self.MIN_RANGE) / self.RANGE_SPAN *
                       self.UINT16_MAX).astype(np.uint16)
 
         # Create BGRA image (2 channels of 16-bit flow data stored in 4 channels of 8-bit)
@@ -267,31 +302,22 @@ class OpticalFlowCamera(CameraBase):
         success = cv.imwrite(filepath, flow_bgra)
 
         if success and self.is_first_frame():
-            self.save_camera_info(save_dir)
             self.save_optical_flow_metadata(save_dir, flow_data)
 
         return {
             'success': success,
             'file': filename,
             'encoding': '16-bit_optical_flow_packed_BGRA',
+            'raw_file': raw_file.as_posix(),
             'shape': flow_data.shape,
             'range': '[-2.0, 2.0]'
         }
 
     def save_optical_flow_metadata(self, save_dir, flow_data):
         """Save optical flow camera metadata"""
-        import json
-
-        # Get CARLA actor ID
-        carla_actor_id = self.get_actor_id()
-        
-        # Get camera intrinsics
-        camera_info = self.get_camera_info()
-
         metadata = {
-            'sensor_type': 'sensor.camera.optical_flow',
-            'sensor_id': self.name,
-            'carla_actor_id': carla_actor_id,
+            'raw_observation': {'format': 'npy', 'dtype': 'float32', 'channels': ['u', 'v'],
+                                'units': 'normalized_image_motion', 'file': 'raw/{frame:010d}.npy'},
             'attributes': dict(self.carla_actor.attributes),
             'data_format': 'png_16bit_packed',
             'encoding': {
@@ -299,7 +325,7 @@ class OpticalFlowCamera(CameraBase):
                 'u_channel': 'B(high_byte),G(low_byte)',
                 'v_channel': 'R(high_byte),A(low_byte)',
                 'range': '[-2.0, 2.0]',
-                'units': 'pixels_per_frame'
+                'units': 'normalized_image_motion'
             },
             'flow_statistics': {
                 'u_range': [float(flow_data[:, :, 0].min()), float(flow_data[:, :, 0].max())],
@@ -307,9 +333,6 @@ class OpticalFlowCamera(CameraBase):
                 'magnitude_mean': float(np.sqrt(flow_data[:, :, 0]**2 + flow_data[:, :, 1]**2).mean()),
                 'shape': flow_data.shape
             },
-            'camera_info': camera_info
         }
-
-        with open('{}/sensor_metadata.json'.format(save_dir), 'w', encoding='utf-8') as f:
-            json.dump(metadata, f, indent=2)
+        self.save_camera_info(save_dir, metadata)
 

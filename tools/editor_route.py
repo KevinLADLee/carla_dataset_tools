@@ -7,7 +7,7 @@ by clicking on the map. The routes can be saved as YAML configuration files and
 used in the data recording process.
 
 Usage:
-    python3 route_editor.py --map Town02 --name my_route_01
+    python3 tools/editor_route.py --map Town02_Opt --name my_route_01
 """
 
 import argparse
@@ -372,7 +372,7 @@ class RouteEditor:
             'metadata': {
                 'waypoint_count': len(self.waypoints),
                 'is_loop': self.is_loop,
-                'created_with': 'route_editor.py'
+                'created_with': 'editor_route.py'
             }
         }
 
@@ -399,7 +399,7 @@ class RouteEditor:
             print(f"    - {{x: {wp['x']:.2f}, y: {wp['y']:.2f}, z: {wp['z']:.2f}}}")
         print("\n# Or load from file:")
         print(f"# route:")
-        print(f"#   from_file: {yaml_path}")
+        print(f"#   from_file: {yaml_path.name}")
         print("="*60)
 
         if self.is_loop:
@@ -422,11 +422,11 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-    # Create a route for Town02
-    python3 route_editor.py --map Town02 --name my_route_01
+    # Create a route for Town02_Opt
+    python3 tools/editor_route.py --map Town02_Opt --name my_route_01
 
     # Edit route on current map
-    python3 route_editor.py --name test_route
+    python3 tools/editor_route.py --name test_route
         """
     )
     argparser.add_argument(
@@ -443,7 +443,7 @@ Examples:
     argparser.add_argument(
         '-m', '--map',
         default=None,
-        help='CARLA map to use (e.g., Town02). If not specified, uses current map.')
+        help='CARLA map to use (e.g., Town02_Opt). If not specified, uses current map.')
     argparser.add_argument(
         '-n', '--name',
         default=None,

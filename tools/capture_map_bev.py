@@ -13,7 +13,7 @@ Usage:
     python tools/capture_map_bev.py \\
         --host localhost \\
         --port 2000 \\
-        --map Town02 \\
+        --map Town02_Opt \\
         --output /path/to/output \\
         --height 150 \\
         --fov 60 \\
@@ -876,15 +876,15 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Capture Town02 map with default settings (FOV 60°)
-  python tools/capture_map_bev.py --map Town02 --output ./output
+  # Capture Town02_Opt map with default settings (FOV 60°)
+  python tools/capture_map_bev.py --map Town02_Opt --output ./output
 
   # Test different FOV values to control distortion
-  python tools/capture_map_bev.py --map Town01 --fov 50 --output ./test_fov50  # Less distortion, more tiles
-  python tools/capture_map_bev.py --map Town01 --fov 70 --output ./test_fov70  # More distortion, fewer tiles
+  python tools/capture_map_bev.py --map Town01_Opt --fov 50 --output ./test_fov50  # Less distortion, more tiles
+  python tools/capture_map_bev.py --map Town01_Opt --fov 70 --output ./test_fov70  # More distortion, fewer tiles
 
   # High resolution capture with custom parameters
-  python tools/capture_map_bev.py --map Town01 --output ./output --height 200 --resolution 4000 --overlap 0.2
+  python tools/capture_map_bev.py --map Town01_Opt --output ./output --height 200 --resolution 4000 --overlap 0.2
         """
     )
 

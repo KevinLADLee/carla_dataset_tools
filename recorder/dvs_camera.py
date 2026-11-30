@@ -25,23 +25,17 @@ class DVSCamera(Sensor):
         Returns:
             dict: {'success': bool, 'file': str, 'event_count': int}
         """
-        # Parse events using the same method as manual_control.py
-        events_array = self._parse_dvs_events(sensor_data)
-
-        if len(events_array) == 0:
-            return {
-                'success': True,
-                'file': None,
-                'event_count': 0,
-                'message': 'No events detected in this frame'
-            }
+        # A delivered zero-event packet is a valid, empty observation.
+        events_array = np.frombuffer(sensor_data.raw_data, dtype=np.dtype([
+            ('x', '<u2'), ('y', '<u2'), ('t', '<i8'), ('pol', '?'),
+        ]))
 
         # Save as NPY format (direct numpy array save)
         filename = "{:0>10d}.npy".format(sensor_data.frame)
         filepath = "{}/{}".format(save_dir, filename)
 
         try:
-            np.save(filepath, events_array)
+            np.save(filepath, events_array, allow_pickle=False)
         except Exception as e:
             logger.error(f"Failed to save NPY file: {e}")
             return {
@@ -61,20 +55,6 @@ class DVSCamera(Sensor):
             'event_count': len(events_array),
             'event_density': len(events_array) / (sensor_data.width * sensor_data.height)
         }
-
-    def _parse_dvs_events(self, sensor_data):
-        """
-        Parse DVS events using the exact same method as manual_control.py
-        Based on CARLA 0.9.16 official implementation
-        """
-        try:
-            # CARLA manual_control.py line 1194-1195 implementation
-            events_array = np.frombuffer(sensor_data.raw_data, dtype=np.dtype([
-                ('x', np.uint16), ('y', np.uint16), ('t', np.int64), ('pol', bool)]))
-            return events_array
-        except Exception as e:
-            logger.error(f"Failed to parse DVS events: {e}")
-            return np.array([])
 
     def _save_metadata(self, save_dir, sensor_data):
         """Save DVS camera metadata"""

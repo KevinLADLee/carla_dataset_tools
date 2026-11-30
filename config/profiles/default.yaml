@@ -1,5 +1,5 @@
 # CARLA Dataset Recording Configuration - Default Profile
-# Compatible with CARLA 0.9.16
+# Compatible with CARLA 1.0
 # This is the default configuration template
 
 # ============================================================================
@@ -7,8 +7,8 @@
 # ============================================================================
 recording:
   frame_total: 12000        # Total number of frames to record - 总录制帧数
-  frame_step: 3             # Save data every N frames - 每N帧保存一次数据
-  map: Town02               # CARLA map name (Town01-Town07, Town10HD) - 地图名称
+  frame_step: 1             # Save every simulation tick - 每个仿真步都保存
+  map: Town02_Opt               # Installed CARLA map name - 地图名称
   weather: ClearNoon        # Weather preset (optional): ClearNoon, CloudyNoon, WetNoon, HardRainNoon, etc.
 
 # ============================================================================
@@ -27,7 +27,7 @@ spectator:
 # ============================================================================
 world_settings:
   synchronous_mode: true                # Enable client-server synchronization - 启用同步模式
-  fixed_delta_seconds: 0.1              # Fixed time step (0.0 for variable) - 固定时间步长(秒)
+  fixed_delta_seconds: 0.1              # Simulation seconds per tick - 每步推进的仿真秒数
   substepping: true                     # Enable physics substepping - 启用物理子步
   max_substep_delta_time: 0.01          # Max time for each substep - 每个子步的最大时间(秒)
   max_substeps: 16                      # Max number of substeps - 最大子步数

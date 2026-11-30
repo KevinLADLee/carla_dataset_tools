@@ -357,12 +357,11 @@ def parse_arguments():
         epilog="""
 Examples:
   %(prog)s                           # Use current CARLA world
-  %(prog)s -m Town01                 # Load Town01 map
-  %(prog)s --map Town02              # Load Town02 map
+  %(prog)s -m Town01_Opt                 # Load Town01_Opt map
+  %(prog)s --map Town02_Opt              # Load Town02_Opt map
   %(prog)s --host 192.168.1.100      # Connect to remote CARLA server
 
-Available CARLA maps:
-  Town01, Town02, Town03, Town04, Town05, Town06, Town07, Town10, Town10HD
+Map names come from the server and its installed content packs.
         """)
 
     parser.add_argument('-H', '--host', default='localhost',
@@ -370,7 +369,7 @@ Available CARLA maps:
     parser.add_argument('-p', '--port', type=int, default=2000,
                         help='CARLA server port (default: 2000)')
     parser.add_argument('-m', '--map', dest='map_name',
-                        help='CARLA map to load (e.g., Town01, Town02, etc.)')
+                        help='CARLA map to load (e.g., Town01_Opt, Town02_Opt, etc.)')
 
     return parser.parse_args()
 

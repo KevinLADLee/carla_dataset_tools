@@ -4,21 +4,28 @@ import csv
 import os
 import weakref
 import logging
+import math
 import queue
+import time
 
 import carla
+from param import FRAME_TIMEOUT_SECONDS
 
 from recorder.actor import Actor
 from core.csv_utils import safe_append_to_csv
+from core.transform import Transform, carla_transform_to_transform
 
 # Get logger instance
 logger = logging.getLogger(__name__)
 
-# Sensor queue timeout in seconds
-SENSOR_QUEUE_TIMEOUT = 10.0
-
 
 class Sensor(Actor):
+    # Camera writers override this conversion to express poses in optical coordinates.
+    convert_pose = staticmethod(carla_transform_to_transform)
+
+    def get_transform(self):
+        return self.convert_pose(self.carla_actor.get_transform())
+
     def __init__(self,
                  uid,
                  name: str,
@@ -101,12 +108,13 @@ class Sensor(Actor):
             TimeoutError: If waiting for sensor data times out
             IOError: If data save fails
         """
-        sensor_frame_id = 0
+        sensor_frame_id = None
+        deadline = time.monotonic() + FRAME_TIMEOUT_SECONDS
 
-        while sensor_frame_id < frame_id:
+        while True:
             try:
                 # Get from queue with timeout to prevent permanent blocking
-                sensor_data = self.queue.get(block=True, timeout=SENSOR_QUEUE_TIMEOUT)
+                sensor_data = self.queue.get(timeout=max(0.0, deadline - time.monotonic()))
                 sensor_frame_id = sensor_data.frame
 
                 # Drop old frames
@@ -116,6 +124,15 @@ class Sensor(Actor):
                         f"waiting for frame {frame_id}"
                     )
                     continue
+                if sensor_frame_id > frame_id:
+                    raise RuntimeError(
+                        f"Sensor {self.name}: expected frame {frame_id}, received {sensor_frame_id}"
+                    )
+                if not math.isclose(sensor_data.timestamp, timestamp, rel_tol=0, abs_tol=1e-6):
+                    raise RuntimeError(
+                        f"Sensor {self.name} frame {frame_id}: measurement timestamp "
+                        f"{sensor_data.timestamp} differs from world timestamp {timestamp}"
+                    )
 
                 # Ensure target path exists
                 os.makedirs(self.save_dir, exist_ok=True)
@@ -137,17 +154,17 @@ class Sensor(Actor):
                     raise IOError(error_msg)
 
                 # Save sensor pose
-                self.save_pose(frame_id, timestamp)
+                pose = self.convert_pose(sensor_data.transform)
+                self.save_pose(frame_id, sensor_data.timestamp, pose)
                 self._first_frame = False
 
                 # Prepare return info
-                pose = self.get_transform()
                 result = {
                     'type': 'sensor',
                     'name': self.name,
                     'sensor_type': self.sensor_type,
                     'pose': pose.to_dict(),
-                    'timestamp': timestamp
+                    'timestamp': sensor_data.timestamp
                 }
 
                 # Add sensor-specific info from save_to_disk_impl
@@ -166,7 +183,7 @@ class Sensor(Actor):
                 # 3. System I/O bottleneck preventing sensor data delivery
                 # 4. Synchronous mode timing issues
                 error_msg = (
-                    f"Sensor {self.name} timeout waiting for frame {frame_id} ({SENSOR_QUEUE_TIMEOUT}s). "
+                    f"Sensor {self.name} timeout waiting for frame {frame_id} ({FRAME_TIMEOUT_SECONDS}s). "
                     f"Last received frame: {sensor_frame_id}. "
                     f"Possible causes: CARLA running too slow, sensor stopped responding, or system I/O bottleneck."
                 )
@@ -198,7 +215,7 @@ class Sensor(Actor):
     def is_first_frame(self):
         return self._first_frame
 
-    def save_pose(self, frame_id, timestamp):
+    def save_pose(self, frame_id, timestamp, pose=None):
         """
         Save sensor pose data to CSV file using unified CSV utility.
 
@@ -206,8 +223,7 @@ class Sensor(Actor):
             frame_id: CARLA frame identifier
             timestamp: Simulation timestamp
         """
-        trans = self.get_transform()
-        pose_dict = trans.to_dict()
+        pose_dict = (pose if pose is not None else self.get_transform()).to_dict()
         pose_dict.update({'frame': frame_id,
                           'timestamp': timestamp})
 
@@ -222,9 +238,8 @@ class Sensor(Actor):
             logger_name=f"{self.__class__.__name__}_{self.uid}"
         )
 
-        # Log any errors but continue execution
         if not result['success']:
-            logger.warning(f"Failed to save pose data: {result.get('error', 'Unknown error')}")
+            raise OSError(f"Failed to save pose for {self.name} frame {frame_id}: {result['error']}")
 
     def save_sensor_metadata(self, save_dir, additional_metadata=None):
         """
@@ -236,10 +251,11 @@ class Sensor(Actor):
         """
         import json
 
-        # Get parent transform for relative positioning
-        parent_transform = None
-        if hasattr(self.parent, 'get_transform'):
-            parent_transform = self.parent.get_transform().to_dict()
+        sensor_pose = self.get_transform()
+        parent_pose = carla_transform_to_transform(self.parent.get_carla_transform())
+        sensor_to_parent = Transform.create_transform_from_matrix(
+            parent_pose.get_inverse_matrix() @ sensor_pose.get_matrix()
+        )
 
         # Get CARLA actor ID
         carla_actor_id = self.get_actor_id()
@@ -255,8 +271,9 @@ class Sensor(Actor):
                 'attributes': dict(self.carla_actor.attributes)
             },
             'transform': {
-                'relative_to_parent': self.get_transform().to_dict()
+                'relative_to_parent': sensor_to_parent.to_dict()
             },
+            'parent_transform': parent_pose.to_dict(),
             'recording_info': {
                 'first_frame': None,  # To be filled by subclasses
                 'total_frames': None   # To be filled by subclasses
@@ -267,10 +284,6 @@ class Sensor(Actor):
                 'metadata_file': 'sensor_metadata.json'
             }
         }
-
-        # Add parent transform if available
-        if parent_transform:
-            metadata['parent_transform'] = parent_transform
 
         # Add sensor-specific metadata
         if additional_metadata:

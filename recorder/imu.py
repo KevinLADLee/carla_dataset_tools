@@ -11,7 +11,6 @@ class IMU(Sensor):
         super().__init__(uid, name, base_save_dir, parent, carla_actor)
         # IMU uses separate CSV for 6-axis data with frame and timestamp
         self.imu_fieldnames = ['frame', 'timestamp', 'acc_x', 'acc_y', 'acc_z', 'gyro_x', 'gyro_y', 'gyro_z', 'compass']
-        self._first_frame = True
 
     def save_to_disk_impl(self, save_dir, sensor_data) -> dict:
         """
@@ -52,7 +51,6 @@ class IMU(Sensor):
         # Save metadata on first frame
         if result['success'] and self._first_frame:
             self.save_imu_metadata(save_dir)
-            self._first_frame = False
 
         # Include sensor data in result
         result['data'] = data

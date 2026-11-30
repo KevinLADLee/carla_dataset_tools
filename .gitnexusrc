@@ -1,0 +1,6 @@
+{
+  "analyze": {
+    "indexOnly": true,
+    "defaultBranch": "dev"
+  }
+}

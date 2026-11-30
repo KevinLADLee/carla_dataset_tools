@@ -1,5 +1,5 @@
 # CARLA Dataset Recording Configuration - Simple Profile
-# Compatible with CARLA 0.9.16
+# Compatible with CARLA 1.0
 # Minimal configuration for quick testing and simple scenarios
 
 # ============================================================================
@@ -8,7 +8,7 @@
 recording:
   frame_total: 1000         # Shorter recording for testing - 较短的录制时长用于测试
   frame_step: 1             # Save every frame - 保存每一帧
-  map: Town01               # Simpler map - 更简单的地图
+  map: Town01_Opt               # Simpler map - 更简单的地图
 
 # ============================================================================
 # Spectator Camera Position - 观察者相机位置

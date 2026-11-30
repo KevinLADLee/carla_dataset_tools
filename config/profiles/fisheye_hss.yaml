@@ -1,0 +1,47 @@
+# Three synchronized frames of forward-facing CARLA 1.0 sensors.
+recording:
+  map: Town01_Opt
+  weather: ClearNoon
+  frame_total: 3
+  frame_step: 1
+world_settings:
+  synchronous_mode: true
+  fixed_delta_seconds: 0.05
+  substepping: true
+  max_substep_delta_time: 0.01
+  max_substeps: 10
+traffic_lights: {red_time: 5.0, green_time: 5.0, yellow_time: 1.0}
+actors:
+  - type: vehicle.tesla.model3
+    name: ego_vehicle
+    spawn_point: 1
+    sensors:
+      - type: sensor.camera.rt_lens
+        name: fisheye_front
+        spawn_point: {x: 1.6, y: 0.0, z: 1.7}
+        image_size_x: 640
+        image_size_y: 480
+        # Path-trace each tick at the calibrated resolution. Keep denoising for a moving rig.
+        samples_per_pixel: 64
+        enable_denoiser: true
+        post_process_profile: AutomotiveHDR
+        sensor_tick: 0.0
+        camera_model: kannala_brandt
+        # CARLA accepts normalized viewport units for these four fields.
+        fx: 0.33
+        fy: 0.44
+        cx: 0.5
+        cy: 0.5
+        distortion_coeffs: "0.083092,0.011121,0.008587,0.000854"
+      - type: sensor.lidar.hss_lidar
+        name: hss_lidar
+        spawn_point: {x: 0.0, y: 0.0, z: 2.4}
+        channels: 128
+        range: 100.0
+        rotation_frequency: 20.0
+        horizontal_fov: 120.0
+        horizontal_resolution: 0.1
+        sensor_tick: 0.0
+        upper_fov: 12.9
+        lower_fov: -12.5
+other_vehicles: {count: 0, spawn_points: []}

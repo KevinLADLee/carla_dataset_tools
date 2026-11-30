@@ -14,7 +14,7 @@ from core.geometry import *
 from core.transform import transform_to_carla_transform
 
 from recorder.actor import Actor, PseudoActor
-from recorder.camera import RgbCamera, DepthCamera, SemanticSegmentationCamera, InstanceSegmentationCamera, OpticalFlowCamera
+from recorder.camera import RgbCamera, RayTracedLensCamera, DepthCamera, SemanticSegmentationCamera, InstanceSegmentationCamera, OpticalFlowCamera
 from recorder.lidar import Lidar, SemanticLidar
 from recorder.radar import Radar
 from recorder.dvs_camera import DVSCamera
@@ -27,6 +27,25 @@ from recorder.world import WorldActor
 
 # Get logger instance
 logger = logging.getLogger(__name__)
+
+
+SENSOR_WRITERS = {
+    'sensor.camera.rgb': RgbCamera,
+    'sensor.camera.rt_lens': RayTracedLensCamera,
+    'sensor.camera.depth': DepthCamera,
+    'sensor.camera.semantic_segmentation': SemanticSegmentationCamera,
+    'sensor.camera.instance_segmentation': InstanceSegmentationCamera,
+    'sensor.camera.optical_flow': OpticalFlowCamera,
+    'sensor.camera.dvs': DVSCamera,
+    'sensor.lidar.ray_cast': Lidar,
+    'sensor.lidar.hss_lidar': Lidar,
+    'sensor.lidar.ray_cast_semantic': SemanticLidar,
+    'sensor.other.radar': Radar,
+    'sensor.other.imu': IMU,
+    'sensor.other.gnss': GNSS,
+    'sensor.other.v2x': V2XSensor,
+    'sensor.other.v2x_custom': CustomV2XSensor,
+}
 
 
 class NodeType(Enum):
@@ -300,9 +319,7 @@ class ActorFactory(object):
                         f"Infrastructure '{infrastructure_name}' cannot use 'sensor.other.v2x' (V2X CAM).\n\n"
                         f"Reason: V2X CAM sensors require vehicle dynamics data (speed, acceleration, yaw rate) "
                         f"which static Infrastructure cannot provide.\n\n"
-                        f"Solution: Use 'sensor.other.v2x_custom' instead for Infrastructure.\n\n"
-                        f"Note: Infrastructure V2X Custom sensors support one-way broadcast only (send messages). "
-                        f"For bi-directional V2X communication, use Vehicle actors."
+                        f"Use 'sensor.other.v2x_custom' for Infrastructure."
                     )
 
         infrastructure_object = Infrastructure(uid=self.generate_uid(),
@@ -327,9 +344,9 @@ class ActorFactory(object):
         # Check if loading from file
         if "from_file" in route_info:
             route_file = Path(route_info["from_file"])
-            # If relative path, make it relative to project root
+            # Match the route directory used by ConfigManager.
             if not route_file.is_absolute():
-                route_file = Path(ROOT_PATH) / route_file
+                route_file = Path(ROOT_PATH) / "routes" / route_file
 
             try:
                 with open(route_file, 'r', encoding='utf-8') as f:
@@ -337,6 +354,7 @@ class ActorFactory(object):
                     # Use waypoints and mode from file
                     route_config['waypoints'] = route_data.get('waypoints', [])
                     route_config['mode'] = route_data.get('mode', 'strict')
+                    route_config['loop'] = route_data.get('loop', False)
                     logger.info(f"Loaded route from file: {route_file} ({len(route_config['waypoints'])} waypoints)")
             except Exception as e:
                 warnings.warn(f"Failed to load route from {route_file}: {e}")
@@ -345,6 +363,7 @@ class ActorFactory(object):
             # Use directly specified waypoints
             route_config['waypoints'] = route_info.get('waypoints', [])
             route_config['mode'] = route_info.get('mode', 'strict')
+            route_config['loop'] = route_info.get('loop', False)
 
         # Validate minimum requirements
         if len(route_config.get('waypoints', [])) < 2:
@@ -354,19 +373,10 @@ class ActorFactory(object):
         return route_config
 
     def create_sensor_node(self, sensor_info: dict, parent_actor: PseudoActor, sensor_name_set: set):
-        sensor_type = str(sensor_info.pop("type"))
-        sensor_name = get_name_from_json(sensor_info, sensor_name_set)
-        spawn_point = sensor_info.pop("spawn_point")
-        sensor_transform = create_spawn_point(
-            spawn_point.pop("x", 0.0),
-            spawn_point.pop("y", 0.0),
-            spawn_point.pop("z", 0.0),
-            spawn_point.pop("roll", 0.0),
-            spawn_point.pop("pitch", 0.0),
-            spawn_point.pop("yaw", 0.0))
-        blueprint = self.blueprint_lib.find(sensor_type)
-        for attribute, value in sensor_info.items():
-            blueprint.set_attribute(attribute, str(value))
+        cmd = self.create_sensor_spawn_command(sensor_info, parent_actor.name)
+        cmd['sensor_name'] = get_name_from_json(sensor_info.copy(), sensor_name_set)
+        blueprint = cmd['blueprint']
+        sensor_transform = cmd['transform']
         if parent_actor.get_carla_actor() is not None:
             carla_actor = self.world.spawn_actor(blueprint, sensor_transform, parent_actor.get_carla_actor())
         else:
@@ -374,90 +384,8 @@ class ActorFactory(object):
             sensor_transform = carla.Transform(sensor_location, sensor_transform.rotation)
             carla_actor = self.world.spawn_actor(blueprint, sensor_transform)
 
-        sensor_actor = None
-        if sensor_type == 'sensor.camera.rgb':
-            sensor_actor = RgbCamera(uid=self.generate_uid(),
-                                     name=sensor_name,
-                                     base_save_dir=parent_actor.get_save_dir(),
-                                     carla_actor=carla_actor,
-                                     parent=parent_actor)
-        elif sensor_type == 'sensor.camera.depth':
-            sensor_actor = DepthCamera(uid=self.generate_uid(),
-                                       name=sensor_name,
-                                       base_save_dir=parent_actor.get_save_dir(),
-                                       carla_actor=carla_actor,
-                                       parent=parent_actor)
-        elif sensor_type == 'sensor.camera.semantic_segmentation':
-            sensor_actor = SemanticSegmentationCamera(uid=self.generate_uid(),
-                                                      name=sensor_name,
-                                                      base_save_dir=parent_actor.get_save_dir(),
-                                                      carla_actor=carla_actor,
-                                                      parent=parent_actor)
-        elif sensor_type == 'sensor.lidar.ray_cast':
-            sensor_actor = Lidar(uid=self.generate_uid(),
-                                 name=sensor_name,
-                                 base_save_dir=parent_actor.get_save_dir(),
-                                 carla_actor=carla_actor,
-                                 parent=parent_actor)
-        elif sensor_type == 'sensor.lidar.ray_cast_semantic':
-            sensor_actor = SemanticLidar(uid=self.generate_uid(),
-                                         name=sensor_name,
-                                         base_save_dir=parent_actor.get_save_dir(),
-                                         carla_actor=carla_actor,
-                                         parent=parent_actor)
-        elif sensor_type == 'sensor.other.radar':
-            sensor_actor = Radar(uid=self.generate_uid(),
-                                 name=sensor_name,
-                                 base_save_dir=parent_actor.get_save_dir(),
-                                 carla_actor=carla_actor,
-                                 parent=parent_actor)
-        elif sensor_type == 'sensor.camera.instance_segmentation':
-            sensor_actor = InstanceSegmentationCamera(uid=self.generate_uid(),
-                                                      name=sensor_name,
-                                                      base_save_dir=parent_actor.get_save_dir(),
-                                                      carla_actor=carla_actor,
-                                                      parent=parent_actor)
-        elif sensor_type == 'sensor.camera.dvs':
-            sensor_actor = DVSCamera(uid=self.generate_uid(),
-                                    name=sensor_name,
-                                    base_save_dir=parent_actor.get_save_dir(),
-                                    carla_actor=carla_actor,
-                                    parent=parent_actor)
-        elif sensor_type == 'sensor.other.imu':
-            sensor_actor = IMU(uid=self.generate_uid(),
-                              name=sensor_name,
-                              base_save_dir=parent_actor.get_save_dir(),
-                              carla_actor=carla_actor,
-                              parent=parent_actor)
-        elif sensor_type == 'sensor.other.gnss':
-            sensor_actor = GNSS(uid=self.generate_uid(),
-                               name=sensor_name,
-                               base_save_dir=parent_actor.get_save_dir(),
-                               carla_actor=carla_actor,
-                               parent=parent_actor)
-        elif sensor_type == 'sensor.camera.optical_flow':
-            sensor_actor = OpticalFlowCamera(uid=self.generate_uid(),
-                                             name=sensor_name,
-                                             base_save_dir=parent_actor.get_save_dir(),
-                                             carla_actor=carla_actor,
-                                             parent=parent_actor)
-        elif sensor_type == 'sensor.other.v2x':
-            sensor_actor = V2XSensor(uid=self.generate_uid(),
-                                     name=sensor_name,
-                                     base_save_dir=parent_actor.get_save_dir(),
-                                     carla_actor=carla_actor,
-                                     parent=parent_actor)
-        elif sensor_type == 'sensor.other.v2x_custom':
-            sensor_actor = CustomV2XSensor(uid=self.generate_uid(),
-                                           name=sensor_name,
-                                           base_save_dir=parent_actor.get_save_dir(),
-                                           carla_actor=carla_actor,
-                                           parent=parent_actor)
-        else:
-            logger.error(f"Unsupported sensor type: {sensor_type}")
-            raise AttributeError(f"Unsupported sensor type: {sensor_type}")
-        sensor_node = Node(sensor_actor, NodeType.SENSOR)
-        return sensor_node
+        sensor = self.create_sensor_object(cmd, carla_actor, parent_actor)
+        return Node(sensor, NodeType.SENSOR)
 
     def generate_uid(self):
         uid = self._uid_count
@@ -500,19 +428,20 @@ class ActorFactory(object):
                 - sensors: List of sensor spawn commands
         """
         vehicle_type = actor_info["type"]
-        vehicle_name = get_name_from_json(actor_info, self.v2x_layer_name_set)
+        # The legacy name parser consumes the key; IndexManager still needs the config.
+        vehicle_name = get_name_from_json(actor_info.copy(), self.v2x_layer_name_set)
         spawn_point = actor_info["spawn_point"]
 
         if type(spawn_point) is int:
             transform = self.spawn_points[spawn_point]
         else:
             transform = create_spawn_point(
-                spawn_point.pop("x", 0.0),
-                spawn_point.pop("y", 0.0),
-                spawn_point.pop("z", 0.0),
-                spawn_point.pop("roll", 0.0),
-                spawn_point.pop("pitch", 0.0),
-                spawn_point.pop("yaw", 0.0)
+                spawn_point.get("x", 0.0),
+                spawn_point.get("y", 0.0),
+                spawn_point.get("z", 0.0),
+                spawn_point.get("roll", 0.0),
+                spawn_point.get("pitch", 0.0),
+                spawn_point.get("yaw", 0.0)
             )
 
         blueprint = self.blueprint_lib.find(vehicle_type)
@@ -548,7 +477,6 @@ class ActorFactory(object):
 
         Prepares a sensor spawn command with blueprint configuration and
         relative transform. The command is stored for later batch execution.
-        For V2X sensors, provides detailed logging of attribute configuration.
 
         Args:
             sensor_info: Sensor configuration dictionary containing:
@@ -574,22 +502,19 @@ class ActorFactory(object):
         # Get blueprint
         blueprint = self.blueprint_lib.find(sensor_type)
 
-        # Set attributes with detailed logging for V2X sensors
-        # V2X sensors have many configurable parameters (transmit power, frequency, etc.)
-        is_v2x_sensor = 'v2x' in sensor_type.lower()
-        if is_v2x_sensor:
-            logger.info(f"Configuring V2X sensor: {sensor_name} ({sensor_type})")
-
-        for attr_key, attr_value in sensor_info.items():
-            if attr_key not in ['type', 'name', 'spawn_point']:
-                if blueprint.has_attribute(attr_key):
-                    blueprint.set_attribute(attr_key, str(attr_value))
-                    if is_v2x_sensor:
-                        logger.info(f"  ✓ {attr_key} = {attr_value}")
-                else:
-                    # Log unsupported attributes for V2X sensors (helps debug config issues)
-                    if is_v2x_sensor:
-                        logger.warning(f"  ❌ {attr_key} = {attr_value} (NOT SUPPORTED BY BLUEPRINT)")
+        attributes = sensor_info
+        if sensor_type == 'sensor.camera.rt_lens':
+            attributes = {'samples_per_pixel': 64, 'enable_denoiser': True,
+                          'post_process_profile': 'AutomotiveHDR', **sensor_info}
+        for key, value in attributes.items():
+            if key in ('type', 'name', 'spawn_point'):
+                continue
+            if not blueprint.has_attribute(key):
+                raise ValueError(f"Sensor {sensor_name} ({sensor_type}) has no attribute '{key}'")
+            try:
+                blueprint.set_attribute(key, str(value))
+            except (ValueError, RuntimeError) as exc:
+                raise ValueError(f"Sensor {sensor_name} ({sensor_type}): invalid {key}={value!r}") from exc
 
         # Get relative transform
         spawn_point = sensor_info["spawn_point"]
@@ -612,7 +537,7 @@ class ActorFactory(object):
             'sensor_info': sensor_info
         }
 
-    def create_other_vehicle_spawn_commands(self, other_vehicles_info):
+    def create_other_vehicle_spawn_commands(self, other_vehicles_info, reserved_transforms=()):
         """
         Create background vehicle spawn commands for batch spawning.
 
@@ -666,7 +591,13 @@ class ActorFactory(object):
 
         if vehicle_count:
             # Get all available spawn points
-            all_spawn_points = self.world.get_map().get_spawn_points()
+            def position(transform):
+                location = transform.location
+                return location.x, location.y, location.z
+
+            occupied = {position(t) for t in reserved_transforms}
+            occupied.update(position(cmd['transform']) for cmd in commands)
+            all_spawn_points = [t for t in self.spawn_points if position(t) not in occupied]
 
             # Limit count to available spawn points (CARLA official pattern)
             # Each vehicle needs a unique spawn point to avoid conflicts
@@ -696,140 +627,14 @@ class ActorFactory(object):
         return commands
 
     def create_sensor_object(self, sensor_cmd, carla_sensor, parent_vehicle):
-        """
-        Create sensor object from spawn command and spawned CARLA actor.
-
-        This method is called after batch spawning to create the appropriate
-        sensor wrapper object based on sensor type. The sensor object handles
-        data saving and provides a unified interface for all sensor types.
-
-        Supported sensor types:
-        - Camera: RGB, Depth, Semantic Segmentation, Instance Segmentation, DVS, Optical Flow
-        - LiDAR: Ray Cast, Semantic Ray Cast
-        - Other: Radar, IMU, GNSS, V2X (CAM and Custom)
-
-        Args:
-            sensor_cmd: Sensor spawn command dictionary (from create_sensor_spawn_command)
-            carla_sensor: Spawned CARLA sensor actor (from batch spawn response)
-            parent_vehicle: Parent actor object (Vehicle, Infrastructure, etc.)
-
-        Returns:
-            Sensor object instance (RgbCamera, Lidar, V2XSensor, etc.)
-
-        Raises:
-            AttributeError: If sensor type is not supported
-        """
+        """Attach the writer for a spawned CARLA sensor to its dataset directory."""
         sensor_type = sensor_cmd['sensor_type']
-        sensor_name = sensor_cmd['sensor_name']
-        save_dir = f"{parent_vehicle.save_dir}/{sensor_name}"
-
-        # Create sensor object based on type
-        if sensor_type == "sensor.camera.rgb":
-            sensor_object = RgbCamera(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.camera.semantic_segmentation":
-            sensor_object = SemanticSegmentationCamera(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.camera.depth":
-            sensor_object = DepthCamera(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.lidar.ray_cast":
-            sensor_object = Lidar(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.lidar.ray_cast_semantic":
-            sensor_object = SemanticLidar(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.other.radar":
-            sensor_object = Radar(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.camera.instance_segmentation":
-            sensor_object = InstanceSegmentationCamera(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.camera.dvs":
-            sensor_object = DVSCamera(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.other.imu":
-            sensor_object = IMU(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.other.gnss":
-            sensor_object = GNSS(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.camera.optical_flow":
-            sensor_object = OpticalFlowCamera(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.other.v2x":
-            sensor_object = V2XSensor(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        elif sensor_type == "sensor.other.v2x_custom":
-            sensor_object = CustomV2XSensor(
-                uid=self.generate_uid(),
-                name=sensor_name,
-                base_save_dir=parent_vehicle.save_dir,
-                carla_actor=carla_sensor,
-                parent=parent_vehicle
-            )
-        else:
-            logger.error(f"Unsupported sensor type: {sensor_type}")
+        if sensor_type not in SENSOR_WRITERS:
             raise AttributeError(f"Unsupported sensor type: {sensor_type}")
-
-        return sensor_object
+        return SENSOR_WRITERS[sensor_type](
+            uid=self.generate_uid(),
+            name=sensor_cmd['sensor_name'],
+            base_save_dir=parent_vehicle.get_save_dir(),
+            carla_actor=carla_sensor,
+            parent=parent_vehicle,
+        )

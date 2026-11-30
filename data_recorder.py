@@ -1,12 +1,18 @@
 import argparse
+import hashlib
+import logging
 import os
 import signal
+import subprocess
 import time
-import logging
+from contextlib import ExitStack
+from itertools import count
+from pathlib import Path
 
 import carla
+import yaml
 
-from param import *
+from param import FRAME_TIMEOUT_SECONDS, RAW_DATA_PATH, ROOT_PATH
 from config.config_manager import ConfigManager, ConfigValidationError
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
@@ -15,12 +21,16 @@ from core.transform import transform_to_carla_transform
 from core.logger import configure_global_logging, get_logger
 
 
+RPC_TIMEOUT_SECONDS = 10.0
+MAP_LOAD_TIMEOUT_SECONDS = 120.0
+
+
 class DataRecorder:
     def __init__(self, args):
         self.host = args.host
         self.port = args.port
         self.carla_client = carla.Client(self.host, self.port)
-        self.carla_client.set_timeout(10.0)
+        self.carla_client.set_timeout(RPC_TIMEOUT_SECONDS)
 
         # Delay initialization until setting_world_and_actors
         # to ensure correct initialization order
@@ -28,6 +38,7 @@ class DataRecorder:
         self.tm = None
         self.debug_helper = None
         self.actor_tree = None
+        self._cleanup = ExitStack()
 
         self.record_name = None
         self.base_save_dir = None
@@ -36,6 +47,8 @@ class DataRecorder:
         self.frame_total = -1
         self.frame_step = 1
         self.interrupted = False
+        self.background_vehicles = {}
+        self.vehicles = {}
         self.logger = get_logger(__name__)
 
         # Setup signal handler
@@ -47,7 +60,15 @@ class DataRecorder:
         self.interrupted = True
 
     def destroy(self):
-        self.actor_tree.destroy()
+        self._cleanup.close()
+
+    def _map_rpc(self, method, *args):
+        # Loading a packaged city such as Town12 can take much longer than a tick.
+        self.carla_client.set_timeout(MAP_LOAD_TIMEOUT_SECONDS)
+        try:
+            return method(*args)
+        finally:
+            self.carla_client.set_timeout(RPC_TIMEOUT_SECONDS)
 
     def set_traffic_light_time(self, traffic_light_setting):
         actor_list = self.world.get_actors()
@@ -77,7 +98,11 @@ class DataRecorder:
 
         map_name = config['recording']['map']
         self.logger.info(f"Loading map: {map_name}")
-        self.carla_client.load_world(map_name)
+        available = self.carla_client.get_available_maps()
+        if map_name not in available:
+            raise ConfigValidationError(f"recording.map: {map_name!r} is unavailable on this server. Installed: {sorted(available)}")
+        self._map_rpc(self.carla_client.load_world, map_name)
+        self._cleanup.callback(self._map_rpc, self.carla_client.reload_world)
 
         time.sleep(2.0)  # Wait for map to load
 
@@ -95,6 +120,7 @@ class DataRecorder:
 
         settings = self.world.get_settings()
         settings.synchronous_mode = config['world_settings']['synchronous_mode']
+        settings.no_rendering_mode = False
         settings.fixed_delta_seconds = config['world_settings']['fixed_delta_seconds']
         settings.substepping = config['world_settings']['substepping']
         settings.max_substep_delta_time = config['world_settings']['max_substep_delta_time']
@@ -107,7 +133,7 @@ class DataRecorder:
                 "which may lead to unstable simulation behavior."
             )
             raise ValueError("fixed_delta_seconds > 0.1s is not allowed.")
-        if (settings.fixed_delta_seconds >
+        if (settings.substepping and settings.fixed_delta_seconds >
                 settings.max_substep_delta_time * settings.max_substeps):
             error_msg = (
                 f"Invalid world settings: fixed_delta_seconds "
@@ -124,6 +150,12 @@ class DataRecorder:
         self.logger.info(f"  Max substep delta time: {settings.max_substep_delta_time}")
         self.logger.info(f"  Max substeps: {settings.max_substeps}")
 
+        # get_settings() returns a copy. Keep the loaded episode's defaults so
+        # even an interrupted settings RPC cannot leave the server awaiting ticks.
+        # Batch actor creation can also tick and wait for a full GPU render.
+        self.carla_client.set_timeout(FRAME_TIMEOUT_SECONDS)
+        self._cleanup.callback(self.carla_client.set_timeout, RPC_TIMEOUT_SECONDS)
+        self._cleanup.callback(self.world.apply_settings, self.world.get_settings())
         self.world.apply_settings(settings)
         self.logger.info("✓ World settings applied")
 
@@ -139,17 +171,16 @@ class DataRecorder:
         tm_port = self.tm.get_port()
         self.logger.info(f"  TM port: {tm_port}")
 
-        self.tm.set_synchronous_mode(True)
+        self._cleanup.callback(self.tm.set_synchronous_mode, False)
+        self.tm.set_synchronous_mode(settings.synchronous_mode)
         self.tm.set_global_distance_to_leading_vehicle(2.5)
-        self.tm.set_respawn_dormant_vehicles(True)
 
         # Official recommended parameters
         self.tm.global_percentage_speed_difference(30.0)  # 30% speed variation
         self.tm.set_random_device_seed(42)  # Deterministic behavior
 
-        self.logger.info("  ✓ TM synchronous mode enabled")
+        self.logger.info(f"  ✓ TM synchronous mode: {settings.synchronous_mode}")
         self.logger.info("  ✓ Global distance: 2.5m")
-        self.logger.info("  ✓ Respawn dormant vehicles: True")
         self.logger.info("  ✓ Global speed difference: 30.0%")
         self.logger.info("  ✓ Deterministic seed: 42")
         self.logger.info("  ✓ Hybrid physics: False (full simulation)")
@@ -167,8 +198,8 @@ class DataRecorder:
                 weather = getattr(carla.WeatherParameters, weather_preset)
                 self.world.set_weather(weather)
                 self.logger.info(f"✓ Weather set to: {weather_preset}")
-            except AttributeError:
-                self.logger.warning(f"Weather preset '{weather_preset}' not found")
+            except AttributeError as exc:
+                raise ConfigValidationError(f"recording.weather: preset {weather_preset!r} is unavailable") from exc
 
         if 'spectator' in config and config['spectator'] is not None:
             pose = config['spectator']
@@ -200,13 +231,22 @@ class DataRecorder:
         self.logger.info("Phase 6: Spawning actors (batch mode)...")
         self.logger.info("=" * 60)
 
-        # Create save directory
-        self.record_name = time.strftime("%Y_%m%d_%H%M", time.localtime())
-        self.base_save_dir = "{}/record_{}".format(RAW_DATA_PATH, self.record_name)
-
         # Initialize ActorTree (spawn vehicles and sensors, autopilot not enabled yet)
         self.actor_tree = ActorTree(self.world, config, self.base_save_dir)
-        self.actor_tree.init(self.carla_client, tm_port)
+        self._cleanup.callback(self.actor_tree.destroy)
+        try:
+            self.actor_tree.init(self.carla_client, tm_port)
+        finally:
+            counts = self.actor_tree.vehicle_counts()
+            self.background_vehicles['spawned'] = counts['background']
+            self.vehicles['spawned'] = counts['configured']
+            self.logger.info("Vehicle spawns (actual/requested): configured %s/%s, background %s/%s",
+                             self.vehicles['spawned'], self.vehicles['requested'],
+                             self.background_vehicles['spawned'], self.background_vehicles['requested'])
+        self.index_manager.publish_run(vehicles=self.vehicles, background_vehicles=self.background_vehicles)
+        if self.require_background and self.background_vehicles['spawned'] != self.background_vehicles['requested']:
+            raise RuntimeError(f"other_vehicles: requested {self.background_vehicles['requested']}, "
+                               f"spawned {self.background_vehicles['spawned']}")
         self.logger.info("✓ All actors spawned (autopilot not enabled yet)")
 
         # ============================================================
@@ -222,7 +262,7 @@ class DataRecorder:
 
         self.logger.info(f"Ticking {init_tick_num} times for vehicles to settle on ground...")
         for i in range(init_tick_num):
-            self.world.tick()
+            self.world.tick(seconds=FRAME_TIMEOUT_SECONDS)
             if (i + 1) % 2 == 0 or (i + 1) == init_tick_num:  # Log every 2 ticks and last tick
                 self.logger.info(f"  Stabilization tick {i + 1}/{init_tick_num}")
 
@@ -279,29 +319,78 @@ class DataRecorder:
         self.logger.info(f"  Actors: {len(self.actor_tree.node_list)} nodes")
         self.logger.info("=" * 60)
 
-        # Initialize IndexManager after all actors are created
-        self.logger.info("Initializing IndexManager...")
-        self.index_manager = IndexManager(
-            base_save_dir=self.base_save_dir,
-            config=config
-        )
-        self.logger.info("✓ IndexManager initialized")
+    def _prepare_output(self, config, source_bytes, config_source):
+        # Reserve a fresh directory even for concurrent starts in the same minute.
+        timestamp = time.strftime("%Y_%m%d_%H%M")
+        for attempt in count():
+            name = timestamp if attempt == 0 else f"{timestamp}_{attempt}"
+            directory = os.path.join(RAW_DATA_PATH, f"record_{name}")
+            try:
+                os.makedirs(directory)
+            except FileExistsError:
+                continue
+            self.record_name = name
+            self.base_save_dir = directory
+            break
 
-    def start_record(self, config):
-        """
-        Start recording with the given configuration
-
-        Args:
-            config: Configuration dictionary
-        """
-        self.setting_world_and_actors(config)
-        self.logger.info(f"Recording to folder: {self.base_save_dir}")
-        os.makedirs(self.base_save_dir, exist_ok=True)
-        carla_logfile = f"{self.base_save_dir}/carla_raw_record.log"
-        self.logger.info(f"Start recording to {carla_logfile}")
-        self.carla_client.start_recorder(carla_logfile)
-
+        if source_bytes is None:
+            source_bytes = yaml.safe_dump(config, sort_keys=False).encode('utf-8')
+        config_hash = hashlib.sha256(source_bytes).hexdigest()
+        (Path(self.base_save_dir) / 'capture.yaml').write_bytes(source_bytes)
+        self.index_manager = IndexManager(base_save_dir=self.base_save_dir, config=config)
+        self._cleanup.callback(self.index_manager.finalize)
+        commit = None
+        dirty = None
         try:
+            git_options = dict(cwd=ROOT_PATH, capture_output=True, text=True, check=True, timeout=3)
+            commit = subprocess.run(['git', 'rev-parse', 'HEAD'], **git_options).stdout.strip()
+            dirty = bool(subprocess.run(['git', 'status', '--porcelain'], **git_options).stdout)
+        except (OSError, subprocess.SubprocessError):
+            self.logger.warning("Git revision or worktree status unavailable for %s", ROOT_PATH)
+        background = config.get('other_vehicles', {})
+        self.background_vehicles = {
+            'requested': background.get('count', 0) + len(background.get('spawn_points', [])),
+            'spawned': 0,
+        }
+        self.vehicles = {
+            'requested': sum(a['type'].startswith('vehicle.') for a in config.get('actors', [])),
+            'spawned': 0,
+        }
+        self.index_manager.publish_run(
+            run_id=Path(self.base_save_dir).name, status='running', failure_reason=None,
+            config_file='capture.yaml', config_sha256=config_hash, config_source=config_source,
+            config_overrides={'recording.map': config['recording']['map']}
+            if config_source == 'profile' and 'CARLA_MAP' in os.environ else {},
+            tool_commit=commit, tool_worktree_dirty=dirty, client_version=None, server_version=None,
+            requested_world_steps=config['recording']['frame_total'], frame_step=config['recording']['frame_step'],
+            vehicles=self.vehicles, background_vehicles=self.background_vehicles,
+        )
+
+    def start_record(self, config, *, source_bytes=None, config_source='in_memory'):
+        """Record one run, preserving the source file and outcome even when preflight fails."""
+        if config_source in ('file', 'profile') and source_bytes is None:
+            raise ValueError("A file-based recording requires the validated configuration source bytes")
+        self.interrupted = False
+        self.index_manager = None
+        self.actor_tree = None
+        self.base_save_dir = None
+        self.require_background = config_source == 'file'
+        complete_groups = 0
+        try:
+            self._prepare_output(config, source_bytes, config_source)
+            client_version = self.carla_client.get_client_version()
+            self.index_manager.publish_run(client_version=client_version)
+            server_version = self.carla_client.get_server_version()
+            self.index_manager.publish_run(server_version=server_version)
+            if client_version != '1.0' or server_version != '1.0':
+                raise ConfigValidationError(f"CARLA 1.0 required, client={client_version}, server={server_version}")
+            self.setting_world_and_actors(config)
+            self.logger.info(f"Recording to folder: {self.base_save_dir}")
+            carla_logfile = f"{self.base_save_dir}/carla_raw_record.log"
+            self.logger.info(f"Start recording to {carla_logfile}")
+            self.carla_client.start_recorder(carla_logfile)
+            self._cleanup.callback(self.carla_client.stop_recorder)
+
             total_frame_count = 0  # Count from initialization complete
             while True:
                 self.logger.info("="*50)
@@ -309,11 +398,14 @@ class DataRecorder:
                 self.actor_tree.tick_controller()
 
                 # Tick World
-                tick_s = time.time()
-                frame_id = self.world.tick(seconds=60.0)
+                tick_s = time.monotonic()
+                frame_id = self.world.tick(seconds=FRAME_TIMEOUT_SECONDS)
                 world_snapshot = self.world.get_snapshot()
+                if world_snapshot.frame != frame_id:
+                    raise RuntimeError(f"Requested tick {frame_id}, received world snapshot {world_snapshot.frame}. "
+                                       "Verify that this recorder is the only tick driver.")
                 timestamp = world_snapshot.timestamp.elapsed_seconds
-                tick_cost = time.time() - tick_s
+                tick_cost = time.monotonic() - tick_s
 
                 self.logger.info(
                     f"World Tick -> FrameID: {frame_id}, "
@@ -323,7 +415,7 @@ class DataRecorder:
 
                 # Save data to disk
                 if total_frame_count % self.frame_step == 0:
-                    save_s = time.time()
+                    save_s = time.monotonic()
                     try:
                         # Use absolute frame_id (matching dev branch behavior)
                         actors_info = self.actor_tree.tick_data_saving(
@@ -335,7 +427,8 @@ class DataRecorder:
                             frame_id, timestamp, actors_info
                         )
 
-                        save_cost = time.time() - save_s
+                        complete_groups += 1
+                        save_cost = time.monotonic() - save_s
                         self.logger.info(f"Data saved (frame {frame_id}), cost {save_cost:.3f}s")
                     except (RuntimeError, TimeoutError) as e:
                         # Data save failed or timeout - strict mode: abort immediately
@@ -346,9 +439,7 @@ class DataRecorder:
 
                 # Check for user interrupt
                 if self.interrupted:
-                    self.logger.info("User interrupt detected, exiting gracefully...")
-                    time.sleep(2.0)
-                    break
+                    raise InterruptedError("Recording interrupted by SIGINT")
 
                 total_frame_count += 1
                 if total_frame_count >= self.frame_total:
@@ -358,29 +449,30 @@ class DataRecorder:
                     time.sleep(2.0)
                     break
 
-        except KeyboardInterrupt:
-            self.logger.info("Keyboard interrupt received, exiting...")
-        except (RuntimeError, TimeoutError) as e:
-            self.logger.error(f"Recording aborted due to error: {e}")
-            self.logger.error("Data integrity may be compromised. Check logs above for details.")
-        except Exception as e:
-            self.logger.exception(f"Unexpected error during recording: {e}")
-        finally:
-            self.logger.info("Cleaning up resources...")
-
-            # Finalize index files
-            if self.index_manager:
-                try:
-                    self.logger.info("Finalizing index files...")
-                    self.index_manager.finalize()
-                    self.logger.info("✓ Index files finalized")
-                except Exception as e:
-                    self.logger.error(f"Failed to finalize index files: {e}")
-
             self.destroy()
-            self.logger.info("Reloading world...")
-            self.carla_client.reload_world()
-            self.logger.info("Recording session ended.")
+            if self.interrupted:
+                raise InterruptedError("Recording interrupted by SIGINT")
+            self.index_manager.publish_run(status='complete', vehicles=self.vehicles,
+                                           background_vehicles=self.background_vehicles)
+        except BaseException as exc:
+            try:
+                self.destroy()
+            except Exception:
+                self.logger.exception("Cleanup also failed while aborting the recording")
+            if self.index_manager is not None:
+                try:
+                    result = self.index_manager.publish_run(
+                        status='partial' if complete_groups else 'failed',
+                        failure_reason=str(exc) or type(exc).__name__,
+                        vehicles=self.vehicles, background_vehicles=self.background_vehicles,
+                    )
+                    self.logger.error("Recording %s %s: %s (last complete frame: %s)",
+                                      self.base_save_dir, result['status'], result['failure_reason'],
+                                      result['last_complete_frame'])
+                except Exception:
+                    self.logger.exception("Failed to publish recording failure in %s", self.base_save_dir)
+            raise
+        self.logger.info("Recording session ended.")
 
 
 def main():
@@ -463,7 +555,8 @@ def main():
     # Start recording
     try:
         data_recorder = DataRecorder(args)
-        data_recorder.start_record(config)
+        data_recorder.start_record(config, source_bytes=config_manager.source_bytes,
+                                   config_source='file' if args.config else 'profile')
     except Exception as e:
         logger.exception(f"Fatal error in data recorder: {e}")
         return 1

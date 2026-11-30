@@ -79,7 +79,7 @@ class ConfigManager:
 
     Features:
     - Profile-based configuration
-    - CARLA 0.9.16 API validation
+    - CARLA 1.0 API validation
     - Map and weather preset validation
     - Security: 10MB file size limit
     """
@@ -151,8 +151,8 @@ Configuration files use YAML format with the following sections:
 # Recording settings
 recording:
   frame_total: 12000        # Total frames to record
-  frame_step: 3             # Save every N frames
-  map: Town02               # CARLA map name
+  frame_step: 1             # Save every simulation tick by default
+  map: Town02_Opt               # CARLA map name
   weather: ClearNoon        # Weather preset (optional)
 
 # Spectator camera position
@@ -208,23 +208,9 @@ other_vehicles:
   spawn_points: [44, 55, 64]
 ```
 
-### Available Maps (CARLA 0.9.16)
+### CARLA 1.0 maps
 
-**Town Maps:**
-- `Town01`, `Town01_Opt` - Simple town with basic road network
-- `Town02`, `Town02_Opt` - Small town with various intersections
-- `Town03`, `Town03_Opt` - Larger urban area with roundabout
-- `Town04`, `Town04_Opt` - Small town with highway
-- `Town05`, `Town05_Opt` - Urban area with bridge and tunnel
-- `Town06`, `Town06_Opt` - Urban area with multiple lane highway
-- `Town07`, `Town07_Opt` - Rural environment with narrow roads
-- `Town10HD`, `Town10HD_Opt` - High-definition urban area
-- `Town11`, `Town12`, `Town13`, `Town15` - Additional urban variations
-
-**Special Maps:**
-- `AnnotationColorLandscape` - Testing environment
-
-**Note:** `_Opt` versions have optimized geometry for better performance.
+The shipped profiles use `Town01_Opt`, `Town02_Opt` and `Town03_Opt`. Install AdditionalMaps 1.0. For a custom profile, set `recording.map` to a name returned by `client.get_available_maps()` on your server.
 
 ### Weather Presets
 
@@ -251,8 +237,10 @@ Control environmental conditions with weather presets:
 **Default:**
 - `Default` - CARLA's default weather
 
-### Supported Sensor Types (CARLA 0.9.16)
+### Supported Sensor Types (CARLA 1.0)
 
+- `sensor.camera.rt_lens` — calibrated Kannala–Brandt fisheye RGB in the `fisheye_hss` profile
+- `sensor.lidar.hss_lidar` — hybrid solid-state LiDAR with XYZ and intensity in PLY
 - `sensor.camera.rgb` - RGB Camera
 - `sensor.camera.depth` - Depth Camera
 - `sensor.camera.semantic_segmentation` - Semantic Segmentation Camera
@@ -273,7 +261,7 @@ actors:
     spawn_point: 73
     route:
       # Option 1: Load from file
-      from_file: routes/Town02_my_route.yaml
+      from_file: my_route.yaml
 
       # Option 2: Inline waypoints
       mode: strict              # strict | disabled
@@ -290,7 +278,7 @@ actors:
 Route files (YAML) contain waypoint definitions:
 
 ```yaml
-# routes/Town02_my_route.yaml
+# routes/my_route.yaml
 mode: strict
 loop: false
 waypoints:
@@ -318,7 +306,7 @@ Corresponding pickle files (`.pkl`) are automatically generated for internal use
 Use the interactive route editor:
 
 ```bash
-python3 tools/editor_route.py --map Town02 --name my_route
+python3 tools/editor_route.py --map Town02_Opt --name my_route
 ```
 
 **Features:**
@@ -361,8 +349,8 @@ The ConfigManager validates:
 1. **File size**: Maximum 10MB (security)
 2. **YAML syntax**: Valid YAML structure
 3. **Required fields**: All mandatory fields present
-4. **Sensor types**: Match CARLA 0.9.16 API
-5. **Maps**: Valid map names
+4. **Sensor types**: Match CARLA 1.0 API
+5. The recorder checks map availability against the connected server.
 6. **Weather**: Valid weather presets
 7. **Physics constraints**: `fixed_delta_seconds <= max_substep_delta_time * max_substeps`
 
@@ -528,7 +516,7 @@ actors:
 
 #### V2X Sensor Support
 
-Infrastructure supports V2X Custom sensors for one-way message broadcasting:
+Infrastructure supports V2X Custom sensors for broadcasting and receiving messages.
 
 ```yaml
 actors:
@@ -554,7 +542,7 @@ actors:
 - Infrastructure does **NOT** support `sensor.other.v2x` (V2X CAM) sensors
 - V2X CAM requires vehicle dynamics (speed, acceleration) which Infrastructure cannot provide
 - Only `sensor.other.v2x_custom` is supported for Infrastructure
-- Infrastructure V2X is **one-way only** (can send but not receive messages)
+- Infrastructure can receive broadcasts from in-range vehicles.
 
 #### V2X Sensor Types
 
@@ -646,11 +634,11 @@ Generate bird's-eye view (BEV) maps of entire CARLA maps:
 
 ```bash
 # Capture BEV map with default settings
-python3 tools/capture_map_bev.py --map Town02 --output ./bev_output
+python3 tools/capture_map_bev.py --map Town02_Opt --output ./bev_output
 
 # Custom parameters
 python3 tools/capture_map_bev.py \
-  --map Town01 \
+  --map Town01_Opt \
   --output ./bev_output \
   --height 150 \
   --fov 60 \
@@ -659,7 +647,7 @@ python3 tools/capture_map_bev.py \
 ```
 
 **Parameters:**
-- `--map`: CARLA map name (Town01, Town02, etc.)
+- `--map`: CARLA map name (Town01_Opt, Town02_Opt, etc.)
 - `--output`: Output directory path
 - `--height`: Camera height in meters (default: 120)
 - `--fov`: Field of view in degrees (default: 60, lower = less distortion)
@@ -700,10 +688,10 @@ Configure vehicles to follow specific paths for reproducible data collection:
 
 ```bash
 # Start CARLA server
-cd $CARLA_ROOT && ./CarlaUE4.sh
+cd $CARLA_ROOT && ./CarlaUnreal.sh
 
 # Create route using interactive editor
-python3 tools/editor_route.py --map Town02 --name highway_loop
+python3 tools/editor_route.py --map Town02_Opt --name highway_loop
 
 # Click waypoints on the map following your desired path
 # Press Enter to save
@@ -719,7 +707,7 @@ actors:
     name: ego_vehicle
     spawn_point: 73
     route:
-      from_file: routes/Town02_highway_loop.yaml
+      from_file: highway_loop.yaml
     sensors:
       - type: sensor.camera.rgb
         name: front_camera
@@ -774,7 +762,7 @@ When route is configured with `mode: strict`:
 recording:
   frame_total: 50000        # Long recording
   frame_step: 1
-  map: Town02
+  map: Town02_Opt
   weather: ClearNoon
 
 actors:
@@ -782,7 +770,7 @@ actors:
     name: ego_vehicle
     spawn_point: 73
     route:
-      from_file: routes/Town02_continuous_loop.yaml
+      from_file: continuous_loop.yaml
     sensors:
       - type: sensor.camera.rgb
         name: front_camera
@@ -900,7 +888,7 @@ Create specialized profiles for specific scenarios:
 ```yaml
 # config/profiles/urban_night.yaml
 recording:
-  map: Town03
+  map: Town03_Opt
   weather: ClearNight
   frame_total: 5000
 
@@ -993,7 +981,7 @@ def _on_data(self, data):
 
 3. **Verify spawn points:**
 ```bash
-python3 tools/debug_info.py --map Town02
+python3 tools/debug_info.py --map Town02_Opt
 ```
 
 4. **Monitor performance:**

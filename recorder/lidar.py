@@ -72,12 +72,13 @@ class Lidar(Sensor):
                 'coordinate_system': 'right_handed_y_negated'
             },
             'lidar_config': {
-                'channels': int(self.carla_actor.attributes.get('channels', 64)),
-                'range': float(self.carla_actor.attributes.get('range', 100.0)),
-                'points_per_second': int(self.carla_actor.attributes.get('points_per_second', 130000)),
-                'rotation_frequency': float(self.carla_actor.attributes.get('rotation_frequency', 10.0)),
-                'upper_fov': float(self.carla_actor.attributes.get('upper_fov', 10.0)),
-                'lower_fov': float(self.carla_actor.attributes.get('lower_fov', -30.0))
+                key: cast(self.carla_actor.attributes[key])
+                for key, cast in (
+                    ('channels', int), ('range', float), ('points_per_second', int),
+                    ('rotation_frequency', float), ('upper_fov', float), ('lower_fov', float),
+                    ('horizontal_fov', float), ('horizontal_resolution', float),
+                )
+                if key in self.carla_actor.attributes
             },
             'sensor_category': 'lidar'
         }
@@ -141,7 +142,7 @@ class SemanticLidar(Sensor):
         # Create structured array for PLY format (preserve all semantic fields)
         dtype = [
                 ('x', 'f4'), ('y', 'f4'), ('z', 'f4'),
-                ('cos_angle', 'f4'), ('obj_idx', 'i4'), ('obj_tag', 'i4')
+                ('cos_angle', 'f4'), ('obj_idx', 'u4'), ('obj_tag', 'u4')
         ]
         structured_array = np.zeros(len(lidar_data), dtype=dtype)
         structured_array['x'] = lidar_data['x']
@@ -154,6 +155,16 @@ class SemanticLidar(Sensor):
         # Save PLY file
         vertex = PlyElement.describe(structured_array, 'vertex')
         PlyData([vertex]).write(filepath)
+
+        if self.is_first_frame():
+            self.save_sensor_metadata(save_dir, {
+                'sensor_category': 'lidar',
+                'data_format': {
+                    'file_format': 'ply', 'point_format': 'xyz_cos_angle_obj_idx_obj_tag',
+                    'coordinate_system': 'right_handed_y_negated',
+                    'object_index_type': 'uint32', 'semantic_tag_type': 'uint32',
+                },
+            })
 
         return {
             'success': True,

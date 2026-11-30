@@ -16,6 +16,8 @@ import os
 import json
 import csv
 import logging
+import math
+from collections import Counter
 from typing import Dict, List, Optional, Any
 from datetime import datetime
 
@@ -43,6 +45,10 @@ class IndexManager:
         self.start_time = datetime.now()
 
         # Storage for index data
+        self.expected_sensors = {f"{actor['name']}/{sensor['name']}"
+                                 for actor in config.get('actors', []) if actor.get('name')
+                                 for sensor in actor.get('sensors', [])}
+        self.sensor_observations = Counter(dict.fromkeys(sorted(self.expected_sensors), 0))
         self.master_index_data = []  # Global frame index
         self.actor_index_data = {}   # Per-actor index data
         self.world_index_data = []   # World objects index
@@ -66,6 +72,8 @@ class IndexManager:
     def _extract_metadata_from_config(self):
         """Extract actor and sensor metadata from configuration."""
         actors_config = self.config.get('actors', [])
+        name_counts = Counter(sensor.get('name', 'unknown') for actor in actors_config
+                              for sensor in actor.get('sensors', []))
 
         for actor_cfg in actors_config:
             actor_name = actor_cfg.get('name', 'unknown')
@@ -83,23 +91,28 @@ class IndexManager:
                 sensor_name = sensor_cfg.get('name', 'unknown')
                 sensor_type = sensor_cfg.get('type', 'unknown')
 
-                self.dataset_metadata['sensors'][sensor_name] = {
-                    'parent': actor_name,
-                    'type': sensor_type
-                }
+                key = f'{actor_name}/{sensor_name}' if name_counts[sensor_name] > 1 else sensor_name
+                entry = {'parent': actor_name, 'type': sensor_type}
+                self.dataset_metadata['sensors'][key] = entry
 
-                # Add type-specific attributes
                 if sensor_type.startswith('sensor.camera'):
-                    self.dataset_metadata['sensors'][sensor_name].update({
-                        'width': sensor_cfg.get('image_size_x', 800),
-                        'height': sensor_cfg.get('image_size_y', 600),
-                        'fov': sensor_cfg.get('fov', 90.0)
-                    })
+                    entry['width'] = sensor_cfg.get('image_size_x', 800)
+                    entry['height'] = sensor_cfg.get('image_size_y', 600)
+                    if sensor_type == 'sensor.camera.rt_lens':
+                        entry['camera_model'] = sensor_cfg.get('camera_model', 'perspective')
+                    # With explicit intrinsics, the ray-traced lens derives coverage from the lens model.
+                    if sensor_type != 'sensor.camera.rt_lens' or float(sensor_cfg.get('fx', 0)) <= 0:
+                        entry['fov'] = sensor_cfg.get('fov', 90.0)
+                elif sensor_type == 'sensor.lidar.hss_lidar':
+                    for key in ('channels', 'range', 'horizontal_fov', 'horizontal_resolution',
+                                'rotation_frequency', 'upper_fov', 'lower_fov'):
+                        if key in sensor_cfg:
+                            entry[key] = sensor_cfg[key]
                 elif sensor_type.startswith('sensor.lidar'):
-                    self.dataset_metadata['sensors'][sensor_name].update({
+                    entry.update({
                         'channels': sensor_cfg.get('channels', 64),
                         'range': sensor_cfg.get('range', 100.0),
-                        'points_per_second': sensor_cfg.get('points_per_second', 100000)
+                        'points_per_second': sensor_cfg.get('points_per_second', 100000),
                     })
 
     def collect_frame_info(self, frame_id: int, timestamp: float, actors_info: Dict[str, Any]):
@@ -127,64 +140,61 @@ class IndexManager:
                     }
                 }
         """
-        try:
-            # Collect master index entry
-            master_entry = {
-                'frame': frame_id,
-                'timestamp': timestamp,
-                'wall_time': datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
-            }
+        if not math.isfinite(timestamp):
+            raise ValueError(f"Frame {frame_id}: non-finite simulation timestamp {timestamp}")
+        settings = self.config.get('world_settings', {})
+        if self.master_index_data and settings.get('synchronous_mode'):
+            previous = self.master_index_data[-1]
+            step = self.config['recording']['frame_step']
+            elapsed = timestamp - previous['timestamp']
+            expected = step * settings['fixed_delta_seconds']
+            if frame_id != previous['frame'] + step or not math.isclose(elapsed, expected, abs_tol=1e-5):
+                raise ValueError(f"Frame {frame_id} at {timestamp}: expected {step} world steps "
+                                 f"({expected} s) after frame {previous['frame']} at {previous['timestamp']}")
+        master_entry = {
+            'frame': frame_id,
+            'timestamp': timestamp,
+            'wall_time': datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+        }
+        vehicle_rows = {}
+        world_rows = []
+        for actor_name, actor_info in actors_info.items():
+            actor_type = actor_info.get('type')
+            if actor_type == 'sensor':
+                master_entry[f'has_{actor_name}'] = actor_info.get('file') is not None
+            elif actor_type == 'vehicle':
+                master_entry[f'has_{actor_name}'] = True
+            elif actor_type == 'world':
+                master_entry[f'has_{actor_name}_objects'] = actor_info.get('objects_count', 0) > 0
 
-            # Add per-actor availability flags
-            for actor_name, actor_info in actors_info.items():
-                if actor_info.get('type') == 'sensor':
-                    # For sensors, check if data was saved
-                    has_data = actor_info.get('file') is not None
-                    master_entry[f'has_{actor_name}'] = has_data
-                elif actor_info.get('type') == 'vehicle':
-                    # For vehicles, always mark as available if info exists
-                    master_entry[f'has_{actor_name}'] = True
-                elif actor_info.get('type') == 'world':
-                    # For world objects
-                    has_objects = actor_info.get('objects_count', 0) > 0
-                    master_entry[f'has_{actor_name}_objects'] = has_objects
+            if actor_type == 'vehicle' or actor_name.startswith(('vehicle_', 'ego')):
+                vehicle_rows[actor_name] = self._vehicle_row(frame_id, timestamp, actor_info)
+            elif actor_type == 'world':
+                world_rows.append(self._world_row(frame_id, timestamp, actor_info))
 
-            self.master_index_data.append(master_entry)
+        observed = {f'{parent}/{sensor}' for parent, actor in actors_info.items()
+                    for sensor, observation in actor.get('sensors', {}).items() if observation.get('file')}
+        missing = self.expected_sensors - observed
+        if missing:
+            raise ValueError(f"Frame {frame_id}: missing indexed observations {sorted(missing)}")
 
-            # Collect per-actor index data
-            for actor_name, actor_info in actors_info.items():
-                actor_type = actor_info.get('type')
+        # Finalize can run after a failure. Only publish rows for complete frames.
+        for actor_name, row in vehicle_rows.items():
+            self.actor_index_data.setdefault(actor_name, []).append(row)
+        self.world_index_data.extend(world_rows)
+        self.sensor_observations.update(observed)
+        self.master_index_data.append(master_entry)
 
-                # Check if this is a vehicle actor (by type or by naming convention)
-                is_vehicle = (actor_type == 'vehicle' or
-                             actor_name.startswith('vehicle_') or
-                             actor_name.startswith('ego'))
-
-                if is_vehicle:
-                    self._collect_vehicle_index(frame_id, timestamp, actor_name, actor_info)
-                elif actor_type == 'world':
-                    self._collect_world_index(frame_id, timestamp, actor_name, actor_info)
-
-            logger.debug(f"Collected index info for frame {frame_id}")
-
-        except Exception as e:
-            logger.error(f"Failed to collect frame info for frame {frame_id}: {e}")
-            # Don't raise - index collection failure shouldn't stop recording
-
-    def _collect_vehicle_index(self, frame_id: int, timestamp: float,
-                               actor_name: str, actor_info: Dict[str, Any]):
+    def _vehicle_row(self, frame_id: int, timestamp: float,
+                     actor_info: Dict[str, Any]):
         """
         Collect index data for a vehicle and its sensors.
 
         Args:
             frame_id: Absolute CARLA frame ID
             timestamp: Timestamp
-            actor_name: Vehicle actor name
             actor_info: Actor information dictionary
         """
-        if actor_name not in self.actor_index_data:
-            self.actor_index_data[actor_name] = []
-
         index_entry = {
             'frame': frame_id,
             'timestamp': timestamp
@@ -193,31 +203,18 @@ class IndexManager:
         # Add sensor data
         sensors_info = actor_info.get('sensors', {})
         for sensor_name, sensor_info in sensors_info.items():
-            prefix = sensor_name.replace(actor_name + '_', '')  # Remove actor prefix
-
-            # Add file path
-            if 'file' in sensor_info:
-                index_entry[f'{prefix}_file'] = sensor_info['file']
-
-            # Pose data is stored in individual {sensor_name}/poses.csv files
-            # No need to duplicate in sensor_index.csv
-
-            # Add sensor-specific metadata
-            if 'points_count' in sensor_info:
-                index_entry[f'{prefix}_points_count'] = sensor_info['points_count']
-            if 'camera_info' in sensor_info:
-                # Camera info is static, only add on first frame
-                pass
+            for field in ('file', 'raw_file', 'points_count', 'event_count', 'detection_count', 'message_count'):
+                if field in sensor_info:
+                    index_entry[f'{sensor_name}_{field}'] = sensor_info[field]
 
         # Vehicle state is stored in vehicle_status.csv
         # No need to duplicate in sensor_index.csv
 
-        self.actor_index_data[actor_name].append(index_entry)
+        return index_entry
 
-    def _collect_world_index(self, frame_id: int, timestamp: float,
-                            actor_name: str, actor_info: Dict[str, Any]):
+    def _world_row(self, frame_id: int, timestamp: float, actor_info: Dict[str, Any]):
         """Collect index data for world objects."""
-        world_entry = {
+        return {
             'frame': frame_id,
             'timestamp': timestamp,
             'pkl_file': actor_info.get('file', ''),
@@ -226,7 +223,6 @@ class IndexManager:
             'pedestrian_count': actor_info.get('pedestrian_count', 0),
             'static_count': actor_info.get('static_count', 0)
         }
-        self.world_index_data.append(world_entry)
 
     def finalize(self):
         """
@@ -261,12 +257,25 @@ class IndexManager:
             logger.error(f"Failed to save index files: {e}")
             raise
 
+    def publish_run(self, **fields):
+        """Publish the result after the previously indexed groups, including on failure."""
+        self.dataset_metadata.update(fields)
+        self.dataset_metadata.update(
+            complete_frame_groups=len(self.master_index_data),
+            last_complete_frame=self.master_index_data[-1]['frame'] if self.master_index_data else None,
+            sensor_observations=dict(self.sensor_observations),
+        )
+        self._save_dataset_info()
+        return self.dataset_metadata
+
     def _save_dataset_info(self):
         """Save dataset metadata to JSON file."""
         filepath = os.path.join(self.base_save_dir, 'dataset_info.json')
 
-        with open(filepath, 'w', encoding='utf-8') as f:
+        temporary = filepath + '.tmp'
+        with open(temporary, 'w', encoding='utf-8') as f:
             json.dump(self.dataset_metadata, f, indent=2, ensure_ascii=False)
+        os.replace(temporary, filepath)
 
         logger.info(f"✓ Saved dataset_info.json")
 

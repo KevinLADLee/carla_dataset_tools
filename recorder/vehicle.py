@@ -361,17 +361,17 @@ class Vehicle(Actor):
             "type": "VEHICLE",
             "name": self.name,
             "location": {
-                "x": float(location.x),
-                "y": float(location.y),
-                "z": float(location.z)
+                "x": round(location.x, 3),
+                "y": round(location.y, 3),
+                "z": round(location.z, 3)
             }
         }
-        message = json.dumps(message_data)
+        message = json.dumps(message_data, separators=(',', ':'), ensure_ascii=False)
 
         # Send through all registered V2X Custom sensors
         for sensor in self.v2x_custom_sensors:
             try:
-                sensor.carla_actor.send(message)
+                sensor.send_text(message)
                 if self._control_step_count % 10 == 1:
                     logger.info(f"✓ Vehicle '{self.name}' sent V2X message: {message[:60]}...")
             except Exception as e:

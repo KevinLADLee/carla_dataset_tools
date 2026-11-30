@@ -79,7 +79,7 @@ class ConfigManager:
 
     特性:
     - 基于配置文件的配置
-    - CARLA 0.9.16 API 验证
+    - CARLA 1.0 API 验证
     - 地图和天气预设验证
     - 安全性: 10MB 文件大小限制
     """
@@ -151,8 +151,8 @@ class Radar(Sensor):
 # 录制设置
 recording:
   frame_total: 12000        # 要录制的总帧数
-  frame_step: 3             # 每 N 帧保存一次
-  map: Town02               # CARLA 地图名称
+  frame_step: 1             # 默认每个仿真步保存一次
+  map: Town02_Opt               # CARLA 地图名称
   weather: ClearNoon        # 天气预设 (可选)
 
 # 观察者相机位置
@@ -208,23 +208,9 @@ other_vehicles:
   spawn_points: [44, 55, 64]
 ```
 
-### 可用地图 (CARLA 0.9.16)
+### CARLA 1.0 地图
 
-**城镇地图:**
-- `Town01`, `Town01_Opt` - 简单城镇,基本道路网络
-- `Town02`, `Town02_Opt` - 小城镇,各种交叉口
-- `Town03`, `Town03_Opt` - 较大城市区域,带环岛
-- `Town04`, `Town04_Opt` - 小城镇,带高速公路
-- `Town05`, `Town05_Opt` - 城市区域,带桥梁和隧道
-- `Town06`, `Town06_Opt` - 城市区域,多车道高速公路
-- `Town07`, `Town07_Opt` - 乡村环境,狭窄道路
-- `Town10HD`, `Town10HD_Opt` - 高清城市区域
-- `Town11`, `Town12`, `Town13`, `Town15` - 其他城市变体
-
-**特殊地图:**
-- `AnnotationColorLandscape` - 测试环境
-
-**注意:** `_Opt` 版本具有优化的几何形状,性能更好。
+内置配置使用 `Town01_Opt`、`Town02_Opt` 和 `Town03_Opt`。请安装 AdditionalMaps 1.0。自定义配置的 `recording.map` 使用当前服务上 `client.get_available_maps()` 返回的地图名称。
 
 ### 天气预设
 
@@ -251,8 +237,10 @@ other_vehicles:
 **默认:**
 - `Default` - CARLA 的默认天气
 
-### 支持的传感器类型 (CARLA 0.9.16)
+### 支持的传感器类型 (CARLA 1.0)
 
+- `sensor.camera.rt_lens` — 使用 Kannala–Brandt 模型的鱼眼 RGB，见 `fisheye_hss`
+- `sensor.lidar.hss_lidar` — 混合固态 LiDAR，输出带强度的 PLY
 - `sensor.camera.rgb` - RGB 相机
 - `sensor.camera.depth` - 深度相机
 - `sensor.camera.semantic_segmentation` - 语义分割相机
@@ -273,7 +261,7 @@ actors:
     spawn_point: 73
     route:
       # 选项 1: 从文件加载
-      from_file: routes/Town02_my_route.yaml
+      from_file: my_route.yaml
 
       # 选项 2: 内联路径点
       mode: strict              # strict | disabled
@@ -290,7 +278,7 @@ actors:
 路线文件 (YAML) 包含路径点定义:
 
 ```yaml
-# routes/Town02_my_route.yaml
+# routes/my_route.yaml
 mode: strict
 loop: false
 waypoints:
@@ -318,7 +306,7 @@ waypoints:
 使用交互式路线编辑器:
 
 ```bash
-python3 tools/editor_route.py --map Town02 --name my_route
+python3 tools/editor_route.py --map Town02_Opt --name my_route
 ```
 
 **特性:**
@@ -361,8 +349,8 @@ ConfigManager 验证:
 1. **文件大小**: 最大 10MB (安全性)
 2. **YAML 语法**: 有效的 YAML 结构
 3. **必需字段**: 所有必需字段都存在
-4. **传感器类型**: 匹配 CARLA 0.9.16 API
-5. **地图**: 有效的地图名称
+4. **传感器类型**: 匹配 CARLA 1.0 API
+5. **地图** 连接时按服务端列出的地图名称校验。
 6. **天气**: 有效的天气预设
 7. **物理约束**: `fixed_delta_seconds <= max_substep_delta_time * max_substeps`
 
@@ -551,10 +539,10 @@ actors:
 
 ```bash
 # 启动 CARLA 服务器
-cd $CARLA_ROOT && ./CarlaUE4.sh
+cd $CARLA_ROOT && ./CarlaUnreal.sh
 
 # 使用交互式编辑器创建路线
-python3 tools/editor_route.py --map Town02 --name highway_loop
+python3 tools/editor_route.py --map Town02_Opt --name highway_loop
 
 # 在地图上点击路径点,沿着您想要的路径
 # 按 Enter 保存
@@ -570,7 +558,7 @@ actors:
     name: ego_vehicle
     spawn_point: 73
     route:
-      from_file: routes/Town02_highway_loop.yaml
+      from_file: highway_loop.yaml
     sensors:
       - type: sensor.camera.rgb
         name: front_camera
@@ -625,7 +613,7 @@ actors:
 recording:
   frame_total: 50000        # 长时间录制
   frame_step: 1
-  map: Town02
+  map: Town02_Opt
   weather: ClearNoon
 
 actors:
@@ -633,7 +621,7 @@ actors:
     name: ego_vehicle
     spawn_point: 73
     route:
-      from_file: routes/Town02_continuous_loop.yaml
+      from_file: continuous_loop.yaml
     sensors:
       - type: sensor.camera.rgb
         name: front_camera
@@ -751,7 +739,7 @@ def convert_to_my_format(raw_data_path, output_path):
 ```yaml
 # config/profiles/urban_night.yaml
 recording:
-  map: Town03
+  map: Town03_Opt
   weather: ClearNight
   frame_total: 5000
 
@@ -844,7 +832,7 @@ def _on_data(self, data):
 
 3. **验证生成点:**
 ```bash
-python3 tools/debug_info.py --map Town02
+python3 tools/debug_info.py --map Town02_Opt
 ```
 
 4. **监控性能:**

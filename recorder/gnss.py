@@ -11,7 +11,6 @@ class GNSS(Sensor):
         super().__init__(uid, name, base_save_dir, parent, carla_actor)
         # GNSS uses separate CSV for data, with fieldnames for GPS coordinates
         self.gnss_fieldnames = ['frame', 'timestamp', 'latitude', 'longitude', 'altitude']
-        self._first_frame = True
 
     def save_to_disk_impl(self, save_dir, sensor_data) -> dict:
         """
@@ -48,7 +47,6 @@ class GNSS(Sensor):
         # Save metadata on first frame
         if result['success'] and self._first_frame:
             self.save_gnss_metadata(save_dir)
-            self._first_frame = False
 
         # Include sensor data in result
         result['data'] = data
