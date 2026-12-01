@@ -71,6 +71,22 @@ In a second terminal at the repository root, run the smoke test. It loads `Town0
 
 ---
 
+## Render a recording preview
+
+Run `.venv/bin/python tools/preview_recording.py` for the latest complete run, or pass a recording directory. The tool writes a 1440×810, 24 fps H.264 film to `preview.mp4` inside that directory. It reads the recorded frame indices, sensor files and vehicle telemetry offline. The default view pairs RGB and a range-colored point cloud when available.
+
+```bash
+.venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --actor ego_vehicle --primary fisheye_front --secondary hss_lidar
+```
+
+The default reel covers the full simulation in up to 15 seconds and slows very short runs for inspection. Use `--max-seconds` for a different cap, `--full` for simulation-speed playback, and `-o` to choose the MP4 destination. Sensor and actor names come from the archived `capture.yaml`.
+
+### Town10HD surround demo
+
+Start the server with the [Epic offscreen settings](AGENTS.md), then run `.venv/bin/python data_recorder.py --profile surround_demo`. The downtown rig records six synchronized 64-sample ray-traced fisheyes at 20 Hz, HSS LiDAR and independent nadir RGB/depth references. Run `.venv/bin/python tools/preview_recording.py --full` to replay the latest run with the six source images and their stitched ground plane. The same layout supports four perimeter-mounted fisheyes with explicit Kannala–Brandt calibration and a recorded vehicle footprint.
+
+Append `--export-ipm NEW_DIRECTORY` to save every master frame as a 500 × 500 RGBA PNG at 4 cm/pixel. The top of each PNG is vehicle forward. Alpha masks the vehicle and areas outside the calibrated views. The export includes frame IDs, simulator timestamps and a per-pixel camera count.
+
 ## 📚 Documentation
 
 ### For Users

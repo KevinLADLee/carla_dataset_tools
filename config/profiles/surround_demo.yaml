@@ -1,0 +1,80 @@
+# Town10HD downtown approach. Body axes: x forward, y left, z up; positive pitch looks down.
+recording: {map: Town10HD_Opt, weather: ClearNoon, frame_total: 180, frame_step: 1}
+world_settings:
+  synchronous_mode: true
+  fixed_delta_seconds: 0.05
+  substepping: true
+  max_substep_delta_time: 0.01
+  max_substeps: 10
+  vehicle_stabilization: {init_tick_num: 15}
+traffic_lights: {red_time: 3.0, green_time: 15.0, yellow_time: 1.0}
+sensor_templates:
+  fisheye: &fisheye
+    type: sensor.camera.rt_lens
+    camera_model: kannala_brandt
+    image_size_x: 640
+    image_size_y: 480
+    # The native capture FOV must also encompass the calibrated corner rays.
+    # 256 px square focal length; the furthest corner is ~83.7° off axis.
+    fov: 170.0
+    theta_max_deg: 85.0
+    fx: 0.40
+    fy: 0.5333333333
+    cx: 0.5
+    cy: 0.5
+    distortion_coeffs: "0.03,0.001,0,0"
+    samples_per_pixel: 64
+    enable_denoiser: true
+    post_process_profile: AutomotiveHDR
+    sensor_tick: 0.0
+actors:
+  - type: vehicle.tesla.model3
+    name: ego_vehicle
+    spawn_point: 52
+    sensors:
+      - <<: *fisheye
+        name: fisheye_front
+        spawn_point: {x: 2.30, y: 0.0, z: 1.45, pitch: 28, yaw: 0}
+      - <<: *fisheye
+        name: fisheye_front_left
+        spawn_point: {x: 1.10, y: 1.03, z: 1.45, pitch: 28, yaw: 60}
+      - <<: *fisheye
+        name: fisheye_rear_left
+        spawn_point: {x: -1.10, y: 1.03, z: 1.45, pitch: 28, yaw: 120}
+      - <<: *fisheye
+        name: fisheye_rear
+        spawn_point: {x: -2.30, y: 0.0, z: 1.45, pitch: 28, yaw: 180}
+      - <<: *fisheye
+        name: fisheye_rear_right
+        spawn_point: {x: -1.10, y: -1.03, z: 1.45, pitch: 28, yaw: -120}
+      - <<: *fisheye
+        name: fisheye_front_right
+        spawn_point: {x: 1.10, y: -1.03, z: 1.45, pitch: 28, yaw: -60}
+      # Independent same-tick nadir pinhole reference for checking the stitched ground.
+      - type: sensor.camera.rgb
+        name: ipm_reference
+        spawn_point: {x: 0.0, y: 0.0, z: 14.0, pitch: 90}
+        image_size_x: 640
+        image_size_y: 640
+        fov: 80.0
+        sensor_tick: 0.0
+      # Nadir depth identifies surfaces that really lie on the reference plane.
+      - type: sensor.camera.depth
+        name: ipm_reference_depth
+        spawn_point: {x: 0.0, y: 0.0, z: 14.0, pitch: 90}
+        image_size_x: 640
+        image_size_y: 640
+        fov: 80.0
+        sensor_tick: 0.0
+      - type: sensor.lidar.hss_lidar
+        name: hss_lidar
+        spawn_point: {x: 0.0, y: 0.0, z: 2.4}
+        channels: 128
+        range: 100.0
+        rotation_frequency: 20.0
+        horizontal_fov: 120.0
+        horizontal_resolution: 0.1
+        sensor_tick: 0.0
+        upper_fov: 12.9
+        lower_fov: -12.5
+other_vehicles: {count: 4, spawn_points: [56, 94]}

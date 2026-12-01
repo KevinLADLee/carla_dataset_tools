@@ -300,6 +300,12 @@ class Vehicle(Actor):
             'uid': self.uid,
             'created_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         }
+        # Local right-handed bounds in metres, including the blueprint's box offset.
+        corners = self.get_carla_bbox().get_local_vertices()
+        metadata['footprint_xy_m'] = {
+            'x_min': min(p.x for p in corners), 'x_max': max(p.x for p in corners),
+            'y_min': min(-p.y for p in corners), 'y_max': max(-p.y for p in corners),
+        }
         
         # Save metadata file
         metadata_path = '{}/vehicle_metadata.json'.format(self.save_dir)

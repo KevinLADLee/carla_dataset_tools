@@ -7,3 +7,5 @@ shapely
 networkx
 pyyaml>=6.0
 plyfile
+pillow>=10.1
+imageio-ffmpeg>=0.5,<1

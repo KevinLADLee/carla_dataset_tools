@@ -63,6 +63,30 @@ python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz -
 
 ---
 
+## 生成录制回放
+
+在仓库根目录运行。第一条命令选择最近一次完整录制，第二条命令指定录制目录、演员和两路传感器。
+
+```bash
+.venv/bin/python tools/preview_recording.py
+.venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --actor ego_vehicle --primary fisheye_front --secondary hss_lidar
+```
+
+输出为该录制目录的 `preview.mp4`（1440×810、24 fps、H.264）。渲染直接读取磁盘上的主索引、演员索引和传感器文件，无需启动 CARLA 或图形窗口。默认从所选演员中优先选取鱼眼或 RGB 以及点云，点云以传感器坐标绘制，颜色表示距离。车辆状态表提供实际车速、油门、制动和轨迹。
+
+默认预览覆盖整段录制，长片压缩至 15 秒，短于 3 秒的片段会慢放。画面显示真实仿真时间和回放倍率；展示视角绕点云旋转。用 `--max-seconds 30` 调整展示时长上限，`--full` 按仿真速度播放全程，`-o /path/to/demo.mp4` 指定输出。传感器名与演员名可在归档的 `capture.yaml` 中查看。显式传入部分完成的录制时，只回放主索引中已提交的帧。
+
+### Town10HD 六路环视演示
+
+`surround_demo` 在 Town10HD_Opt 的市中心道路上以 20 Hz 采集。车身四周六台光追鱼眼采用 64 samples/pixel 和同步回读，另存 HSS 点云及验收用的俯拍 RGB 和深度。启动服务时使用 [离屏 Epic 配置](AGENTS.md#本地环境)。
+
+```sh
+.venv/bin/python data_recorder.py --profile surround_demo
+.venv/bin/python tools/preview_recording.py --full
+```
+
+自动回放把四路或六路环视鱼眼与同帧地面 IPM 并排显示。支持车身周边安装、有显式 Kannala–Brandt 内参和车身轮廓的对外镜头。要导出全部 500 × 500 的透明底 IPM，在回放命令后加 `--export-ipm 新目录`。每像素 4 cm，车头朝上。目录中的 `index.csv` 保留源帧号和时间戳，`coverage.png` 每个像素的数值是可观测该地面的镜头数。[覆盖、接缝与俯拍对照验收](docs/SENSOR_CAMERAS.md#环视鱼眼与地面-ipm-验收)
+
 ## 📚 文档
 
 ### 用户文档
