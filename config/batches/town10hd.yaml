@@ -1,0 +1,16 @@
+profile: pedestrian_occlusion
+duration_seconds: 120
+# Route waypoints use CARLA native coordinates. QA checkpoints use recorded right-handed world XY.
+segments:
+  - name: west_avenue
+    seed: 17
+    destination_xyz: [-52.19, 42.57, 0.6]
+    checkpoint_xy_m: [-70, -15]
+  - name: east_avenue
+    seed: 73
+    destination_xyz: [62.0, 66.28, 0.6]
+    checkpoint_xy_m: [-6, -28]
+  - name: south_corridor
+    seed: 131
+    destination_xyz: [-110.20, -9.84, 0.6]
+    checkpoint_xy_m: [-42, 6]

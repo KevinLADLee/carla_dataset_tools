@@ -365,6 +365,9 @@ class ActorFactory(object):
             route_config['mode'] = route_info.get('mode', 'strict')
             route_config['loop'] = route_info.get('loop', False)
 
+        if 'speed_kmh' in route_info:
+            route_config['speed_kmh'] = route_info['speed_kmh']
+
         # Validate minimum requirements
         if len(route_config.get('waypoints', [])) < 2:
             warnings.warn("Route must have at least 2 waypoints. Ignoring route.")
@@ -451,7 +454,7 @@ class ActorFactory(object):
         if "route" in actor_info:
             route_config = self._parse_route_config(actor_info["route"])
 
-        use_autopilot = (route_config is None)
+        use_autopilot = route_config is None and not actor_info.get('parked', False)
 
         # Create sensor commands
         sensor_commands = []
@@ -537,7 +540,7 @@ class ActorFactory(object):
             'sensor_info': sensor_info
         }
 
-    def create_other_vehicle_spawn_commands(self, other_vehicles_info, reserved_transforms=()):
+    def create_other_vehicle_spawn_commands(self, other_vehicles_info, reserved_transforms=(), seed=None):
         """
         Create background vehicle spawn commands for batch spawning.
 
@@ -563,6 +566,7 @@ class ActorFactory(object):
                 - transform: Spawn transform (from spawn point)
                 - use_autopilot: True (all background vehicles use autopilot)
         """
+        rng = random if seed is None else random.Random(seed)
         commands = []
         blueprints = self.blueprint_lib.filter('vehicle.*')
 
@@ -574,7 +578,7 @@ class ActorFactory(object):
 
         # Create commands for vehicles at specific points
         for spawn_point in spawn_points:
-            bp = random.choice(blueprints)
+            bp = rng.choice(blueprints)
             transform = self.spawn_points[spawn_point]
             commands.append({
                 'type': 'other_vehicle',
@@ -611,11 +615,11 @@ class ActorFactory(object):
 
             # Shuffle to avoid duplicates (CARLA official pattern)
             # This ensures random distribution while preventing spawn conflicts
-            random.shuffle(all_spawn_points)
+            rng.shuffle(all_spawn_points)
 
             # Create commands using shuffled spawn points
             for i in range(vehicle_count):
-                bp = random.choice(blueprints)
+                bp = rng.choice(blueprints)
                 transform = all_spawn_points[i]  # No duplicates!
                 commands.append({
                     'type': 'other_vehicle',

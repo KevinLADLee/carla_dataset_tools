@@ -87,6 +87,8 @@ python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz -
 
 自动回放把四路或六路环视鱼眼与同帧地面 IPM 并排显示。支持车身周边安装、有显式 Kannala–Brandt 内参和车身轮廓的对外镜头。要导出全部 500 × 500 的透明底 IPM，在回放命令后加 `--export-ipm 新目录`。每像素 4 cm，车头朝上。目录中的 `index.csv` 保留源帧号和时间戳，`coverage.png` 每个像素的数值是可观测该地面的镜头数。[覆盖、接缝与俯拍对照验收](docs/SENSOR_CAMERAS.md#环视鱼眼与地面-ipm-验收)
 
+行人过街使用 `pedestrian_crossing` 配置。官方控制器驱动行人走到街对侧，采集车同步记录六路鱼眼和 HSS。验收通过后用 `tools/preview_recording.py 录制目录 --crossing --full` 生成带行人局部放大、轨迹和原始点云的回放。[配置、验收与实录](docs/PEDESTRIAN_CROSSING.md)
+
 ## 📚 文档
 
 ### 用户文档

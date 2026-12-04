@@ -16,6 +16,7 @@ from param import FRAME_TIMEOUT_SECONDS, RAW_DATA_PATH, ROOT_PATH
 from config.config_manager import ConfigManager, ConfigValidationError
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
+from recorder.pedestrians import Crossings
 from core.transform import Transform, Location, Rotation
 from core.transform import transform_to_carla_transform
 from core.logger import configure_global_logging, get_logger
@@ -42,6 +43,7 @@ class DataRecorder:
 
         self.record_name = None
         self.base_save_dir = None
+        self.output_root = getattr(args, "output_root", None)
         self.config = None
         self.index_manager = None  # Will be initialized after config is loaded
         self.frame_total = -1
@@ -177,12 +179,13 @@ class DataRecorder:
 
         # Official recommended parameters
         self.tm.global_percentage_speed_difference(30.0)  # 30% speed variation
-        self.tm.set_random_device_seed(42)  # Deterministic behavior
+        seed = config['recording'].get('seed', 42)
+        self.tm.set_random_device_seed(seed)
 
         self.logger.info(f"  ✓ TM synchronous mode: {settings.synchronous_mode}")
         self.logger.info("  ✓ Global distance: 2.5m")
         self.logger.info("  ✓ Global speed difference: 30.0%")
-        self.logger.info("  ✓ Deterministic seed: 42")
+        self.logger.info("  ✓ Traffic Manager seed: %s", seed)
         self.logger.info("  ✓ Hybrid physics: False (full simulation)")
 
         # ============================================================
@@ -282,6 +285,12 @@ class DataRecorder:
             self.actor_tree.vehicle_nodes_map
         )
         self.logger.info(f"✓ Autopilot enabled for {autopilot_count} vehicles")
+        if config.get('pedestrians'):
+            self.crossings = Crossings(self.world, config['pedestrians'], self.base_save_dir, self._cleanup)
+            try:
+                self.crossings.spawn()
+            finally:
+                self.index_manager.publish_run(pedestrians=self.crossings.metadata)
 
         # ============================================================
         # Phase 8.5: Clear Initialization Sensor Data
@@ -324,7 +333,7 @@ class DataRecorder:
         timestamp = time.strftime("%Y_%m%d_%H%M")
         for attempt in count():
             name = timestamp if attempt == 0 else f"{timestamp}_{attempt}"
-            directory = os.path.join(RAW_DATA_PATH, f"record_{name}")
+            directory = os.path.join(getattr(self, "output_root", None) or RAW_DATA_PATH, f"record_{name}")
             try:
                 os.makedirs(directory)
             except FileExistsError:
@@ -375,6 +384,7 @@ class DataRecorder:
         self.actor_tree = None
         self.base_save_dir = None
         self.require_background = config_source == 'file'
+        self.crossings = None
         complete_groups = 0
         try:
             self._prepare_output(config, source_bytes, config_source)
@@ -405,6 +415,8 @@ class DataRecorder:
                     raise RuntimeError(f"Requested tick {frame_id}, received world snapshot {world_snapshot.frame}. "
                                        "Verify that this recorder is the only tick driver.")
                 timestamp = world_snapshot.timestamp.elapsed_seconds
+                if self.crossings is not None and total_frame_count % self.frame_step:
+                    self.crossings.observe(world_snapshot, save=False)
                 tick_cost = time.monotonic() - tick_s
 
                 self.logger.info(
@@ -421,6 +433,8 @@ class DataRecorder:
                         actors_info = self.actor_tree.tick_data_saving(
                             frame_id, timestamp
                         )
+                        if self.crossings is not None:
+                            self.crossings.observe(world_snapshot, save=True)
 
                         # Collect frame information for indexing
                         self.index_manager.collect_frame_info(
@@ -506,6 +520,7 @@ def main():
         type=str,
         help='Path to log file (optional)')
 
+    argparser.add_argument('--output-root', type=Path, help='Parent directory for a new recording')
     args = argparser.parse_args()
 
     # Configure global logging system

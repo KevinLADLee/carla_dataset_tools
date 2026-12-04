@@ -1,0 +1,116 @@
+# Moving traffic observer, Town10HD marked crossing. Body axes: x forward, y left, z up; positive pitch looks down.
+recording: {map: Town10HD_Opt, weather: ClearNoon, frame_total: 480, frame_step: 1}
+world_settings:
+  synchronous_mode: true
+  fixed_delta_seconds: 0.05
+  substepping: true
+  max_substep_delta_time: 0.01
+  max_substeps: 10
+  vehicle_stabilization: {init_tick_num: 15}
+traffic_lights: {red_time: 3.0, green_time: 15.0, yellow_time: 1.0}
+sensor_templates:
+  fisheye: &fisheye
+    type: sensor.camera.rt_lens
+    camera_model: kannala_brandt
+    image_size_x: 640
+    image_size_y: 480
+    # The native capture FOV must also encompass the calibrated corner rays.
+    # 256 px square focal length; the furthest corner is ~83.7° off axis.
+    fov: 170.0
+    theta_max_deg: 85.0
+    fx: 0.40
+    fy: 0.5333333333
+    cx: 0.5
+    cy: 0.5
+    distortion_coeffs: "0.03,0.001,0,0"
+    samples_per_pixel: 64
+    enable_denoiser: true
+    post_process_profile: AutomotiveHDR
+    sensor_tick: 0.0
+  instance: &instance
+    type: sensor.camera.instance_segmentation
+    image_size_x: 1200
+    image_size_y: 900
+    fov: 125.0
+    sensor_tick: 0.0
+actors:
+  - type: vehicle.tesla.model3
+    name: ego_vehicle
+    tm_speed_kmh: 8.0
+    spawn_point: {x: 2.5, y: -66.28, z: 0.6, yaw: 180}
+    sensors:
+      - <<: *fisheye
+        name: fisheye_front
+        spawn_point: &mount_front {x: 2.30, y: 0.0, z: 1.45, pitch: 28, yaw: 0}
+      - <<: *fisheye
+        name: fisheye_front_left
+        spawn_point: &mount_front_left {x: 1.10, y: 1.03, z: 1.45, pitch: 28, yaw: 60}
+      - <<: *fisheye
+        name: fisheye_rear_left
+        spawn_point: &mount_rear_left {x: -1.10, y: 1.03, z: 1.45, pitch: 28, yaw: 120}
+      - <<: *fisheye
+        name: fisheye_rear
+        spawn_point: &mount_rear {x: -2.30, y: 0.0, z: 1.45, pitch: 28, yaw: 180}
+      - <<: *fisheye
+        name: fisheye_rear_right
+        spawn_point: &mount_rear_right {x: -1.10, y: -1.03, z: 1.45, pitch: 28, yaw: -120}
+      - <<: *fisheye
+        name: fisheye_front_right
+        spawn_point: &mount_front_right {x: 1.10, y: -1.03, z: 1.45, pitch: 28, yaw: -60}
+      - <<: *instance
+        name: instance_front
+        spawn_point: *mount_front
+      - <<: *instance
+        name: instance_front_left
+        spawn_point: *mount_front_left
+      - <<: *instance
+        name: instance_rear_left
+        spawn_point: *mount_rear_left
+      - <<: *instance
+        name: instance_rear
+        spawn_point: *mount_rear
+      - <<: *instance
+        name: instance_rear_right
+        spawn_point: *mount_rear_right
+      - <<: *instance
+        name: instance_front_right
+        spawn_point: *mount_front_right
+      - type: sensor.lidar.hss_lidar
+        name: hss_lidar
+        spawn_point: {x: 0.0, y: 0.0, z: 2.4}
+        channels: 128
+        range: 100.0
+        rotation_frequency: 20.0
+        horizontal_fov: 120.0
+        horizontal_resolution: 0.1
+        sensor_tick: 0.0
+        upper_fov: 12.9
+        lower_fov: -12.5
+  - name: delivery_van
+    sensors: []
+    type: vehicle.sprinter.mercedes
+    parked: true
+    spawn_point: {x: -20.5, y: -69.8, z: 0.65, yaw: 0}
+  - name: traffic_sedan
+    sensors: []
+    type: vehicle.lincoln.mkz
+    spawn_point: 30
+  - name: traffic_suv
+    sensors: []
+    type: vehicle.nissan.patrol
+    spawn_point: 108
+other_vehicles: {count: 0, spawn_points: [11, 85]}
+pedestrians:
+  seed: 42
+  cross_factor: 1.0
+  crossings:
+    - name: crossing_01
+      blueprint: walker.pedestrian.0050
+      start: {x: -31.0, y: -76.0, z: 1.05}
+      goal: {x: -31.0, y: -59.0, z: 1.05}
+      speed_mps: 1.55
+    - name: crossing_02
+      blueprint: walker.pedestrian.0050
+      start: {x: -29.9, y: -77.4, z: 1.05}
+      goal: {x: -30.1, y: -59.0, z: 1.05}
+      speed_mps: 1.35

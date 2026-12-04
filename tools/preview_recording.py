@@ -18,9 +18,13 @@ from plyfile import PlyData
 
 if __package__:
     from . import _preview_layout as layout
+    from ._occlusion_preview import OcclusionReplay
+    from ._crossing_preview import CrossingReplay
     from ._surround_ipm import SurroundIPM, optical_pose
 else:
     import _preview_layout as layout
+    from _occlusion_preview import OcclusionReplay
+    from _crossing_preview import CrossingReplay
     from _surround_ipm import SurroundIPM, optical_pose
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -257,7 +261,11 @@ def export_ipm(run, output):
         stage.rename(output)
 
 
-def render(run, output, max_seconds, full):
+def render(run, output, max_seconds, full, crossing=False, occlusion=False):
+    replay = None
+    if occlusion or crossing:
+        mode = OcclusionReplay if occlusion else CrossingReplay
+        replay = mode(run, Stream(run.root/run.actor, 'hss_lidar', 'hss_lidar'))
     fps = 24
     length = run.duration if full else min(max_seconds, max(3.0, run.duration))
     count = max(1, round(length * fps))
@@ -284,11 +292,15 @@ def render(run, output, max_seconds, full):
                         i = len(run.frames) - 1
                     if i != prev:
                         values, state = run.read(i)
-                        if run.ipm is not None:
+                        if replay:
+                            crossing_frame = replay.compose(run, i, values)
+                        elif run.ipm is not None:
                             birdseye = run.ipm.stitch(values)
                         prev = i
                     progress = k / max(count - 1, 1)
-                    if run.ipm is None:
+                    if replay:
+                        canvas = crossing_frame
+                    elif run.ipm is None:
                         canvas = layout.compose(run, i, values, state, progress, speed)
                     else:
                         canvas = layout.surround(run, i, values, birdseye, state, progress, speed)
@@ -312,6 +324,9 @@ def main():
     parser.add_argument('--actor', help='Recorded actor name (default: ego or first actor)')
     parser.add_argument('--primary', help='Sensor name for the left view')
     parser.add_argument('--secondary', help='Sensor name for the right view')
+    scene = parser.add_mutually_exclusive_group()
+    scene.add_argument('--occlusion', action='store_true', help='Show verified moving-rig walker occlusions')
+    scene.add_argument('--crossing', action='store_true', help='Show the validated pedestrian track, RGB and HSS hits')
     parser.add_argument('--export-ipm', type=Path, metavar='DIR',
                         help='Also export every synchronized metric IPM into a new directory')
     duration = parser.add_mutually_exclusive_group()
@@ -322,10 +337,11 @@ def main():
         if not math.isfinite(args.max_seconds) or args.max_seconds <= 0:
             raise ValueError('--max-seconds must be a finite positive number')
         run = Recording(args.recording or latest(), args.actor, args.primary, args.secondary)
-        output = args.output or run.root / 'preview.mp4'
+        filename = 'occlusion_preview.mp4' if args.occlusion else 'crossing_preview.mp4' if args.crossing else 'preview.mp4'
+        output = args.output or run.root / filename
         if args.export_ipm:
             export_ipm(run, args.export_ipm)
-        seconds = render(run, output, args.max_seconds, args.full)
+        seconds = render(run, output, args.max_seconds, args.full, args.crossing, args.occlusion)
     except (OSError, ValueError, KeyError, cv2.error) as exc:
         parser.exit(1, f'Preview failed: {exc}\n')
     print(f'{output.resolve()} • {layout.W}x{layout.H} • {seconds:.2f}s • {run.actor}')

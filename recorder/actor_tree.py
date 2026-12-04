@@ -202,7 +202,8 @@ class ActorTree(object):
         other_vehicle_info = self.config.get("other_vehicles", {})
         if other_vehicle_info:
             reserved = [cmd['transform'] for cmd in self.spawn_commands if cmd['type'] == 'vehicle']
-            other_cmds = self.actor_factory.create_other_vehicle_spawn_commands(other_vehicle_info, reserved)
+            other_cmds = self.actor_factory.create_other_vehicle_spawn_commands(
+                other_vehicle_info, reserved, seed=self.config.get('recording', {}).get('seed'))
             self.spawn_commands.extend(other_cmds)
 
         logger.info(f"✓ Prepared {len(self.spawn_commands)} spawn commands")
@@ -593,6 +594,8 @@ class ActorTree(object):
         for cmd_idx, vehicle_node in vehicle_nodes_map.items():
             cmd = self.spawn_commands[cmd_idx]
 
+            if cmd.get('actor_info', {}).get('parked'):
+                vehicle_node.get_actor().carla_actor.apply_control(carla.VehicleControl(brake=1.0, hand_brake=True))
             if cmd.get('use_autopilot', False):
                 vehicle_actor = vehicle_node.get_actor().carla_actor
                 autopilot_batch.append(
@@ -621,6 +624,11 @@ class ActorTree(object):
                     raise RuntimeError(message)
                 logger.warning(message)
 
+        for cmd_idx, vehicle_node in vehicle_nodes_map.items():
+            info = self.spawn_commands[cmd_idx].get('actor_info', {})
+            if 'tm_speed_kmh' in info:
+                client.get_trafficmanager(tm_port).set_desired_speed(
+                    vehicle_node.get_actor().carla_actor, float(info['tm_speed_kmh']))
         return success_count
 
     def destroy(self):

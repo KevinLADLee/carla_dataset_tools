@@ -117,7 +117,7 @@ class Vehicle(Actor):
 
         if mode == 'strict' and len(waypoints) >= 2:
             # Create BasicAgent for waypoint following
-            self.vehicle_agent = BasicAgent(self.carla_actor)
+            self.vehicle_agent = BasicAgent(self.carla_actor, target_speed=self.route_config.get("speed_kmh", 20))
 
             # Convert waypoint dicts to carla.Location objects
             world = self.carla_actor.get_world()

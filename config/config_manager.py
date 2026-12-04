@@ -6,6 +6,7 @@ Provides unified YAML configuration loading and validation
 import json
 import math
 import os
+import re
 from pathlib import Path
 from typing import Dict, Any, Optional
 
@@ -187,10 +188,10 @@ class ConfigManager:
         Raises:
             ConfigValidationError: If validation fails
         """
-        _check_fields(config, self.REQUIRED_KEYS.keys() | {'spectator', 'sensor_templates', 'other_vehicles'},
+        _check_fields(config, self.REQUIRED_KEYS.keys() | {'spectator', 'sensor_templates', 'other_vehicles', 'pedestrians'},
                       config_path)
         optional_fields = {
-            'recording': {'weather'},
+            'recording': {'weather', 'seed'},
             'world_settings': {'vehicle_stabilization'},
             'traffic_lights': set(),
         }
@@ -211,6 +212,11 @@ class ConfigManager:
                         )
 
         # Validate recording settings
+        if 'seed' in config['recording']:
+            seed = config['recording']['seed']
+            _number(seed, 'recording.seed', minimum=0, integer=True)
+            if seed > 2147483647:
+                raise ConfigValidationError('recording.seed exceeds signed int32')
         self._validate_recording_settings(config['recording'], config_path)
 
         # Validate world settings
@@ -234,6 +240,8 @@ class ConfigManager:
             for i, point in enumerate(points):
                 _number(point, f'other_vehicles.spawn_points[{i}]', integer=True, minimum=0)
 
+        if 'pedestrians' in config:
+            self._validate_pedestrians(config['pedestrians'], config['world_settings'])
         # Validate actors
         self._validate_actors(config['actors'], config_path)
         self._validate_sampling(config)
@@ -313,6 +321,42 @@ class ConfigManager:
                     f"max_substep_delta_time * max_substeps ({max_allowed}) in {config_path}"
                 )
 
+    @staticmethod
+    def _validate_pedestrians(spec, settings):
+        _check_fields(spec, {'seed', 'cross_factor', 'crossings'}, 'pedestrians')
+        if not settings['synchronous_mode']:
+            raise ConfigValidationError('pedestrians requires synchronous_mode')
+        _number(spec.get('seed'), 'pedestrians.seed', minimum=0, integer=True)
+        if spec['seed'] > 2147483647:
+            raise ConfigValidationError('pedestrians.seed exceeds signed int32')
+        _number(spec.get('cross_factor'), 'pedestrians.cross_factor', minimum=0)
+        if spec['cross_factor'] > 1:
+            raise ConfigValidationError('pedestrians.cross_factor must be <= 1')
+        if not isinstance(spec.get('crossings'), list) or not spec['crossings']:
+            raise ConfigValidationError('pedestrians.crossings must be a non-empty list')
+        names = set()
+        for i, crossing in enumerate(spec['crossings']):
+            path = f'pedestrians.crossings[{i}]'
+            _check_fields(crossing, {'name', 'blueprint', 'start', 'goal', 'speed_mps'}, path)
+            name = crossing.get('name')
+            _check_name(name, path + '.name')
+            if name in names:
+                raise ConfigValidationError(f'{path}.name duplicates {name}')
+            names.add(name)
+            bp = crossing.get('blueprint')
+            if not isinstance(bp, str) or not re.fullmatch(r'walker\.pedestrian\.[0-9]+', bp):
+                raise ConfigValidationError(f'{path}.blueprint must identify one walker.pedestrian blueprint')
+            for key in ('start', 'goal'):
+                point = crossing.get(key)
+                _check_fields(point, set('xyz'), path + '.' + key)
+                for k in 'xyz':
+                    _number(point.get(k), f'{path}.{key}.{k}')
+            if all(crossing['start'][k] == crossing['goal'][k] for k in 'xy'):
+                raise ConfigValidationError(f'{path} needs distinct XY endpoints')
+            _number(crossing.get('speed_mps'), path + '.speed_mps', minimum=0)
+            if crossing['speed_mps'] == 0:
+                raise ConfigValidationError(f'{path}.speed_mps must be positive')
+
     def _validate_actors(self, actors: list, config_path: str):
         """Validate actors configuration"""
         if not isinstance(actors, list):
@@ -323,13 +367,20 @@ class ConfigManager:
         names = set()
         for i, actor in enumerate(actors):
             path = f'actors[{i}]'
-            _check_fields(actor, {'type', 'name', 'role', 'spawn_point', 'sensors', 'route'}, path)
+            _check_fields(actor, {'type', 'name', 'role', 'spawn_point', 'sensors', 'route', 'parked', 'tm_speed_kmh'}, path)
             if 'spawn_point' in actor:
                 if isinstance(actor['spawn_point'], dict):
                     _check_pose(actor['spawn_point'], path + '.spawn_point')
                 else:
                     _number(actor['spawn_point'], path + '.spawn_point', minimum=0, integer=True)
             actor_type = actor.get('type')
+            if 'tm_speed_kmh' in actor:
+                _number(actor['tm_speed_kmh'], path + '.tm_speed_kmh', minimum=0)
+                if not str(actor_type).startswith('vehicle.') or 'route' in actor or actor.get('parked'):
+                    raise ConfigValidationError(f'{path}.tm_speed_kmh requires a Traffic Manager vehicle')
+            if 'parked' in actor and (type(actor['parked']) is not bool or
+                    not str(actor_type).startswith('vehicle.') or (actor['parked'] and 'route' in actor)):
+                raise ConfigValidationError(f'{path}.parked requires a vehicle and is exclusive with an active route')
             if not isinstance(actor_type, str) or not (
                     actor_type.startswith(('vehicle.', 'infrastructure.')) or actor_type == 'infrastructure'):
                 raise ConfigValidationError(f"{path}.type must be a vehicle blueprint or infrastructure")
@@ -357,7 +408,11 @@ class ConfigManager:
                 f"Actor {actor_index} route must be a dictionary in {config_path}"
             )
 
-        _check_fields(route, {'mode', 'loop', 'from_file', 'waypoints'}, f'actors[{actor_index}].route')
+        _check_fields(route, {'mode', 'loop', 'from_file', 'waypoints', 'speed_kmh'}, f'actors[{actor_index}].route')
+        if 'speed_kmh' in route:
+            _number(route['speed_kmh'], f'actors[{actor_index}].route.speed_kmh', minimum=0)
+            if route.get('mode', 'strict') != 'strict':
+                raise ConfigValidationError('route.speed_kmh requires strict waypoint following')
         if 'loop' in route and not isinstance(route['loop'], bool):
             raise ConfigValidationError(f'actors[{actor_index}].route.loop must be a boolean')
         # Check if loading from file
