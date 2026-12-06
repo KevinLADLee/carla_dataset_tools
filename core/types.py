@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import pickle
 from dataclasses import dataclass
 from core.geometry import *
 
@@ -22,3 +23,11 @@ class ObjectLabel(object):
             self.transform,
             self.bounding_box
         )
+
+
+class WorldLabels(pickle.Unpickler):
+    def find_class(self, module, name):
+        if ((module == 'core.types' and name == 'ObjectLabel') or
+                (module == 'core.geometry' and name in {'Transform','Rotation','Location','BoundingBox','Vector3d'})):
+            return super().find_class(module, name)
+        raise ValueError(f'Unexpected type in world labels: {module}.{name}')

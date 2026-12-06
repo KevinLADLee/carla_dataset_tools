@@ -1,9 +1,10 @@
 import hashlib
 import json
+import signal
 import tempfile
 import unittest
 from argparse import Namespace
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
@@ -169,6 +170,42 @@ class RecorderLifecycleTests(unittest.TestCase):
         result = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
         self.assertEqual(result['background_vehicles'], {'requested': 5, 'spawned': 4})
         self.assertEqual(result['status'], 'failed')
+
+    def test_managed_renderer_is_archived_and_closed_on_a_sensor_failure(self):
+        info = {'mode': 'capture', 'sha256': 'verified'}
+        released = []
+
+        @contextmanager
+        def launch(directory, host, port, mode):
+            self.assertTrue(Path(directory, 'capture.yaml').exists())
+            self.assertEqual((host, port, mode), ('127.0.0.1', 3100, 'capture'))
+            try:
+                yield info
+            finally:
+                released.append(True)
+
+        recorder = DataRecorder(Namespace(host='127.0.0.1', port=3100, launch_server='capture'))
+        self.assertIsNone(recorder.carla_client)
+        self.tree.tick_data_saving.side_effect = RuntimeError('simulated sensor failure')
+        with patch('data_recorder.launch', launch), self.assertRaisesRegex(RuntimeError, 'simulated sensor failure'):
+            recorder.start_record(self.config)
+        self.client.get_trafficmanager.assert_called_once_with(3103)
+        self.index.publish_run.assert_any_call(renderer=info)
+        self.assertEqual(released, [True])
+
+    def test_sigterm_finishes_current_tick_and_marks_partial(self):
+        def stop_after_write(*args, **kwargs):
+            self.recorder._signal_handler(signal.SIGTERM, None)
+            return {}
+
+        self.tree.tick_data_saving.side_effect = stop_after_write
+        with patch('data_recorder.IndexManager', IndexManager), self.assertRaisesRegex(InterruptedError, 'SIGTERM'):
+            self.recorder.start_record(self.config)
+        manifest = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
+        self.assertEqual((manifest['status'], manifest['complete_frame_groups'], manifest['last_complete_frame']),
+                         ('partial', 1, 42))
+        self.client.stop_recorder.assert_called_once_with()
+        self.tree.destroy.assert_called_once_with()
 
     def test_version_mismatch_prevents_spawns(self):
         self.client.get_server_version.return_value = '0.9.16'

@@ -419,6 +419,8 @@ dataset/record_YYYY_MMDD_HHMM/vehicle_name/kitti_object/
 python3 label_tools/yolo_label.py -r <record_name>
 ```
 
+同一帧里的每个灯头单独判定。训练类别为通用交通灯 9、绿灯 81 和红灯 82。两盏灯同时交换状态的复现命令及逐框核对方法见[多灯验收](YOLO_TRAFFIC_LIGHTS.md)。
+
 输出包括:
 - YOLO 格式的图像
 - 标签文本文件 (类别 x中心 y中心 宽度 高度)

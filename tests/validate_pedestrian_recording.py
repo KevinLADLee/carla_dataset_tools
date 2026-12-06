@@ -5,7 +5,6 @@ from itertools import product
 import json
 import math
 from pathlib import Path
-import pickle
 import sys
 from tempfile import TemporaryDirectory
 
@@ -16,16 +15,9 @@ from transforms3d.euler import euler2mat
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.config_manager import ConfigManager
 from tests.validate_sensor_recording import aligned_rows, validate_recording
-from tests.sensor_acceptance_cameras import instance_ids
+from core.instances import instance_ids
+from core.types import WorldLabels
 from tools.preview_recording import Recording, Stream, inside
-
-
-class WorldLabels(pickle.Unpickler):
-    def find_class(self, module, name):
-        if ((module == 'core.types' and name == 'ObjectLabel') or
-                (module == 'core.geometry' and name in {'Transform','Rotation','Location','BoundingBox','Vector3d'})):
-            return super().find_class(module, name)
-        raise ValueError(f'Unexpected type in world labels: {module}.{name}')
 
 
 def pose(row):

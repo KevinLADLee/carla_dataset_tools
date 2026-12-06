@@ -10,29 +10,26 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from core.semantic_palette import CARLA_LABELS, TAG_BY_NAME
+
 
 class YoloConfig:
     rectangle_pixels_min = 150
     color_pixels_min = 30
 
 
-# Convert DataFrame to a list of dictionaries for label lookup
+# Sensor tag IDs and downstream YOLO class indices are separate namespaces.
 LABEL_LIST = [
-    # {'raw_value': 4, 'color': (220, 20, 60), 'coco_names_index': 0},
-    {'raw_value': 18, 'color': (250, 170, 30), 'coco_names_index': 9},
-    {'raw_value': 12, 'color': (220, 220, 0), 'coco_names_index': 80},
+    {'raw_value': tag, 'color': CARLA_LABELS[tag]['color'], 'coco_names_index': yolo_id}
+    for tag, yolo_id in ((TAG_BY_NAME['TrafficLight'], 9), (TAG_BY_NAME['TrafficSigns'], 80))
 ]
 
 TL_LIGHT_LABEL = {'DEFAULT': 9,
                   'RED': 82,
                   'GREEN': 81}
 
-LABEL_COLORS = np.array([
-    # (220, 20, 60),   # Pedestrian
-    # (0, 0, 142),     # Vehicle
-    (220, 220, 0),   # TrafficSign -> COCO INDEX
-    (250, 170, 30),  # TrafficLight
-])
+# The public color list is ordered signs first, then lights.
+LABEL_COLORS = np.array([CARLA_LABELS[TAG_BY_NAME[name]]['color'] for name in ('TrafficSigns', 'TrafficLight')])
 
 COCO_NAMES = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat',
               'traffic light', 'fire hydrant', 'stop sign', 'parking meter', 'bench', 'bird', 'cat', 'dog',
@@ -49,52 +46,22 @@ COCO_NAMES = ['person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'trai
               'hair drier', 'toothbrush', 'traffic sign', 'traffic light green', 'traffic light red']
 
 
-def decrease_brightness(img, value=30):
-    h, s, v = cv2.split(img)
-    lim = 0 + value
-    v[v < lim] = lim
-    v[v >= lim] -= lim
-    final_hsv = cv2.merge((h, s, v))
-    return final_hsv
-
-
-def check_color(img):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    hsv_img = decrease_brightness(hsv, 80)
-
-    red_min = np.array([0, 5, 150])
-    red_max = np.array([15, 255, 255])
-    red_min_2 = np.array([175, 5, 150])
-    red_max_2 = np.array([180, 255, 255])
-
-    yellow_min = np.array([25, 5, 150])
-    yellow_max = np.array([35, 180, 255])
-
-    green_min = np.array([35, 5, 150])
-    green_max = np.array([90, 255, 255])
-
-    red_thresh = cv2.inRange(hsv_img, red_min, red_max) + cv2.inRange(hsv_img, red_min_2, red_max_2)
-    yellow_thresh = cv2.inRange(hsv_img, yellow_min, yellow_max)
-    green_thresh = cv2.inRange(hsv_img, green_min, green_max)
-
-    red_blur = cv2.medianBlur(red_thresh, 5)
-    yellow_blur = cv2.medianBlur(yellow_thresh, 5)
-    green_blur = cv2.medianBlur(green_thresh, 5)
-
-    red = cv2.countNonZero(red_blur)
-    yellow = cv2.countNonZero(yellow_blur)
-    green = cv2.countNonZero(green_blur)
-
-    light_color = max(red, green, yellow)
-    if light_color > YoloConfig.color_pixels_min:
-        if light_color == red:
-            return TL_LIGHT_LABEL["RED"]
-        elif light_color == green:
-            return TL_LIGHT_LABEL["GREEN"]
-        else:
-            return TL_LIGHT_LABEL["DEFAULT"]
-    else:
-        return TL_LIGHT_LABEL["DEFAULT"]
+def check_color(img, mask=None):
+    """Classify illuminated pixels within one BGR traffic-light component."""
+    hue, saturation, value = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
+    lit = (saturation >= 50) & (value >= 100)
+    if mask is not None:
+        lit &= mask
+    # Small LED arrays can render as separated dots. Count their colored pixels
+    # without blurring them together with the dark housing.
+    red = np.count_nonzero(lit & ((hue <= 12) | (hue >= 170)))
+    yellow = np.count_nonzero(lit & (hue > 12) & (hue < 40))
+    green = np.count_nonzero(lit & (hue >= 40) & (hue <= 95))
+    if red > YoloConfig.color_pixels_min and red > 1.5 * max(green, yellow):
+        return TL_LIGHT_LABEL['RED']
+    if green > YoloConfig.color_pixels_min and green > 1.5 * max(red, yellow):
+        return TL_LIGHT_LABEL['GREEN']
+    return TL_LIGHT_LABEL['DEFAULT']
 
 
 def write_yaml(output_path):

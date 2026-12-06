@@ -21,6 +21,11 @@ import carla
 import time
 import sys
 import argparse
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.semantic_palette import CARLA_LABELS, TAG_BY_NAME, UNKNOWN_RGB
 
 
 class RayCastTester:
@@ -136,34 +141,11 @@ class RayCastTester:
         self.add_persistent_point(self.end_point, 0.3, carla.Color(0, 0, 255), "END")
 
     def get_color_for_label(self, label):
-        """Get color based on semantic label"""
-        # Map common semantic labels to colors
-        label_colors = {
-            'Road': carla.Color(64, 64, 64, 255),          # Dark gray
-            'Sidewalk': carla.Color(128, 128, 128, 255),   # Light gray
-            'Building': carla.Color(139, 69, 19, 255),     # Brown
-            'Vegetation': carla.Color(0, 128, 0, 255),     # Green
-            'Vehicle': carla.Color(255, 0, 0, 255),        # Red
-            'Pedestrian': carla.Color(255, 165, 0, 255),   # Orange
-            'TrafficLight': carla.Color(255, 255, 0, 255), # Yellow
-            'TrafficSign': carla.Color(0, 0, 255, 255),    # Blue
-            'Sky': carla.Color(135, 206, 235, 255),        # Sky blue
-            'Ground': carla.Color(101, 67, 33, 255),       # Ground brown
-            'None': carla.Color(255, 255, 255, 255),       # White
-        }
-
-        # Return color if label matches, otherwise random color based on label
-        if label in label_colors:
-            return label_colors[label]
-        else:
-            # Generate a pseudo-random color based on label string
-            hash_val = sum(ord(c) for c in str(label))
-            return carla.Color(
-                (hash_val * 137) % 256,
-                (hash_val * 89) % 256,
-                (hash_val * 43) % 256,
-                255
-            )
+        """Look up a Python API label or its enum name in the sensor palette."""
+        if isinstance(label, str):
+            label = TAG_BY_NAME.get(label)
+        info = CARLA_LABELS.get(int(label)) if label is not None else None
+        return carla.Color(*(info['color'] if info else UNKNOWN_RGB), 255)
 
     def cast_ray(self):
         """Cast ray from start to end and visualize results"""
@@ -300,9 +282,7 @@ class RayCastTester:
         print("  • Segmented rays colored by semantic labels")
         print("  • Enhanced intersection points with glow effects")
         print("  • 3D world text showing coordinates and labels")
-        print("  • Color-coded semantic objects:")
-        print("    - Road: Gray  • Building: Brown  • Vegetation: Green")
-        print("    - Vehicle: Red  • Sky: Blue  • Ground: Dark Brown")
+        print("  • Object colors follow the CARLA 1.0 CityScapesPalette")
 
     def run(self):
         """Main program loop"""

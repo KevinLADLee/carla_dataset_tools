@@ -27,7 +27,7 @@ This branch supports **CARLA 1.0**. The ten built-in profiles span three maps. L
   - Static infrastructure actors with sensor attachment
   - One-way message broadcasting from infrastructure to vehicles
   - Support for V2I (Vehicle-to-Infrastructure) communication
-- **Multiple Dataset Formats**: KITTI Object, YOLOv5, Argoverse
+- **Label export** supports KITTI Object and YOLO TXT
 - **Flexible Configuration**: YAML-based configuration with validation
 - **Route Editor**: Interactive tool for creating custom vehicle routes with topology-aware path planning
 - **BEV Map Capture**: Tool for generating bird's-eye view maps of entire CARLA maps
@@ -54,10 +54,12 @@ uv pip install --python .venv/bin/python -r requirements.txt \
 python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz --server "$CARLA_ROOT"
 ```
 
-Start a dedicated simulator in the first terminal. Offscreen rendering enables camera capture.
+For a production recording, run `.venv/bin/python data_recorder.py --profile pedestrian_occlusion --launch-server`. The recorder starts an isolated Epic server, loads the visibility settings, archives the launch parameters and closes the server after recording. Use `.venv/bin/python tools/town10hd_batch.py OUTPUT --launch-server` for a batch with the same settings. For a manually managed server, install the settings in an isolated user directory. [Town10HD comparison and acceptance criteria](docs/TOWN10HD_RENDER_AB.md)
 
 ```bash
-"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic \
+render_dir=$(mktemp -d)
+install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engine.ini"
+"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic "-UserDir=$render_dir" \
   '-ExecCmds=r.PathTracing.MaxFramePassCount 64,carla.RTLens.SyncModeBlockingReadback 1'
 ```
 
@@ -81,6 +83,8 @@ Run `.venv/bin/python tools/preview_recording.py` for the latest complete run, o
 
 The default reel covers the full simulation in up to 15 seconds and slows very short runs for inspection. Use `--max-seconds` for a different cap, `--full` for simulation-speed playback, and `-o` to choose the MP4 destination. Sensor and actor names come from the archived `capture.yaml`.
 
+Check raw label inputs for a recording or batch with `python data_label.py PATH --with-world`. Use `python tools/preview_recording.py PATH --list` to list production recordings. [Frame pairing and occlusion regression](docs/TOWN10HD_BATCH.md#标注读取与缺帧回归)
+
 ### Town10HD surround demo
 
 Start the server with the [Epic offscreen settings](AGENTS.md), then run `.venv/bin/python data_recorder.py --profile surround_demo`. The downtown rig records six synchronized 64-sample ray-traced fisheyes at 20 Hz, HSS LiDAR and independent nadir RGB/depth references. Run `.venv/bin/python tools/preview_recording.py --full` to replay the latest run with the six source images and their stitched ground plane. The same layout supports four perimeter-mounted fisheyes with explicit Kannala–Brandt calibration and a recorded vehicle footprint.
@@ -96,7 +100,7 @@ Append `--export-ipm NEW_DIRECTORY` to save every master frame as a 500 × 500 R
 - Installation and prerequisites
 - Recording data with different profiles
 - **Route Editor** - Create custom vehicle routes interactively
-- Generating labels (KITTI, YOLOv5, Argoverse)
+- Generating KITTI Object and YOLO TXT labels
 - Data visualization
 - Troubleshooting
 
@@ -171,7 +175,7 @@ carla_dataset_tools/
 │   ├── USER_GUIDE_CN.md         # User guide (Chinese)
 │   ├── DEVELOPER.md             # Developer guide (English)
 │   └── DEVELOPER_CN.md          # Developer guide (Chinese)
-├── label_tools/                 # Labeling scripts (KITTI, YOLO, Argoverse)
+├── label_tools/                 # Labeling scripts (KITTI Object, YOLO TXT)
 ├── recorder/                    # Core recording modules
 ├── routes/                      # Vehicle route definitions (YAML + PKL)
 ├── core/                        # Core shared modules (geometry, transform, logger)

@@ -16,6 +16,12 @@ import imageio_ffmpeg
 import numpy as np
 from plyfile import PlyData
 
+ROOT = Path(__file__).resolve().parents[1]
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from core.instances import instance_ids
+from core.recording_index import at_frame, discover_recordings, indexed, inside, table
+
 if __package__:
     from . import _preview_layout as layout
     from ._occlusion_preview import OcclusionReplay
@@ -27,36 +33,9 @@ else:
     from _crossing_preview import CrossingReplay
     from _surround_ipm import SurroundIPM, optical_pose
 
-ROOT = Path(__file__).resolve().parents[1]
 PRIORITY = ('rt_lens', 'rgb', 'hss_lidar', 'ray_cast', 'ray_cast_semantic', 'semantic_segmentation',
             'instance_segmentation', 'depth', 'radar', 'optical_flow', 'dvs', 'imu', 'gnss', 'v2x', 'v2x_custom')
 SPATIAL = {'hss_lidar', 'ray_cast', 'ray_cast_semantic', 'radar'}
-
-
-def table(path):
-    with path.open(encoding='utf-8', newline='') as stream:
-        return list(csv.DictReader(stream))
-
-
-def indexed(path):
-    rows = table(path)
-    result = {int(row['frame']): row for row in rows}
-    if len(result) != len(rows):
-        raise ValueError(f'Duplicate frame in {path}')
-    return result
-
-
-def inside(root, relative):
-    path = (root / relative).resolve()
-    if not relative or Path(relative).is_absolute() or not path.is_relative_to(root):
-        raise ValueError(f'Invalid indexed path {relative!r} in {root}')
-    return path
-
-
-def at_frame(rows, frame, timestamp, label):
-    if frame not in rows or not math.isclose(float(rows[frame]['timestamp']), timestamp, rel_tol=0, abs_tol=1e-6):
-        raise ValueError(f'Missing or misaligned {label} at frame {frame}')
-    return rows[frame]
 
 
 class Stream:
@@ -110,7 +89,7 @@ class Stream:
             return cv2.cvtColor(cv2.applyColorMap(np.uint8(255 * np.clip(np.log1p(metres) / np.log(101), 0, 1)),
                                                   cv2.COLORMAP_MAGMA), cv2.COLOR_BGR2RGB)
         if self.kind == 'instance_segmentation':
-            ids = image[:, :, 0].astype(np.uint32) * 256 + image[:, :, 1]
+            ids = instance_ids(image).astype(np.uint32)
             hue = ((ids * 61 + image[:, :, 2].astype(np.uint32) * 19) % 180).astype(np.uint8)
             return cv2.cvtColor(np.stack([hue, np.full_like(hue, 170), np.full_like(hue, 215)], axis=-1),
                                 cv2.COLOR_HSV2RGB)
@@ -214,14 +193,12 @@ class Recording:
         return values, state
 
 
-def latest():
-    runs = sorted((ROOT / 'raw_data').glob('record_*/master_index.csv'),
-                  key=lambda p: p.stat().st_mtime_ns, reverse=True)
-    for index in runs:
-        manifest = index.parent / 'dataset_info.json'
-        if manifest.exists() and json.loads(manifest.read_text()).get('status', 'complete') == 'complete':
-            return index.parent
-    raise ValueError('No completed recording found in raw_data')
+def latest(directory=None):
+    directory = directory or ROOT / 'raw_data'
+    runs = discover_recordings(directory)
+    if not runs:
+        raise ValueError(f'No completed recording found in {directory}')
+    return max(runs, key=lambda run: ((run / 'master_index.csv').stat().st_mtime_ns, run))
 
 
 def export_ipm(run, output):
@@ -332,11 +309,19 @@ def main():
     duration = parser.add_mutually_exclusive_group()
     duration.add_argument('--max-seconds', type=float, default=15, help='Preview duration cap, defaults to 15')
     duration.add_argument('--full', action='store_true', help='Play the full run at simulation speed')
+    parser.add_argument('--list', action='store_true', help='List complete recordings under the input directory')
     args = parser.parse_args()
     try:
         if not math.isfinite(args.max_seconds) or args.max_seconds <= 0:
             raise ValueError('--max-seconds must be a finite positive number')
-        run = Recording(args.recording or latest(), args.actor, args.primary, args.secondary)
+        if args.list:
+            for path in discover_recordings(args.recording or ROOT / 'raw_data'):
+                print(path)
+            return
+        root = args.recording
+        if root is None or not (root / 'dataset_info.json').is_file():
+            root = latest(root)
+        run = Recording(root, args.actor, args.primary, args.secondary)
         filename = 'occlusion_preview.mp4' if args.occlusion else 'crossing_preview.mp4' if args.crossing else 'preview.mp4'
         output = args.output or run.root / filename
         if args.export_ipm:

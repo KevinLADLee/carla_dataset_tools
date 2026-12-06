@@ -21,6 +21,8 @@ from collections import Counter
 from typing import Dict, List, Optional, Any
 from datetime import datetime
 
+from config.config_manager import with_actor_names
+
 logger = logging.getLogger(__name__)
 
 
@@ -41,12 +43,12 @@ class IndexManager:
             config: Recording configuration dictionary
         """
         self.base_save_dir = base_save_dir
-        self.config = config
+        self.config = with_actor_names(config)
         self.start_time = datetime.now()
 
         # Storage for index data
         self.expected_sensors = {f"{actor['name']}/{sensor['name']}"
-                                 for actor in config.get('actors', []) if actor.get('name')
+                                 for actor in self.config.get('actors', [])
                                  for sensor in actor.get('sensors', [])}
         self.sensor_observations = Counter(dict.fromkeys(sorted(self.expected_sensors), 0))
         self.master_index_data = []  # Global frame index
@@ -76,7 +78,7 @@ class IndexManager:
                               for sensor in actor.get('sensors', []))
 
         for actor_cfg in actors_config:
-            actor_name = actor_cfg.get('name', 'unknown')
+            actor_name = actor_cfg['name']
             actor_type = actor_cfg.get('type', 'unknown')
 
             # Add actor info

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 import carla
 import yaml
 
-from config.config_manager import ConfigManager, ConfigValidationError
+from config.config_manager import ConfigManager, ConfigValidationError, with_actor_names
 from recorder.actor_factory import ActorFactory
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
@@ -32,6 +32,35 @@ class CaptureConfigTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(self.manager.source_bytes).hexdigest(),
                              '4fdc4d64bb3a22a7bcfaa7a429ea13ece7eb58a9ed2486aa95707d27f5f94c6a')
             self.assertEqual(self.manager.load_profile('simple')['recording']['map'], 'Town01_Opt')
+
+    def test_default_anonymous_rigs_keep_disk_names_and_are_required_at_the_frame_barrier(self):
+        spec = self.manager.load_profile('default')
+        names = [a['name'] for a in spec['actors']]
+        self.assertEqual(names, ['vehicle.tesla.model3.master', 'vehicle.tesla.model3_2', 'vehicle.tesla.model3_3',
+                                 'vehicle.tesla.model3_4', 'vehicle.tesla.model3_5', 'infra_t_junction'])
+        self.assertNotIn('name', yaml.safe_load(self.manager.source_bytes)['actors'][1])
+        expected = {f"{a['name']}/{s['name']}" for a in spec['actors'] for s in a['sensors']}
+        with tempfile.TemporaryDirectory() as out:
+            index = IndexManager(out, yaml.safe_load(self.manager.source_bytes))
+            self.assertEqual(index.expected_sensors, expected)
+            self.assertEqual(len(index.dataset_metadata['sensors']), 7)
+            self.assertEqual(set(index.dataset_metadata['actors']), set(names))
+            rows = {a['name']: {'type': 'vehicle', 'sensors': {s['name']: {'file': 'file'} for s in a['sensors']}}
+                    for a in spec['actors']}
+            del rows['vehicle.tesla.model3_2']
+            with self.assertRaisesRegex(ValueError, 'missing indexed observations.*model3_2/rgb_front'):
+                index.collect_frame_info(1, 0.1, rows)
+
+    def test_generated_names_reserve_later_explicit_names_and_do_not_mutate_input(self):
+        spec = {'actors': [{'type': 'vehicle.test'}, {'type': 'vehicle.test'},
+                           {'type': 'vehicle.test', 'name': 'vehicle.test_1'}, {'type': 'infrastructure.roadside'}]}
+        resolved = with_actor_names(spec)
+        self.assertEqual([a['name'] for a in resolved['actors']],
+                         ['vehicle.test_2', 'vehicle.test_3', 'vehicle.test_1', 'others.infrastructure_4'])
+        self.assertNotIn('name', spec['actors'][0])
+        self.assertEqual(with_actor_names(resolved), resolved)
+        with self.assertRaisesRegex(ConfigValidationError, r'actors\[0\].type'):
+            with_actor_names({'actors': [{'type': 'vehicle.test/invalid'}]})
 
     def test_unknown_fields_and_duplicate_names_report_yaml_paths(self):
         bad_specs = [

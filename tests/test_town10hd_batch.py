@@ -7,11 +7,43 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from config.config_manager import ConfigManager
+from config.reappearance import probe_groups
 from tools._batch_reel import select_clips
+from tools._reappearance_reel import select_returns
 from tools.town10hd_batch import DEFAULT_PLAN, compile_plan, complete_run
 
 
 class TownBatchTests(unittest.TestCase):
+    def test_corrected_plan_preserves_routes_and_pins_all_views_and_targets(self):
+        plan = yaml.safe_load(DEFAULT_PLAN.read_bytes())
+        original = compile_plan(plan)
+        corrected = compile_plan(dict(plan, reappearance=True))
+        for (route, before, _), (new_route, after, _) in zip(original, corrected, strict=True):
+            base = yaml.safe_load(before)
+            current = yaml.safe_load(after)
+            self.assertEqual(route, new_route)
+            self.assertEqual(current['actors'][0], base['actors'][0])
+            self.assertEqual(current['recording'], base['recording'])
+            self.assertEqual(current['pedestrians']['seed'], route['seed'])
+            groups = probe_groups(current)
+            self.assertEqual(len({g[0] for g in groups}), 6)
+            for group in groups:
+                self.assertEqual(set(group[1:]), {'delivery_van', 'traffic_sedan', 'traffic_suv', 'parked_target',
+                                                  'crossing_01', 'crossing_02', 'return_01', 'return_02'})
+
+    def test_corrected_clip_includes_pre_occlusion_id_and_geometric_return_of_both_classes(self):
+        event = dict(target='car', camera='ego_vehicle/instance_front', before=53, first_geometry=101,
+                     complete_hidden_ticks=40, matching_probe_pixels=4, pixels_on_reappearance=37)
+        segment = dict(name='west', seed=17, recording='west/record', config_sha256='abc',
+                       first_frame=30, last_frame=115, reappearances=[
+                           dict(event, kind='vehicle'), dict(event, kind='pedestrian', target='walker')])
+        clips = select_returns(segment, set())
+        self.assertEqual({c['event']['kind'] for c in clips}, {'vehicle', 'pedestrian'})
+        for clip in clips:
+            self.assertLess(clip['first_frame'], event['before'])
+            self.assertLess(event['first_geometry'], clip['last_frame'])
+            self.assertLessEqual(clip['last_frame'], segment['last_frame'])
+
     def test_compiled_inputs_pin_seeds_control_and_recorded_gate(self):
         inputs = compile_plan(yaml.safe_load(DEFAULT_PLAN.read_bytes()))
         for segment, source, digest in inputs:

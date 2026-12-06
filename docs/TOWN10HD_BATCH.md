@@ -10,10 +10,12 @@
 
 ## 采集与复跑
 
-从仓库根目录启动 [CARLA 离屏同步渲染服务](../AGENTS.md)，随后执行下列命令。指定新目录可建立独立批次。
+沿用本页三个种子和路线、需要同时验证车辆与行人首帧身份时，使用六机位物理射线与修正渲染的[批量验收流程](TOWN10HD_CORRECTED_BATCH.md)。
+
+从仓库根目录执行下列命令，在新目录建立独立批次。每段使用独占的离屏服务，批次计划固定遮挡修正配置及其 SHA-256。使用已启动的服务时可省略 `--launch-server`，连接方式见 [本地环境](../AGENTS.md)。
 
 ```sh
-.venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_baseline --port 2000
+.venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected --port 2000 --launch-server
 ```
 
 [批次 YAML](../config/batches/town10hd.yaml) 固定种子 17、73、131。每个种子同时传给 Traffic Manager、行人导航和背景蓝图选择器。自车使用项目现有的官方 BasicAgent 和 GlobalRoutePlanner，按 8 km/h 目标速度依次驶向过街路段后的检查点、路线终点。配置中的目的地使用 CARLA 原生坐标，检查点与输出轨迹统一使用右手系。车辆受交通信号和前方交通约束。[CARLA Traffic Manager Python API](https://carla-ue5.readthedocs.io/en/latest/python_api/#carlatrafficmanager)
@@ -41,3 +43,32 @@
 | 19.00 s | 南向，前向鱼眼 | 5 帧，0.25 s | 遮挡帧 131188–131192 的目标实例像素均为零，HSS 仍有 14–24 个框内回波，重现帧 131193 有 17 个。 |
 
 各段以路线检查点处的六路环视和 IPM 结束。成片已完整解码核对，为 H.264、1440 × 810、20 fps，共 467 帧，时长 23.35 秒。录制器退出后专用服务恢复异步模式，车辆、行人、控制器和传感器已清理。[演示视频](../raw_data/batches/town10hd_baseline/highlights.mp4) · [逐段剪辑帧表](../raw_data/batches/town10hd_baseline/edit.json)
+
+## 标注读取与缺帧回归
+
+从仓库根目录运行以下离线检查。第一条列出生产录制。第二条逐帧核对各路观测路径、位姿时间和世界索引。第三条额外解码世界快照，验证行人身份、遮挡和缺帧隔离。
+
+```sh
+batch=raw_data/batches/town10hd_baseline
+.venv/bin/python tools/preview_recording.py "$batch" --list
+.venv/bin/python data_label.py "$batch" --with-world
+.venv/bin/python tests/validate_label_batch.py "$batch"
+```
+
+三段录制各有 2,400 个唯一世界帧。每段 31,200 条观测来自六路鱼眼、六路实例参考和 HSS。标注读取器按绝对帧号关联主索引、传感器索引、位姿与世界快照，时钟容差为 1 微秒。检查工具遇到单帧损坏会报告流名与帧号，继续核对后续帧并以非零状态退出。KITTI 和 YOLO 导出器在生成该段标签前要求所选输入齐全。
+
+| 路线 / 种子 | 临时缺失的前向实例帧 | 缺口后核对正确的帧 | 重现行人的世界 actor ID | 图像实例码 | 核实的镜头级遮挡事件 |
+|---|---:|---:|---:|---:|---:|
+| 西向 / 17 | 110874 | 1199 / 1199 | 188 | 2161 | 4 |
+| 东向 / 73 | 121497 | 1199 / 1199 | 259 | 45322 | 4 |
+| 南向 / 131 | 132370 | 1199 / 1199 | 330 | 37580 | 4 |
+
+缺帧测试在临时目录链接真实的前向鱼眼、实例参考和 HSS 输入，单独省去中间一张实例 PNG。每段其余 2,399 帧逐帧回查至同一源文件和仿真时间。三段的两名行人在全部世界快照中分别与各自轨迹对应。表中的 12 个镜头级事件均属于各段的 `crossing_01`。遮挡期间以车辆框和遮挡像素核实，重现后再将同一实例掩膜投影到对应鱼眼，用世界行人框核实身份。
+
+实例码按 OpenCV 通道顺序解为 `G + 256 × B`，语义标签取 R。单独检查西向第 109700 帧左前相机可见行人实例 2161 的 39 个像素。查看器默认保留单像素目标，`--min-pixels` 控制显示阈值。
+
+```sh
+.venv/bin/python tools/viz_instance_segmentation.py "$batch/west_avenue/record_2026_1205_0140/ego_vehicle/instance_front_left/0000109700.png" --no-plot
+```
+
+批次目录也可传给两个导出入口的 `--record`。KITTI 需要针孔 RGB 和带强度的 LiDAR。YOLO TXT 需要同成像模型、同内参且同安装位姿的 RGB 与语义色板图，现有导出类别为交通标志和交通灯。此批次的实例参考为针孔，RGB 为 Kannala–Brandt 鱼眼，适合以上原始标注检查和基于标定的重投影。只要指定鱼眼直接导出 KITTI，工具即报告实际投影模型。

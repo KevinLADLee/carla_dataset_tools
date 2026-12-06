@@ -1,52 +1,64 @@
 #!/usr/bin/python3
 import argparse
 import math
-import pickle
+import glob
+import os
+import json
 import sys
 import time
 from multiprocessing.pool import Pool as ThreadPool
 from pathlib import Path
 
 import numpy as np
+import open3d as o3d
 
 sys.path.append(Path(__file__).parent.parent.as_posix())
-from param import RAW_DATA_PATH, DATASET_PATH
-from label_tools.kitti_object.kitti_object_data_loader import *
-from label_tools.kitti_object.kitti_object_helper import *
+from param import DATASET_PATH
+from core.geometry import Transform
+from core.types import WorldLabels
+from core.recording_index import LabelFrames, inside, select_sensor, sensor_catalog
+from label_tools.recordings import export_rigs, output_key, pose_transform, recording_path
+from label_tools.kitti_object.kitti_object_data_loader import pinhole_matrix, read_image, read_pointcloud
+from label_tools.kitti_object.kitti_object_helper import (
+    bbox_to_o3d_bbox_in_target_coordinate, cal_occlusion, cal_truncated, generate_kitti_labels, is_valid_distance,
+    project_point_to_image, transform_lidar_point_to_cam, write_calib, write_image, write_label, write_pointcloud,
+)
 
 
-def gather_rawdata_to_dataframe(record_name: str, vehicle_name: str, lidar_path: str, camera_path: str):
-    """Gather raw data from different sources and merge them into a list of frame dictionaries."""
-    # Load object labels
-    object_labels_list = load_object_labels("{}/{}/others.world_0".format(RAW_DATA_PATH, record_name))
+KITTI_RGB = {'sensor.camera.rgb', 'sensor.camera.rt_lens'}
+KITTI_LIDAR = {'sensor.lidar.ray_cast', 'sensor.lidar.hss_lidar'}
 
-    # Load lidar data
-    lidar_rawdata_list = load_lidar_data(f"{RAW_DATA_PATH}/{record_name}/{vehicle_name}/{lidar_path}")
 
-    # Load camera data
-    camera_rawdata_list = load_camera_data(f"{RAW_DATA_PATH}/{record_name}/{vehicle_name}/{camera_path}")
-
-    # Create dictionaries for quick lookup by frame
-    lidar_dict = {item['frame']: item for item in lidar_rawdata_list}
-    camera_dict = {item['frame']: item for item in camera_rawdata_list}
-
-    # Merge all data based on frame number
-    merged_data = []
-    for obj_label in object_labels_list:
-        frame = obj_label['frame']
-        merged_item = obj_label.copy()
-
-        # Merge lidar data
-        if frame in lidar_dict:
-            merged_item.update(lidar_dict[frame])
-
-        # Merge camera data
-        if frame in camera_dict:
-            merged_item.update(camera_dict[frame])
-
-        merged_data.append(merged_item)
-
-    return merged_data
+def gather_rawdata_to_dataframe(record_name, vehicle_name, lidar_path=None, camera_path=None):
+    root = recording_path(record_name)
+    rig = inside(root, vehicle_name)
+    sensors = sensor_catalog(root).get(vehicle_name, {})
+    if camera_path is None:
+        lenses = {}
+        for name, kind in sensors.items():
+            if kind in KITTI_RGB:
+                meta = json.loads((inside(rig, name) / 'sensor_metadata.json').read_text())
+                default = 'pinhole' if kind == 'sensor.camera.rgb' else 'unknown'
+                lenses[name] = meta['camera_info'].get('camera_model', default)
+        choices = {name: sensors[name] for name, model in lenses.items() if model == 'pinhole'}
+        if not choices:
+            raise ValueError(f'{vehicle_name}: KITTI requires pinhole RGB, available models: {lenses}')
+        camera = select_sensor(choices, 'image_2' if 'image_2' in choices else None, KITTI_RGB, 'KITTI pinhole RGB')
+    else:
+        camera = select_sensor(sensors, camera_path, KITTI_RGB, 'KITTI pinhole RGB')
+    matrix = pinhole_matrix(inside(rig, camera))
+    if lidar_path is None and sensors.get('velodyne') in KITTI_LIDAR:
+        lidar_path = 'velodyne'
+    lidar = select_sensor(sensors, lidar_path, KITTI_LIDAR, 'KITTI intensity LiDAR')
+    reader = LabelFrames(root, vehicle_name, [camera, lidar], world=True)
+    rows = []
+    for frame in reader.clock:
+        row = reader.read(frame)
+        rows.append(dict(frame=frame, timestamp=row['timestamp'], object_labels_path=str(row['object_labels_path']),
+                         camera_matrix=matrix, camera_rawdata_path=str(row['files'][camera]),
+                         camera_pose=pose_transform(row['poses'][camera]), lidar_rawdata_path=str(row['files'][lidar]),
+                         lidar_pose=pose_transform(row['poses'][lidar])))
+    return rows
 
 
 def generate_image_sets(path_to_kitti_object: str):
@@ -114,7 +126,10 @@ class KittiObjectLabelTool:
 
         # Load object labels from pickle data
         with open(frame['object_labels_path'], 'rb') as pkl_file:
-            objects_labels = pickle.load(pkl_file)
+            objects_labels = WorldLabels(pkl_file).load()
+        if any(obj.frame != frame['frame'] or not math.isclose(obj.timestamp, frame['timestamp'], rel_tol=0,
+                                                               abs_tol=1e-6) for obj in objects_labels):
+            raise ValueError(f"Stale world objects at frame {frame['frame']}")
 
         # Transform matrix to transform object from lidar to camera coordinate
         T_lc = np.matmul(cam_trans.get_inverse_matrix(), lidar_trans.get_matrix())
@@ -276,12 +291,12 @@ def main():
     )
     argparser.add_argument(
         '--lidar', '-l',
-        default='velodyne',
+        default=None,
         help='Lidar name. e.g. sensor.lidar.ray_cast_4'
     )
     argparser.add_argument(
         '--camera', '-c',
-        default='image_2',
+        default=None,
         help='Camera name. e.g. sensor.camera.rgb_2'
     )
     argparser.add_argument(
@@ -292,20 +307,16 @@ def main():
 
     args = argparser.parse_args()
 
-    record_name = args.record
-    if args.vehicle == 'all':
-        vehicle_name_list = [os.path.basename(x) for x in glob.glob('{}/{}/vehicle.*'.format(RAW_DATA_PATH, record_name))]
-    else:
-        vehicle_name_list = [args.vehicle]
-
-    for vehicle_name in vehicle_name_list:
-        rawdata_list = gather_rawdata_to_dataframe(args.record,
-                                                 vehicle_name,
-                                                 args.lidar,
-                                                 args.camera)
-        print("Process {} - {}".format(record_name, vehicle_name))
-        kitti_obj_label_tool = KittiObjectLabelTool(record_name, vehicle_name, rawdata_list, args.output_dir)
-        kitti_obj_label_tool.process()
+    try:
+        rigs = list(export_rigs(args.record, args.vehicle, KITTI_RGB))
+        if args.output_dir and len(rigs) != 1:
+            raise ValueError('--output_dir requires a single recording and rig')
+        for run, actor in rigs:
+            rawdata = gather_rawdata_to_dataframe(run, actor, args.lidar, args.camera)
+            print(f'Process {run} - {actor}')
+            KittiObjectLabelTool(output_key(run), actor, rawdata, args.output_dir).process()
+    except (ValueError, OSError, KeyError) as exc:
+        argparser.exit(1, f'KITTI export failed: {exc}\n')
 
 
 if __name__ == '__main__':

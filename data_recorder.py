@@ -17,6 +17,8 @@ from config.config_manager import ConfigManager, ConfigValidationError
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
 from recorder.pedestrians import Crossings
+from recorder.render_server import launch
+from recorder.visibility_reference import VisibilityReference
 from core.transform import Transform, Location, Rotation
 from core.transform import transform_to_carla_transform
 from core.logger import configure_global_logging, get_logger
@@ -30,8 +32,10 @@ class DataRecorder:
     def __init__(self, args):
         self.host = args.host
         self.port = args.port
-        self.carla_client = carla.Client(self.host, self.port)
-        self.carla_client.set_timeout(RPC_TIMEOUT_SECONDS)
+        self.launch_server = getattr(args, "launch_server", None)
+        self.carla_client = None if self.launch_server else carla.Client(self.host, self.port)
+        if self.carla_client is not None:
+            self.carla_client.set_timeout(RPC_TIMEOUT_SECONDS)
 
         # Delay initialization until setting_world_and_actors
         # to ensure correct initialization order
@@ -44,22 +48,24 @@ class DataRecorder:
         self.record_name = None
         self.base_save_dir = None
         self.output_root = getattr(args, "output_root", None)
+        self.visibility_probes = getattr(args, "visibility_probes", None)
         self.config = None
         self.index_manager = None  # Will be initialized after config is loaded
         self.frame_total = -1
         self.frame_step = 1
-        self.interrupted = False
+        self.interrupted = None
         self.background_vehicles = {}
         self.vehicles = {}
         self.logger = get_logger(__name__)
 
         # Setup signal handler
         signal.signal(signal.SIGINT, self._signal_handler)
+        signal.signal(signal.SIGTERM, self._signal_handler)
 
     def _signal_handler(self, signum, frame):
-        """Handle interrupt signal (Ctrl+C)"""
-        self.logger.info("Interrupt signal received (Ctrl+C), preparing graceful shutdown...")
-        self.interrupted = True
+        """Finish the active tick and persist partial indices on terminal or service shutdown."""
+        self.interrupted = signal.Signals(signum).name
+        self.logger.info("Received %s, preparing graceful shutdown", self.interrupted)
 
     def destroy(self):
         self._cleanup.close()
@@ -169,7 +175,7 @@ class DataRecorder:
         self.logger.info("=" * 60)
 
         # Get TM after world is in synchronous mode (CARLA official requirement)
-        self.tm = self.carla_client.get_trafficmanager(8000)  # Explicit port
+        self.tm = self.carla_client.get_trafficmanager(self.port + 3 if self.launch_server else 8000)
         tm_port = self.tm.get_port()
         self.logger.info(f"  TM port: {tm_port}")
 
@@ -371,6 +377,7 @@ class DataRecorder:
             config_overrides={'recording.map': config['recording']['map']}
             if config_source == 'profile' and 'CARLA_MAP' in os.environ else {},
             tool_commit=commit, tool_worktree_dirty=dirty, client_version=None, server_version=None,
+            renderer={'mode': self.launch_server or 'external'},
             requested_world_steps=config['recording']['frame_total'], frame_step=config['recording']['frame_step'],
             vehicles=self.vehicles, background_vehicles=self.background_vehicles,
         )
@@ -379,7 +386,7 @@ class DataRecorder:
         """Record one run, preserving the source file and outcome even when preflight fails."""
         if config_source in ('file', 'profile') and source_bytes is None:
             raise ValueError("A file-based recording requires the validated configuration source bytes")
-        self.interrupted = False
+        self.interrupted = None
         self.index_manager = None
         self.actor_tree = None
         self.base_save_dir = None
@@ -388,6 +395,11 @@ class DataRecorder:
         complete_groups = 0
         try:
             self._prepare_output(config, source_bytes, config_source)
+            if self.launch_server:
+                renderer = self._cleanup.enter_context(launch(self.base_save_dir, self.host, self.port, self.launch_server))
+                self.index_manager.publish_run(renderer=renderer)
+                self.carla_client = carla.Client(self.host, self.port)
+                self.carla_client.set_timeout(RPC_TIMEOUT_SECONDS)
             client_version = self.carla_client.get_client_version()
             self.index_manager.publish_run(client_version=client_version)
             server_version = self.carla_client.get_server_version()
@@ -395,6 +407,12 @@ class DataRecorder:
             if client_version != '1.0' or server_version != '1.0':
                 raise ConfigValidationError(f"CARLA 1.0 required, client={client_version}, server={server_version}")
             self.setting_world_and_actors(config)
+            reference = None
+            if self.visibility_probes:
+                reference = VisibilityReference(self.actor_tree, self.crossings, self.visibility_probes,
+                                                self.base_save_dir, self._cleanup)
+                self.index_manager.publish_run(visibility_reference='visibility_rays.jsonl',
+                                               visibility_probes=self.visibility_probes)
             self.logger.info(f"Recording to folder: {self.base_save_dir}")
             carla_logfile = f"{self.base_save_dir}/carla_raw_record.log"
             self.logger.info(f"Start recording to {carla_logfile}")
@@ -435,6 +453,8 @@ class DataRecorder:
                         )
                         if self.crossings is not None:
                             self.crossings.observe(world_snapshot, save=True)
+                        if reference is not None:
+                            reference.observe(world_snapshot)
 
                         # Collect frame information for indexing
                         self.index_manager.collect_frame_info(
@@ -453,7 +473,7 @@ class DataRecorder:
 
                 # Check for user interrupt
                 if self.interrupted:
-                    raise InterruptedError("Recording interrupted by SIGINT")
+                    raise InterruptedError(f"Recording interrupted by {self.interrupted}")
 
                 total_frame_count += 1
                 if total_frame_count >= self.frame_total:
@@ -465,7 +485,7 @@ class DataRecorder:
 
             self.destroy()
             if self.interrupted:
-                raise InterruptedError("Recording interrupted by SIGINT")
+                raise InterruptedError(f"Recording interrupted by {self.interrupted}")
             self.index_manager.publish_run(status='complete', vehicles=self.vehicles,
                                            background_vehicles=self.background_vehicles)
         except BaseException as exc:
@@ -521,6 +541,12 @@ def main():
         help='Path to log file (optional)')
 
     argparser.add_argument('--output-root', type=Path, help='Parent directory for a new recording')
+    argparser.add_argument('--visibility-probes', nargs='+', action='append', metavar='NAME',
+                           help='Record first-hit physics rays per frame. Supply a rig/instance_camera and '
+                                'one or more named cars or pedestrians. Repeat for another camera.')
+    argparser.add_argument('--launch-server', choices=('capture', 'stock'), nargs='?', const='capture',
+                           help='Start a local dedicated Epic server with the capture visibility settings (default) '
+                                'or stock occlusion settings for an A/B comparison. Uses CARLA_ROOT.')
     args = argparser.parse_args()
 
     # Configure global logging system

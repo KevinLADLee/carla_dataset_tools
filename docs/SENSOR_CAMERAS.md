@@ -12,9 +12,15 @@
 | `sensor.camera.depth` | `carla.Image` 的 24 位深度码无损写到 `F.png`，R 是最低有效字节。逐像素按 `d_m = 1000 × (R + 256 G + 65536 B) / 16777215` 解码到 [0, 1000] 米。任何三字节组合都能落入该区间，通道顺序另以已知原始字节及实景参考面检验。[深度](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#depth-camera) |
 | `sensor.camera.semantic_segmentation` | 从 `carla.Image` 保存 `raw/F.png`，R 是类别标签，范围 0–29。随后调用 `CityScapesPalette` 生成原有的 `F.png`。从 `<name>_raw_file` 与 `<name>_file` 打开两者，对每一像素以 1.0 调色板查表核对 RGB 色值。[语义分割及类别表](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#semantic-segmentation-camera) |
 | `sensor.camera.instance_segmentation` | `carla.Image` 的原始 `F.png` 中，R 表示语义，G、B 区分实例。本项目将这两个字节无损解为 `G + 256 × B`，为 uint16 帧内实例码。检查类别表并解码实例码，受控测试另验证两辆同类车可区分。跨运行关联需要另行验证。[实例分割](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#instance-segmentation-camera) |
-| `sensor.camera.optical_flow` | `carla.OpticalFlowImage` 的每像素 `(u,v)` 以 H×W×2 float32 原样写到 `raw/F.npy`。官方给出归一化范围 [-2, 2]，分量乘相应图像宽高得到像素单位。原有 `F.png` 每个分量用两字节量化。验收原始文件形状、精度、有限值与范围，解开 PNG 后与原始数据逐像素对比，容差为一个量化步长 `4/65535` 加浮点舍入余量。[光流](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#optical-flow-camera) |
+| `sensor.camera.optical_flow` | `carla.OpticalFlowImage` 的每像素 `(u,v)` 以 H×W×2 float32 原样写到 `raw/F.npy`。发行版的原始范围为 [-2, 2]。在当前像素取值，换算为左上角原点、向右向下为正的“本帧位置减上一帧位置”时，使用 `(u × W / 2, −v × H / 2)`。两个轴的符号与尺度经独立 RGB 特征实测。原有 `F.png` 每个分量用两字节量化。验收原始文件形状、精度、有限值与范围，解开 PNG 后与原始数据逐像素对比，容差为一个量化步长 `4/65535` 加浮点舍入余量。[像素换算](../core/optical_flow.py) · [光流](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#optical-flow-camera) |
 | `sensor.camera.dvs` | `carla.DVSEventArray` 对每次已到达的回调写 `F.npy`。记录为无对齐填充的 13 字节结构：`x,y` 为 uint16 像素坐标，`t` 为 int64 仿真纳秒，`pol` 为布尔值，正极性表示变亮。逐条核对坐标边界、事件时间非负且单调不减、最晚事件不晚于本次测量（允许浮点时间戳舍入）、极性字节为 0 或 1。空事件回调可产生结构正确的零行文件。静止场景和首帧可以完全没有回调，单看文件无法区分静默和传输丢失。[DVS](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#dvs-camera) |
 | `sensor.camera.rt_lens` | `carla.Image` 的鱼眼 RGB 以 BGRA8 写到 `F.png`。检查模型名称、畸变系数、蓝图归一化内参和标定来源。显式设置时 `fx,cx` 乘 W，`fy,cy` 乘 H，`fy` 的自动值沿用像素 `fx`；以 FOV 自动确定时保存来源与 FOV。当前投影场景覆盖项目配置的显式 Kannala–Brandt 模型。[光线追踪镜头](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera) |
+
+## CARLA 1.0 语义色表
+
+语义相机的 R 字节、实例相机的 R 字节和语义 LiDAR 的 `ObjTag` 共用 0–29 的类别编号。项目色表按编号保存官方 Python 枚举名和 8 位 RGB 三元组。例：`Pedestrians` 是 12，对应 RGB (220, 20, 60)；`Rock` 是 29，对应 RGB (180, 130, 70)。`Any`（255）是查询通配符。离线验收遇到范围外的传感器标签会报错。[项目色表](../core/semantic_palette.py) · [官方类别定义](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/LibCarla/source/carla/rpc/ObjectLabel.h) · [官方 RGB 值](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/LibCarla/source/carla/image/CityScapesPalette.h)
+
+运行 `.venv/bin/python -m unittest discover -s tests -p test_semantic_palette.py` 可核对 30 个枚举名、整表 RGB 校验和、查看器着色及 BEV 接缝。语义 BEV 在重叠区取权重最大的源瓦片像素，权重相同时按网格顺序取第一块。用四块 Town02_Opt 实录瓦片重算后，416 × 416 像素的拼图中色表以外的像素从 4,147 个降为 0。[回归测试](../tests/test_semantic_palette.py)
 
 ## 受控场景与判定
 
@@ -47,7 +53,19 @@
 
 2026-11-30，以上 6 m 道路场景在本机 CARLA 1.0 通过。录制目录为 `raw_data/record_2026_1130_2256`，九路共 54 条索引观测全部成功解码。世界帧 3437785、3437786 和 3437787 的深度中位误差均为 0.315 mm，语义与实例的道路占比、主实例占比均为 100%，静止光流中位位移为 0 px。三种 LiDAR 路面高程绝对误差 P95 均为 0.000954 mm。HSS 使用 30° 水平视场、32 通道、0.25° 水平分辨率和垂直向下安装，三帧各有 3840 个回波。每帧 2044 个回波落在中心半径 0.9 m 内，使用传感器局部 +X 轴计算与参考路面的距离。三帧的 GNSS 水平误差均为 0 m、高程误差小于 0.001 mm，IMU 重力误差小于 0.000001 m/s²、陀螺读数范数为 0 rad/s。这些数值衡量同一次仿真中几种数据输出与地图参考的一致性。
 
-本机既有样本 `raw_data/record_2026_1130_2203_1` 与 `raw_data/record_2026_1130_2203` 各抽取相应传感器三帧，RGB、深度、实例、DVS 和鱼眼通过文件与标定检查。旧样本中的语义只有调色板 PNG，光流只有量化 PNG，两者在新增原始文件索引门槛下均为缺失。旧全量配置中同位置的语义色与实例 R 类别逐像素核对过一帧，不能借此补回原始观测。上表中独立色板、测距平面、双车 ROI、受控光流运动和 DVS 亮度切换均需记录实景测试证据后才能宣告通过。
+本机既有样本 `raw_data/record_2026_1130_2203_1` 与 `raw_data/record_2026_1130_2203` 各抽取相应传感器三帧，RGB、深度、实例、DVS 和鱼眼通过文件与标定检查。旧样本中的语义只有调色板 PNG，光流只有量化 PNG，两者在新增原始文件索引门槛下均为缺失。旧全量配置中同位置的语义色与实例 R 类别逐像素核对过一帧，不能借此补回原始观测。后续 Town10HD_Opt 实录已逐帧核对三色色板与 5 m、15 m 平面。双车完全遮挡后的首帧在默认 Low 渲染下漏画，独立配置下连续两次通过。[实录与渲染配置](CONTROLLED_TARGETS.md) 动态光流与 DVS 明暗切换已通过独立 RGB 对照。[实录与复跑](CONTROLLED_MOTION.md)
+
+## 动态光流实录
+
+在 Town02_Opt 第 25 号出生点上方用同位姿针孔 RGB 和光流相机俯拍路面与标线。分辨率为 640 × 480，仿真步长为 0.05 s。前后静止，中间用一次同步批命令同时平移两个相机，依次产生向左、向右、向下、向上的约 10 px 位移，各四帧。仅根据 RGB 选择内部角点与双向追踪误差小于 0.5 px 的匹配，再在当前帧对应像素采样原始光流。每个点的参考位移为当前 RGB 坐标减去上一帧坐标，端点误差取两个位移向量之差的欧氏距离。
+
+2026-12-05 实录覆盖 514389–514411，共 23 帧，两路各 23 条观测。首尾 7 个静止帧的 ROI 中位位移为 0 px。16 个运动帧各有 171–177 对特征，合计 2,803 对。每帧的中位端点误差均小于 2 px，最大为 0.6051 px。交换两个像素分量时，每帧中位误差至少 13.66 px，整体反号时至少 19.32 px。初次逐台设置相机位姿时，一帧发生约 10 px 误差。正式样本改用同一批命令提交移动，并保留每个连续帧。录制和离线重算分别使用以下命令。逐帧结果在运行目录的 `motion_flow_acceptance.json`，逐特征坐标、光流和端点误差在 `motion_flow_tracks.csv`。
+
+```sh
+.venv/bin/python tests/smoke_motion_flow.py --port 2960 --output-root raw_data/flow_reference
+.venv/bin/python tests/smoke_motion_flow.py --verify raw_data/flow_reference/record_YYYY_MMDD_HHMM
+```
+
 ## 环视鱼眼与地面 IPM 验收
 
 以 `surround_demo` 录制的 Tesla Model 3 为基准。六路连续 180 个同步帧，逐路核对 PNG、内外参、位姿与 master 的绝对帧号、仿真时间（容差 1 µs）。相邻光轴方位间隔 60°；每台相机的图像内容须随车移动。

@@ -11,10 +11,12 @@ source .venv/bin/activate
 export CARLA_ROOT="$(realpath ../CARLA_1.0/Carla-1.0-Linux-Shipping)"
 ```
 
-在第一个终端启动带渲染的离屏服务。第二个终端激活同一环境，用客户端检查版本和可用地图。
+本机正式采集可直接运行 `.venv/bin/python data_recorder.py --profile pedestrian_occlusion --launch-server`。CLI 将独占服务的渲染参数与 Engine.ini 归档到每个录制目录，结束后关闭服务。批次 CLI 支持相同的 `--launch-server` 选项。手工管理服务时，先在独立用户目录安装同一份配置。
 
 ```sh
-"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic \
+render_dir=$(mktemp -d)
+install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engine.ini"
+"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic "-UserDir=$render_dir" \
   '-ExecCmds=r.PathTracing.MaxFramePassCount 64,carla.RTLens.SyncModeBlockingReadback 1'
 ```
 

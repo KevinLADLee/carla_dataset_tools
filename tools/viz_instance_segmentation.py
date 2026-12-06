@@ -1,71 +1,25 @@
 #!/usr/bin/env python3
-"""
-CARLA Instance Segmentation Image Analysis Tool
-Extracts different instance IDs and tags from CityScapesPalette encoded instance segmentation images,
-and draws 2D bounding boxes with text annotations.
-
-CARLA Instance Segmentation Encoding Format:
-- R channel: Semantic tag ID (semantic tag)
-- G channel: Instance ID high byte (instance_id >> 8)
-- B channel: Instance ID low byte (instance_id & 0xFF)
-- A channel: Transparency
-
-Instance ID calculation: instance_id = G * 256 + B
-
-Semantic tags reference: https://carla.readthedocs.io/en/0.9.16/ref_sensors/#semantic-segmentation-camera
-"""
+"""Inspect CARLA 1.0 raw instance masks and their image-space bounds."""
 import argparse
 import os
 import sys
 import cv2 as cv
 import numpy as np
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
 from pathlib import Path
 
-# CARLA 0.9.16 Complete semantic labels definition
-CARLA_LABELS = {
-    0: {'name': 'Unlabeled', 'color': (0, 0, 0), 'description': 'Elements not categorized'},
-    1: {'name': 'Road', 'color': (128, 64, 128), 'description': 'Ground where cars drive'},
-    2: {'name': 'SideWalk', 'color': (244, 35, 232), 'description': 'Pedestrian/cyclist areas'},
-    3: {'name': 'Building', 'color': (70, 70, 70), 'description': 'Houses, skyscrapers, etc.'},
-    4: {'name': 'Wall', 'color': (102, 102, 156), 'description': 'Individual standing walls'},
-    5: {'name': 'Fence', 'color': (190, 153, 153), 'description': 'Barriers, railings'},
-    6: {'name': 'Pole', 'color': (153, 153, 153), 'description': 'Small vertical poles'},
-    7: {'name': 'TrafficLight', 'color': (250, 170, 30), 'description': 'Traffic light boxes'},
-    8: {'name': 'TrafficSign', 'color': (220, 220, 0), 'description': 'Regulatory signs'},
-    9: {'name': 'Vegetation', 'color': (107, 142, 35), 'description': 'Trees, hedges'},
-    10: {'name': 'Terrain', 'color': (152, 251, 152), 'description': 'Ground-level vegetation'},
-    11: {'name': 'Sky', 'color': (70, 130, 180), 'description': 'Open sky'},
-    12: {'name': 'Pedestrian', 'color': (220, 20, 60), 'description': 'Walking humans'},
-    13: {'name': 'Rider', 'color': (255, 0, 0), 'description': 'Humans riding vehicles'},
-    14: {'name': 'Car', 'color': (0, 0, 142), 'description': 'Cars, vans'},
-    15: {'name': 'Truck', 'color': (0, 0, 70), 'description': 'Trucks'},
-    16: {'name': 'Bus', 'color': (0, 60, 100), 'description': 'Buses'},
-    17: {'name': 'Train', 'color': (0, 80, 100), 'description': 'Trains'},
-    18: {'name': 'Motorcycle', 'color': (0, 0, 230), 'description': 'Motorcycles'},
-    19: {'name': 'Bicycle', 'color': (119, 11, 32), 'description': 'Bicycles'},
-    20: {'name': 'Static', 'color': (110, 190, 160), 'description': 'Immovable elements'},
-    21: {'name': 'Dynamic', 'color': (170, 120, 50), 'description': 'Changeable positions'},
-    22: {'name': 'Other', 'color': (55, 90, 80), 'description': 'Unspecified elements'},
-    23: {'name': 'Water', 'color': (45, 60, 150), 'description': 'Horizontal water'},
-    24: {'name': 'RoadLine', 'color': (157, 234, 50), 'description': 'Road markings'},
-    25: {'name': 'Ground', 'color': (81, 0, 81), 'description': 'Ground-level structures'},
-    26: {'name': 'Bridge', 'color': (150, 100, 100), 'description': 'Bridge structures'},
-    27: {'name': 'RailTrack', 'color': (230, 150, 140), 'description': 'Train/subway tracks'},
-    28: {'name': 'GuardRail', 'color': (180, 165, 180), 'description': 'Crash barriers'}
-}
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.instances import instance_ids
+from core.semantic_palette import CARLA_LABELS, UNKNOWN_RGB
+
 
 def get_label_info(label_id):
-    """Get semantic label information"""
-    label_info = CARLA_LABELS.get(label_id, {
-        'name': f'Unknown_{label_id}',
-        'color': (128, 128, 128),
-        'description': 'Unknown semantic tag'
+    return CARLA_LABELS.get(label_id, {
+        'name': f'Unknown_{label_id}', 'color': UNKNOWN_RGB, 'description': 'Unknown semantic tag',
     })
-    return label_info
 
-def extract_instances(image, filter_background=True):
+
+def extract_instances(image, filter_background=True, min_pixels=1):
     """
     Extract all instance information from instance segmentation image
 
@@ -76,78 +30,25 @@ def extract_instances(image, filter_background=True):
     Returns:
         instances: List of dictionaries, each containing instance_id, tag_id, mask, bbox information
     """
-    height, width = image.shape[:2]
+    if min_pixels < 1:
+        raise ValueError('min_pixels must be at least 1')
+    codes = instance_ids(image)
+    tags = image[:, :, 2]
 
-    # Extract channels (Note: OpenCV reads in BGR order)
-    b_channel = image[:, :, 0]  # Blue channel (instance ID low byte)
-    g_channel = image[:, :, 1]  # Green channel (instance ID high byte)
-    r_channel = image[:, :, 2]  # Red channel (semantic tag ID)
-    a_channel = image[:, :, 3]  # Alpha channel
-
-    # Calculate instance ID: instance_id = G * 256 + B
-    instance_ids = g_channel.astype(np.uint16) * 256 + b_channel.astype(np.uint16)
-    tag_ids = r_channel  # Semantic tag ID
-
-    # Get all unique instance IDs
-    unique_instances = np.unique(instance_ids)
-
-    # Define background labels to filter (roads, buildings, sky, etc.)
-    BACKGROUND_LABELS = {
-        0: 'Unlabeled',
-        1: 'Road',
-        2: 'SideWalk',
-        3: 'Building',
-        4: 'Wall',
-        5: 'Fence',
-        9: 'Vegetation',
-        10: 'Terrain',
-        11: 'Sky',
-        22: 'Other',
-        23: 'Water',
-        24: 'RoadLine',
-        25: 'Ground',
-        26: 'Bridge',
-        27: 'RailTrack',
-        28: 'GuardRail'
-    }
-
-    # Foreground labels to keep (vehicles, pedestrians, traffic facilities, etc.)
-    FOREGROUND_LABELS = {
-        6: 'Pole',
-        7: 'TrafficLight',
-        8: 'TrafficSign',
-        12: 'Pedestrian',
-        13: 'Rider',
-        14: 'Car',
-        15: 'Truck',
-        16: 'Bus',
-        17: 'Train',
-        18: 'Motorcycle',
-        19: 'Bicycle',
-        20: 'Static',
-        21: 'Dynamic',
-    }
-
+    # Ignore static scenery in the foreground-only view, including rocks.
+    background_tags = (0, 1, 2, 3, 4, 5, 9, 10, 11, 22, 23, 24, 25, 26, 27, 28, 29)
+    valid = codes != 0
+    if filter_background:
+        valid &= ~np.isin(tags, background_tags)
+    # A code is scoped to the semantic tag in this image.
+    keys = (tags.astype(np.uint32) << 16) | codes
+    unique, counts = np.unique(keys[valid], return_counts=True)
     instances = []
-    for instance_id in unique_instances:
-        # Skip background and invalid instances (ID=0 is usually background)
-        if instance_id == 0:
+    for key, count in zip(unique, counts):
+        if count < min_pixels:
             continue
-
-        # Create instance mask
-        mask = (instance_ids == instance_id)
-
-        # Skip if mask is too small (likely noise)
-        if np.sum(mask) < 50:  # Increase minimum pixel threshold to filter noise
-            continue
-
-        # Get corresponding semantic tag
-        tag_ids_in_mask = tag_ids[mask]
-        tag_id = np.unique(tag_ids_in_mask)[0] if len(tag_ids_in_mask) > 0 else 0
-
-        # Decide whether to include this instance based on filter settings
-        if filter_background and tag_id in BACKGROUND_LABELS:
-            continue
+        tag_id, instance_id = divmod(int(key), 65536)
+        mask = keys == key
 
         # Calculate bounding box
         y_indices, x_indices = np.where(mask)
@@ -169,10 +70,10 @@ def extract_instances(image, filter_background=True):
                 'x_max': int(x_max),
                 'y_max': int(y_max),
                 'center': (center_x, center_y),
-                'width': int(x_max - x_min),
-                'height': int(y_max - y_min)
+                'width': int(x_max - x_min + 1),
+                'height': int(y_max - y_min + 1)
             },
-            'pixel_count': int(np.sum(mask))
+            'pixel_count': int(count)
         })
 
     return instances
@@ -219,13 +120,12 @@ def draw_instance_annotations(image, instances, output_path=None, show_legend=Tr
 
         # Use standard color for the tag
         color_rgb = tag_info['color']
-        color_bgr = (color_rgb[2], color_rgb[1], color_rgb[0])  # Convert RGB to BGR
 
         # Draw bounding box
         cv.rectangle(annotated_image,
                     (bbox['x_min'], bbox['y_min']),
                     (bbox['x_max'], bbox['y_max']),
-                    color_bgr, 2)
+                    color_rgb, 2)
 
         # Prepare annotation text
         text_lines = [
@@ -288,7 +188,7 @@ def draw_instance_annotations(image, instances, output_path=None, show_legend=Tr
 
     return annotated_image
 
-def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_background=True):
+def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_background=True, min_pixels=1):
     """
     Analyze a single instance segmentation image
 
@@ -321,7 +221,7 @@ def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_b
         print("Background filtering enabled - ignoring roads, buildings, sky and other background objects")
 
     # Extract instance information
-    instances = extract_instances(image, filter_background)
+    instances = extract_instances(image, filter_background, min_pixels)
 
     if not instances:
         print("No instances detected")
@@ -372,6 +272,7 @@ def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_b
     # Display results (if supportedmatplotlib)
     if show_plot:
         try:
+            import matplotlib.pyplot as plt
             plt.figure(figsize=(16, 8))
             plt.subplot(1, 2, 1)
             plt.title('Raw Instance Segmentation Image (Raw Encoding)', fontsize=12)
@@ -396,10 +297,13 @@ def main():
     parser.add_argument('--include-background', action='store_true', help='include background objects (roads, buildings, etc.), filter background by default')
     parser.add_argument('-v', '--verbose', action='store_true', help='verbose output')
 
+    parser.add_argument('--min-pixels', type=int, default=1, help='Minimum pixels to display per instance')
     args = parser.parse_args()
+    if args.min_pixels < 1:
+        parser.error('--min-pixels must be at least 1')
 
     print("CARLA Instance Segmentation Image Analysis Tool")
-    print("Supports CityScapesPalette encoded instance segmentation images")
+    print("Reads raw CARLA 1.0 instance segmentation PNGs")
     print("=" * 60)
     print(f"Input file: {args.input}")
     if args.output:
@@ -408,7 +312,7 @@ def main():
     print()
 
     filter_background = not args.include_background
-    analyze_instance_image(args.input, args.output, not args.no_plot, filter_background)
+    analyze_instance_image(args.input, args.output, not args.no_plot, filter_background, args.min_pixels)
 
 if __name__ == '__main__':
     main()

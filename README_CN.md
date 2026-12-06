@@ -19,7 +19,7 @@
 ## ✨ 核心特性
 
 - **多传感器支持**: RGB 相机、语义分割、激光雷达、语义激光雷达、毫米波雷达
-- **多种数据集格式**: KITTI Object、YOLOv5、Argoverse
+- **标注导出**支持 KITTI Object 和 YOLO TXT
 - **灵活配置**: 基于 YAML 的配置系统及验证
 - **路线编辑器**: 交互式工具,用于创建具有拓扑感知路径规划的自定义车辆路线
 - **路侧单元支持**: 支持 V2X 场景的路侧设备 (RSU) 仿真
@@ -46,10 +46,12 @@ uv pip install --python .venv/bin/python -r requirements.txt \
 python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz --server "$CARLA_ROOT"
 ```
 
-在第一个终端启动专用仿真实例，以离屏渲染模式采集相机图像。
+正式采集可运行 `.venv/bin/python data_recorder.py --profile pedestrian_occlusion --launch-server`。录制器启动独占的 Epic 服务，载入可见性修正，归档渲染配置并在结束后关闭服务。批量采集可使用 `.venv/bin/python tools/town10hd_batch.py OUTPUT --launch-server` 固定同一份渲染配置。手工启动专用服务时，在独立用户目录安装以下配置。[Town10HD 对照与验收标准](docs/TOWN10HD_RENDER_AB.md)
 
 ```bash
-"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic \
+render_dir=$(mktemp -d)
+install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engine.ini"
+"$CARLA_ROOT/CarlaUnreal.sh" -RenderOffScreen -quality-level=Epic "-UserDir=$render_dir" \
   '-ExecCmds=r.PathTracing.MaxFramePassCount 64,carla.RTLens.SyncModeBlockingReadback 1'
 ```
 
@@ -76,6 +78,8 @@ python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz -
 
 默认预览覆盖整段录制，长片压缩至 15 秒，短于 3 秒的片段会慢放。画面显示真实仿真时间和回放倍率；展示视角绕点云旋转。用 `--max-seconds 30` 调整展示时长上限，`--full` 按仿真速度播放全程，`-o /path/to/demo.mp4` 指定输出。传感器名与演员名可在归档的 `capture.yaml` 中查看。显式传入部分完成的录制时，只回放主索引中已提交的帧。
 
+用 `python data_label.py 目录 --with-world` 核对录制或批次的标注输入，用 `python tools/preview_recording.py 目录 --list` 列出正式录制。[缺帧与遮挡回归实测](docs/TOWN10HD_BATCH.md#标注读取与缺帧回归)
+
 ### Town10HD 六路环视演示
 
 `surround_demo` 在 Town10HD_Opt 的市中心道路上以 20 Hz 采集。车身四周六台光追鱼眼采用 64 samples/pixel 和同步回读，另存 HSS 点云及验收用的俯拍 RGB 和深度。启动服务时使用 [离屏 Epic 配置](AGENTS.md#本地环境)。
@@ -98,7 +102,7 @@ python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz -
 - 安装和前置要求
 - 使用不同配置文件录制数据
 - **路线编辑器** - 交互式创建自定义车辆路线
-- 生成标签 (KITTI, YOLOv5, Argoverse)
+- 生成 KITTI Object 和 YOLO TXT 标签
 - 数据可视化
 - 故障排除
 
@@ -171,7 +175,7 @@ carla_dataset_tools/
 │   ├── USER_GUIDE_CN.md         # 用户指南 (中文)
 │   ├── DEVELOPER.md             # 开发者指南 (英文)
 │   └── DEVELOPER_CN.md          # 开发者指南 (中文)
-├── label_tools/                 # 标注脚本 (KITTI, YOLO, Argoverse)
+├── label_tools/                 # 标注脚本 (KITTI Object, YOLO TXT)
 ├── recorder/                    # 核心录制模块
 ├── routes/                      # 车辆路线定义 (YAML + PKL)
 ├── core/                        # 核心共享模块（几何、转换、日志）

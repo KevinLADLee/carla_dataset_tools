@@ -19,6 +19,7 @@ import os
 import logging
 
 import carla
+from config.config_manager import with_actor_names
 from recorder.actor_factory import ActorFactory, Node, NodeType
 from multiprocessing.dummy import Pool as ThreadPool
 
@@ -55,7 +56,7 @@ class ActorTree(object):
             base_save_dir: Base directory for saving recorded data
         """
         self.world = world
-        self.config = config
+        self.config = with_actor_names(config) if config is not None else None
         self.actor_factory = ActorFactory(self.world, base_save_dir)
         self.root = Node(None)
         self.node_list = []

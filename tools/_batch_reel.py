@@ -11,6 +11,7 @@ from PIL import ImageDraw
 
 from tools import _preview_layout as ui
 from tools._occlusion_preview import OcclusionReplay
+from tools._reappearance_reel import ReappearanceReplay, select_returns
 from tools.preview_recording import Recording, Stream, inside
 
 
@@ -27,44 +28,47 @@ def select_clips(segments):
     used_return_patterns = set()
     for seg in segments:
         first, last = seg["first_frame"], seg["last_frame"]
-        events = seg["events"]
-        longest = max(e["duration_s"] for e in events)
-
-        # First show extended events from different viewpoints. Once those
-        # repeat, prefer an observed change in HSS visibility, even if brief.
-        ranks = [
-            (
-                (event["person"], event["camera"]) not in used_views and event["duration_s"] >= longest / 2,
-                _hss_pattern(event) not in used_return_patterns,
-                event["duration_s"],
-            )
-            for event in events
-        ]
-        event_index = max(range(len(events)), key=ranks.__getitem__)
-        e = events[event_index]
-        pattern = _hss_pattern(e)
-        used_views.add((e["person"], e["camera"]))
-        used_return_patterns.add(pattern)
         common = {k: seg[k] for k in ("name", "seed", "recording", "config_sha256")}
-        start = max(first, min(e["joint_before"], e["hidden"][0] - 30))
-        end = min(last, e["after"][1], max(e["joint_after"], e["after"][0] + 40))
-        clips.append(
-            {
-                **common,
-                "kind": "occlusion",
-                "event_index": event_index,
-                "person": e["person"],
-                "camera": e["camera"],
-                "hidden": e["hidden"],
-                "duration_s": e["duration_s"],
-                "hss_return_pattern": pattern,
-                "hss_during_occlusion": e["hss_during_occlusion"],
-                "reappeared_frame": e["after"][0],
-                "joint_observation_frames": [e["joint_before"], e["joint_after"]],
-                "first_frame": start,
-                "last_frame": end,
-            }
-        )
+        if "reappearances" in seg:
+            clips.extend(select_returns(seg, used_views))
+        else:
+            events = seg["events"]
+            longest = max(e["duration_s"] for e in events)
+
+            # First show extended events from different viewpoints. Once those
+            # repeat, prefer an observed change in HSS visibility, even if brief.
+            ranks = [
+                (
+                    (event["person"], event["camera"]) not in used_views and event["duration_s"] >= longest / 2,
+                    _hss_pattern(event) not in used_return_patterns,
+                    event["duration_s"],
+                )
+                for event in events
+            ]
+            event_index = max(range(len(events)), key=ranks.__getitem__)
+            e = events[event_index]
+            pattern = _hss_pattern(e)
+            used_views.add((e["person"], e["camera"]))
+            used_return_patterns.add(pattern)
+            start = max(first, min(e["joint_before"], e["hidden"][0] - 30))
+            end = min(last, e["after"][1], max(e["joint_after"], e["after"][0] + 40))
+            clips.append(
+                {
+                    **common,
+                    "kind": "occlusion",
+                    "event_index": event_index,
+                    "person": e["person"],
+                    "camera": e["camera"],
+                    "hidden": e["hidden"],
+                    "duration_s": e["duration_s"],
+                    "hss_return_pattern": pattern,
+                    "hss_during_occlusion": e["hss_during_occlusion"],
+                    "reappeared_frame": e["after"][0],
+                    "joint_observation_frames": [e["joint_before"], e["joint_after"]],
+                    "first_frame": start,
+                    "last_frame": end,
+                }
+            )
         gate = seg["checkpoint_frame"]
         clips.append(
             {
@@ -124,6 +128,8 @@ def render_reel(root, result):
                         replay = OcclusionReplay(
                             run, Stream(run.root / run.actor, "hss_lidar", "hss_lidar"), clip["event_index"]
                         )
+                    elif clip["kind"] == "reappearance":
+                        replay = ReappearanceReplay(run, clip)
                     clip["output_first_frame"] = output_count
                     for frame in range(clip["first_frame"], clip["last_frame"] + 1):
                         i = frame - int(run.frames[0]["frame"])
@@ -137,6 +143,9 @@ def render_reel(root, result):
                                 if clip["hss_return_pattern"] == "persistent"
                                 else "Pedestrian occlusion"
                             )
+                        elif clip["kind"] == "reappearance":
+                            im = replay.compose(run, i, values)
+                            title = clip["event"]["kind"].capitalize() + " reappearance"
                         else:
                             im = ui.surround(
                                 run, i, values, run.ipm.stitch(values), state, i / (len(run.frames) - 1), 1.0

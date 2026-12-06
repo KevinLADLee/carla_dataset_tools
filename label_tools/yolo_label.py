@@ -1,32 +1,72 @@
 #!/usr/bin/python3
-import glob
+import argparse
+import json
 import os
 import sys
+import time
+
+import cv2
+import numpy as np
 from pathlib import Path
 from multiprocessing import Pool as ProcessPool
 
 sys.path.append(Path(__file__).resolve().parent.parent.as_posix())  # repo path
-from param import RAW_DATA_PATH, DATASET_PATH
-from label_tools.yolov5.yolov5_helper import *
+from param import DATASET_PATH
+from label_tools.yolov5.yolov5_helper import (
+    LABEL_LIST, TL_LIGHT_LABEL, YoloConfig, check_color, get_filename_from_fullpath, write_image, write_label, write_yaml,
+)
+
+from core.recording_index import LabelFrames, inside, select_sensor, sensor_catalog
+from label_tools.recordings import export_rigs, output_key, pose_transform, recording_path
+
+RGB_TYPES = {'sensor.camera.rgb', 'sensor.camera.rt_lens'}
 
 
-def gather_yolo_data(record_name: str, vehicle_name: str, rgb_camera_name: str, semantic_camera_name: str):
-    """Gather YOLO data from RGB and semantic camera images, return as a list of dictionaries."""
-    vehicle_rawdata_path = f"{RAW_DATA_PATH}/{record_name}/{vehicle_name}"
-    rgb_image_path_list = sorted(glob.glob(f"{vehicle_rawdata_path}/{rgb_camera_name}/*.png"))
-    semantic_image_path_list = sorted(glob.glob(f"{vehicle_rawdata_path}/{semantic_camera_name}/*.png"))
+def gather_yolo_data(record_name, vehicle_name, rgb_camera_name=None, semantic_camera_name=None):
+    """Pair calibrated RGB and semantic palette observations on the committed world clock."""
+    root = recording_path(record_name)
+    sensors = sensor_catalog(root).get(vehicle_name, {})
+    if not any(t == 'sensor.camera.semantic_segmentation' for t in sensors.values()):
+        raise ValueError(f'{vehicle_name}: YOLO requires a pixel-aligned semantic palette camera. '
+                         'Instance reference images require separate projection and decoding.')
+    rig = inside(root, vehicle_name)
+    if semantic_camera_name is None and 'image_2_semantic' in sensors:
+        semantic_camera_name = 'image_2_semantic'
+    semantic = select_sensor(sensors, semantic_camera_name, {'sensor.camera.semantic_segmentation'}, 'Semantic camera')
+    seg_meta = json.loads((inside(rig, semantic) / 'sensor_metadata.json').read_text())
+    choices = {}
+    for name, kind in sensors.items():
+        if kind in RGB_TYPES and (rgb_camera_name is None or rgb_camera_name == name):
+            camera = json.loads((inside(rig, name) / 'sensor_metadata.json').read_text())
+            if pixel_aligned(camera, seg_meta):
+                choices[name] = kind
+    if not choices:
+        raise ValueError(f'{rgb_camera_name or "RGB cameras"}/{semantic}: incompatible projection or mount '
+                         'for pixel-aligned YOLO labels')
+    if rgb_camera_name is None and 'image_2' in choices:
+        rgb_camera_name = 'image_2'
+    rgb = select_sensor(choices, rgb_camera_name, RGB_TYPES, 'Pixel-aligned RGB camera')
+    reader = LabelFrames(root, vehicle_name, [rgb, semantic])
+    pairs = []
+    for frame in reader.clock:
+        row = reader.read(frame)
+        pairs.append(dict(frame=frame, timestamp=row['timestamp'], rgb_image_path=str(row['files'][rgb]),
+                          semantic_image_path=str(row['files'][semantic]), record_name=output_key(root),
+                          vehicle_name=vehicle_name))
+    return pairs
 
-    yolo_rawdata_list = []
-    # Assuming rgb and semantic images have the same count and order
-    for rgb_path, semantic_path in zip(rgb_image_path_list, semantic_image_path_list):
-        yolo_rawdata_list.append({
-            'rgb_image_path': rgb_path,
-            'semantic_image_path': semantic_path,
-            'record_name': record_name,
-            'vehicle_name': vehicle_name
-        })
 
-    return yolo_rawdata_list
+def pixel_aligned(rgb, semantic):
+    first, second = (cam['camera_info'] for cam in (rgb, semantic))
+    fields = ('width', 'height', 'fx', 'fy', 'cx', 'cy')
+    default_model = 'unknown' if rgb['sensor_type'] == 'sensor.camera.rt_lens' else 'pinhole'
+    if first.get('camera_model', default_model) != 'pinhole' or second.get('camera_model', 'pinhole') != 'pinhole':
+        return False
+    if not np.allclose([first[k] for k in fields], [second[k] for k in fields], rtol=0, atol=1e-6):
+        return False
+    # Compare rigid transforms as matrices so equivalent Euler representations match.
+    poses = [pose_transform(cam['transform']['relative_to_parent']).get_matrix() for cam in (rgb, semantic)]
+    return np.allclose(*poses, atol=1e-4, rtol=0)
 
 
 class YoloLabelTool:
@@ -36,11 +76,13 @@ class YoloLabelTool:
         self.debug = False
 
     def process(self, rawdata_list: list):
+        if not rawdata_list:
+            raise ValueError("No indexed RGB/semantic frames to export")
         start = time.time()
-        pool = ProcessPool()
-        pool.starmap(self.process_frame, enumerate(rawdata_list))
-        pool.close()
-        pool.join()
+        with ProcessPool(processes=min(os.cpu_count() or 1, len(rawdata_list))) as pool:
+            pool.starmap(self.process_frame, enumerate(rawdata_list))
+        first = rawdata_list[0]
+        write_yaml(f"{DATASET_PATH}/{first['record_name']}/{first['vehicle_name']}/yolo")
         print("cost: {:0<3f}s".format(time.time() - start))
 
         # start = time.time()
@@ -51,81 +93,40 @@ class YoloLabelTool:
     def process_frame(self, index, frame):
         rgb_img_path = frame['rgb_image_path']
         seg_img_path = frame['semantic_image_path']
-        success = check_id(rgb_img_path, seg_img_path)
-        if not success:
-            return
 
         output_dir = f"{DATASET_PATH}/{frame['record_name']}/{frame['vehicle_name']}/yolo"
         frame_id = get_filename_from_fullpath(rgb_img_path)
 
-        image_rgb = None
-        image_seg = None
         image_rgb = cv2.imread(rgb_img_path, cv2.IMREAD_COLOR)
         image_seg = cv2.imread(seg_img_path, cv2.IMREAD_UNCHANGED)
-        if image_rgb is None or image_seg is None:
-            return
-        image_rgb = cv2.cvtColor(image_rgb, cv2.COLOR_RGBA2RGB)
+        if image_rgb is None or image_seg is None or image_rgb.shape[:2] != image_seg.shape[:2]:
+            raise ValueError(f"Unreadable or differently sized cameras at frame {frame['frame']}: "
+                             f"{rgb_img_path}, {seg_img_path}")
         image_seg = cv2.cvtColor(image_seg, cv2.COLOR_BGRA2RGB)
-        img_name = os.path.basename(rgb_img_path)
         height, width, _ = image_rgb.shape
 
         labels_all = []
         for label_info in LABEL_LIST:
-            seg_color = label_info['color']
-            coco_id = label_info['coco_names_index']
-
-            mask = (image_seg == seg_color)
-            tmp_mask = (mask.sum(axis=2, dtype=np.uint8) == 3)
-            mono_img = np.array(tmp_mask * 255, dtype=np.uint8)
-
-            preview_img = image_rgb
-            # self.preview_img = self.image_seg
-            # cv2.imshow("seg", self.preview_img)
-            # cv2.imshow("mono", mono_img)
-            # cv2.waitKey()
-            contours, _ = cv2.findContours(mono_img, cv2.RETR_TREE, cv2.CHAIN_APPROX_NONE)
-            labels = []
-            for cnt in contours:
-                x, y, w, h = cv2.boundingRect(cnt)
-                if w * h < YoloConfig.rectangle_pixels_min:
+            color = label_info['color']
+            base_class = label_info['coco_names_index']
+            mask = cv2.inRange(image_seg, color, color)
+            count, components, stats, _ = cv2.connectedComponentsWithStats(mask)
+            for component in range(1, count):
+                x, y, w, h = map(int, stats[component, :4])
+                if w * h < YoloConfig.rectangle_pixels_min or y + h >= height or x + w >= width:
                     continue
-                # cv2.rectangle(self.preview_img, (x, y), (x + w, y + h), (0, 255, 0), 1)
-                # cv2.imshow("rect", self.preview_img)
-                # cv2.waitKey()
-                max_y, max_x, _ = image_rgb.shape
-                if y + h >= max_y or x + w >= max_x:
-                    continue
-
-                if coco_id == TL_LIGHT_LABEL["DEFAULT"]:
-                    coco_id = check_color(image_rgb[y:y + h, x:x + w, :])
-
-                # DEBUG START
-                # Draw label info to image
-                # cv2.putText(preview_img, COCO_NAMES[coco_id], (x, y - 10),
-                #             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (36, 255, 12), 1)
-                # cv2.rectangle(image_rgb, (x, y), (x + w, y + h), (0, 255, 0), 1)
-                # DEBUG END
-
-                label_info = "{} {} {} {} {}".format(coco_id,
-                                                     float(x + (w / 2.0)) / width,
-                                                     float(y + (h / 2.0)) / height,
-                                                     float(w) / width,
-                                                     float(h) / height)
-                labels.append(label_info)
-                # cv2.imshow("result", self.preview_img)
-                # cv2.imshow("test", self.preview_img[y:y+h, x:x+w, :])
-                # cv2.waitKey()
-
-            if len(labels) > 0:
-                labels_all += labels
+                class_id = base_class
+                if base_class == TL_LIGHT_LABEL['DEFAULT']:
+                    roi = np.s_[y:y + h, x:x + w]
+                    class_id = check_color(image_rgb[roi], components[roi] == component)
+                labels_all.append(f"{class_id} {(x + w / 2) / width} {(y + h / 2) / height} "
+                                  f"{w / width} {h / height}")
 
         if len(labels_all) > 0:
 
             # print("Label output path: {}".format(self.label_out_path))
             write_image(output_dir, frame_id, image_rgb)
             write_label(output_dir, frame_id, labels_all)
-        write_yaml(output_dir)
-        return
 
 
 def main():
@@ -142,32 +143,25 @@ def main():
     )
     argparser.add_argument(
         '--rgb_camera', '-c',
-        default='image_2',
+        default=None,
         help='Camera name. e.g. image_2'
     )
     argparser.add_argument(
         '--semantic_camera', '-s',
-        default='image_2_semantic',
+        default=None,
         help='Camera name. e.g. image_2_semantic'
     )
 
     args = argparser.parse_args()
 
-    record_name = args.record
-    if args.vehicle == 'all':
-        vehicle_name_list = [os.path.basename(x) for x in
-                             glob.glob('{}/{}/vehicle.*'.format(RAW_DATA_PATH, record_name))]
-    else:
-        vehicle_name_list = [args.vehicle]
-
     yolo_label_tool = YoloLabelTool()
-    for vehicle_name in vehicle_name_list:
-        rawdata_df = gather_yolo_data(args.record,
-                                      vehicle_name,
-                                      args.rgb_camera,
-                                      args.semantic_camera)
-        print("Process {} - {}".format(record_name, vehicle_name))
-        yolo_label_tool.process(rawdata_df)
+    try:
+        for run, actor in export_rigs(args.record, args.vehicle, RGB_TYPES):
+            rawdata = gather_yolo_data(run, actor, args.rgb_camera, args.semantic_camera)
+            print(f'Process {run} - {actor}')
+            yolo_label_tool.process(rawdata)
+    except (ValueError, OSError, KeyError) as exc:
+        argparser.exit(1, f'YOLO export failed: {exc}\n')
 
 
 if __name__ == '__main__':

@@ -16,6 +16,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core.optical_flow import pixel_displacements
 from config.config_manager import ConfigManager
 from tests.sensor_acceptance_cameras import depth_metres, instance_ids
 from tests.validate_sensor_recording import check, csv_rows, validate_recording
@@ -107,7 +108,7 @@ def verify_physics(directory, origin, geo):
         dominant_id = np.unique(ids, return_counts=True)[1].max() / ids.size
         check(dominant_id >= 0.99, f'{frame}: road instance uniformity {dominant_id:.2%}')
         raw_flow = np.load(rig / 'flow' / row['flow_raw_file'], allow_pickle=False)
-        flow_px = float(np.median(np.linalg.norm(raw_flow[roi] * SIZE, axis=-1)))
+        flow_px = float(np.median(np.linalg.norm(pixel_displacements(raw_flow)[roi], axis=-1)))
         check(flow_px < 0.5, f'{frame}: static patch flow {flow_px:.3f} px')
         report = {'frame': frame, 'depth_error_m': depth_error, 'road_fraction': same_road,
                   'instance_uniformity': dominant_id, 'static_flow_px': flow_px}

@@ -1,105 +1,61 @@
 #!/usr/bin/python3
 import csv
-import glob
+import json
+import math
 import os.path
-import sys
 
 import cv2
 import numpy as np
 from pathlib import Path
 from plyfile import PlyData
 
-sys.path.append(Path(__file__).parent.parent.as_posix())
-from core.transform import *
+from core.geometry import Transform, Location, Rotation
+from core.recording_index import LabelFrames, indexed, at_frame, indexed_file
+from label_tools.recordings import pose_transform
 
 
-def load_lidar_data(path: str):
-    """Load lidar data and poses, return as a list of dictionaries."""
-    lidar_rawdata_path_list = sorted(glob.glob(f"{path}/*.ply"))
-    lidar_rawdata_list = []
-
-    # Read poses from CSV
-    lidar_poses = {}
-    with open(f"{path}/poses.csv", 'r') as csv_file:
-        reader = csv.DictReader(csv_file)
-        for row in reader:
-            frame = int(row['frame'])
-            lidar_poses[frame] = {
-                'x': float(row['x']),
-                'y': float(row['y']),
-                'z': float(row['z']),
-                'yaw': float(row['yaw']),
-                'roll': float(row['roll']),
-                'pitch': float(row['pitch'])
-            }
-
-    for lidar_rawdata_path in lidar_rawdata_path_list:
-        frame = get_frame_from_fullpath(lidar_rawdata_path)
-        pose_data = lidar_poses.get(frame)
-        if pose_data is None:
-            continue
-
-        lidar_pose = Transform(
-            Location(pose_data['x'], pose_data['y'], pose_data['z']),
-            Rotation(yaw=pose_data['yaw'], roll=pose_data['roll'], pitch=pose_data['pitch'])
-        )
-
-        lidar_rawdata_list.append({
-            'frame': frame,
-            'lidar_rawdata_path': lidar_rawdata_path,
-            'lidar_pose': lidar_pose
-        })
-
-    return lidar_rawdata_list
+def pinhole_matrix(directory):
+    directory = Path(directory)
+    meta = json.loads((directory / 'sensor_metadata.json').read_text())
+    with (directory / 'camera_info.csv').open(newline='') as stream:
+        calibration, = csv.DictReader(stream)
+    info = meta['camera_info']
+    model = info.get('camera_model', 'pinhole' if meta['sensor_type'] == 'sensor.camera.rgb' else 'unknown')
+    csv_model = calibration.get('camera_model', model)
+    if model != 'pinhole' or csv_model != model:
+        raise ValueError(f'{directory.name}: KITTI requires pinhole RGB, got {model} (CSV: {csv_model})')
+    if meta['sensor_type'] not in ('sensor.camera.rgb', 'sensor.camera.rt_lens'):
+        raise ValueError(f"{directory.name}: KITTI requires an RGB observation, got {meta['sensor_type']}")
+    values = [float(calibration[k]) for k in ('fx', 'fy', 'cx', 'cy')]
+    if not all(math.isfinite(v) and math.isclose(v, float(info[k]), rel_tol=1e-6, abs_tol=1e-6)
+               for k, v in zip(('fx', 'fy', 'cx', 'cy'), values)) or min(values[:2]) <= 0:
+        raise ValueError(f'{directory.name}: invalid or inconsistent pinhole intrinsics')
+    fx, fy, cx, cy = values
+    return np.array([[fx, 0., cx], [0., fy, cy], [0., 0., 1.]])
 
 
-def load_camera_data(path: str):
-    """Load camera data, poses and camera matrix, return as a list of dictionaries."""
-    camera_rawdata_list = sorted(glob.glob(f"{path}/*.png"))
-    camera_rawdata_result = []
+def _sensor_rows(path, kind):
+    directory = Path(path).resolve()
+    name = directory.name
+    matrix = pinhole_matrix(directory) if kind == 'camera' else None
+    reader = LabelFrames(directory.parent.parent, directory.parent.name, [name])
+    rows = []
+    for frame in reader.clock:
+        obs = reader.read(frame)
+        row = {'frame': frame, 'timestamp': obs['timestamp'], kind + '_rawdata_path': str(obs['files'][name]),
+               kind + '_pose': pose_transform(obs['poses'][name])}
+        if matrix is not None:
+            row['camera_matrix'] = matrix
+        rows.append(row)
+    return rows
 
-    # Read camera poses from CSV
-    camera_poses = {}
-    with open(f"{path}/poses.csv", 'r') as csv_file:
-        reader = csv.DictReader(csv_file)
-        for row in reader:
-            frame = int(row['frame'])
-            camera_poses[frame] = {
-                'x': float(row['x']),
-                'y': float(row['y']),
-                'z': float(row['z']),
-                'yaw': float(row['yaw']),
-                'roll': float(row['roll']),
-                'pitch': float(row['pitch'])
-            }
 
-    # Read camera info
-    with open(f"{path}/camera_info.csv", 'r') as csv_file:
-        reader = csv.DictReader(csv_file)
-        camera_info = next(reader)
-        camera_matrix = np.array([[float(camera_info["fx"]), 0.0, float(camera_info["cx"])],
-                                  [0.0, float(camera_info["fy"]), float(camera_info["cy"])],
-                                  [0.0, 0.0, 1.0]])
+def load_lidar_data(path):
+    return _sensor_rows(path, 'lidar')
 
-    for camera_rawdata_path in camera_rawdata_list:
-        frame = get_frame_from_fullpath(camera_rawdata_path)
-        pose_data = camera_poses.get(frame)
-        if pose_data is None:
-            continue
 
-        camera_pose = Transform(
-            Location(pose_data['x'], pose_data['y'], pose_data['z']),
-            Rotation(yaw=pose_data['yaw'], roll=pose_data['roll'], pitch=pose_data['pitch'])
-        )
-
-        camera_rawdata_result.append({
-            'frame': frame,
-            'camera_pose': camera_pose,
-            'camera_matrix': camera_matrix,
-            'camera_rawdata_path': camera_rawdata_path
-        })
-
-    return camera_rawdata_result
+def load_camera_data(path):
+    return _sensor_rows(path, 'camera')
 
 
 def get_frame_from_fullpath(path: str) -> int:
@@ -107,18 +63,15 @@ def get_frame_from_fullpath(path: str) -> int:
 
 
 def load_object_labels(path: str):
-    """Load object label paths, return as a list of dictionaries."""
-    object_labels_path_list = sorted(glob.glob("{}/*.pkl".format(path)))
-    object_labels_list = []
-
-    for objects_labels_rawdata_path in object_labels_path_list:
-        frame = get_frame_from_fullpath(objects_labels_rawdata_path)
-        object_labels_list.append({
-            'frame': frame,
-            'object_labels_path': objects_labels_rawdata_path
-        })
-
-    return object_labels_list
+    directory = Path(path).resolve()
+    objects = indexed(directory / 'objects_index.csv')
+    rows = []
+    for frame, row in indexed(directory.parent / 'master_index.csv').items():
+        timestamp = float(row['timestamp'])
+        obj = at_frame(objects, frame, timestamp, 'world objects')
+        file = indexed_file(directory, obj.get('pkl_file'), frame, 'world objects')
+        rows.append(dict(frame=frame, timestamp=timestamp, object_labels_path=str(file)))
+    return rows
 
 
 def load_vehicle_pose(path: str) -> list:

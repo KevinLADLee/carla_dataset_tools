@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 from plyfile import PlyData
 
+from core.semantic_palette import PALETTE_RGB
+
 
 LIDAR = 'sensor.lidar.ray_cast'
 HSS = 'sensor.lidar.hss_lidar'
@@ -93,7 +95,7 @@ def _lidar(sensor_type, path, expected_count, metadata):
             allowed_kinds = 'u' if metadata else 'ui'
             _check(values.dtype.kind in allowed_kinds and values.itemsize == 4 and (values >= 0).all(),
                    f'{field} must preserve uint32 IDs')
-        _check((vertex['obj_tag'] <= 29).all(), 'unknown CARLA 1.0 semantic class')
+        _check((vertex['obj_tag'] < len(PALETTE_RGB)).all(), 'unknown CARLA 1.0 semantic class')
     else:
         intensity = vertex['intensity']
         _check(((intensity >= -1e-6) & (intensity <= 1 + 1e-6)).all(), 'invalid lidar intensity')

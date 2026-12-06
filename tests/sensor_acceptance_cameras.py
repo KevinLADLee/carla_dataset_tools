@@ -8,24 +8,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from core.instances import instance_ids
+from core.semantic_palette import PALETTE_RGB
+
 
 CAMERA_TYPES = {
     'sensor.camera.rgb', 'sensor.camera.depth', 'sensor.camera.rt_lens',
     'sensor.camera.semantic_segmentation', 'sensor.camera.instance_segmentation',
     'sensor.camera.optical_flow', 'sensor.camera.dvs',
 }
-
-# CARLA 1.0 Docs/ref_sensors.md, semantic segmentation labels 0 through 29.
-PALETTE_RGB = np.array([
-    (0, 0, 0), (128, 64, 128), (244, 35, 232), (70, 70, 70),
-    (102, 102, 156), (190, 153, 153), (153, 153, 153), (250, 170, 30),
-    (220, 220, 0), (107, 142, 35), (152, 251, 152), (70, 130, 180),
-    (220, 20, 60), (255, 0, 0), (0, 0, 142), (0, 0, 70),
-    (0, 60, 100), (0, 80, 100), (0, 0, 230), (119, 11, 32),
-    (110, 190, 160), (170, 120, 50), (55, 90, 80), (45, 60, 150),
-    (157, 234, 50), (81, 0, 81), (150, 100, 100), (230, 150, 140),
-    (180, 165, 180), (180, 130, 70),
-], dtype=np.uint8)
 
 DVS_DTYPE = np.dtype([('x', '<u2'), ('y', '<u2'), ('t', '<i8'), ('pol', '?')])
 
@@ -34,10 +25,6 @@ def depth_metres(bgra):
     packed = (bgra[:, :, 2].astype(np.uint32) + 256 * bgra[:, :, 1].astype(np.uint32)
               + 65536 * bgra[:, :, 0].astype(np.uint32))
     return packed * (1000.0 / 16777215.0)
-
-
-def instance_ids(bgra):
-    return bgra[:, :, 1].astype(np.uint16) + (bgra[:, :, 0].astype(np.uint16) << 8)
 
 
 def _indexed_path(directory, row, column, expected):

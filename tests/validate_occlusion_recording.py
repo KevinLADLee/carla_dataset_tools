@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from core.instances import instance_ids
 from config.config_manager import ConfigManager
 from tests.validate_pedestrian_recording import WorldLabels, check, pose, project
 from tests.validate_sensor_recording import aligned_rows, validate_recording
@@ -59,7 +60,7 @@ class Box:
 def instances(raw, ref, lens):
     """Reproject the pixels of each pedestrian instance to its paired fisheye."""
     y, x = np.where(raw[:, :, 2] == 12)
-    codes = raw[y, x, 1].astype("uint16") + (raw[y, x, 0].astype("uint16") << 8)
+    codes = instance_ids(raw[y, x])
     rays = np.column_stack(
         ((x + 0.5 - ref["cx"]) / ref["fx"], (y + 0.5 - ref["cy"]) / ref["fy"], np.ones(len(x)))
     )
@@ -232,6 +233,9 @@ def analyze(root):
     )
     vehicle_ids = {}
     distances = {}
+    vehicle_tracks = {}
+    max_vehicle_position_error = 0.0
+    max_vehicle_rotation_error = 0.0
     offsets = []
 
     def aligned(path):
@@ -244,6 +248,7 @@ def analyze(root):
         actor = json.loads((rig / "vehicle_metadata.json").read_text())["carla_actor_id"]
         vehicle_ids[a["name"]] = actor
         status = aligned(rig / "vehicle_status.csv")
+        vehicle_tracks[actor] = status
         xy = np.array([[float(row[k]) for k in "xy"] for row in status])
         distances[a["name"]] = float(np.linalg.norm(np.diff(xy, axis=0), axis=1).sum())
     tracks = {name: [] for name in people}
@@ -316,6 +321,15 @@ def analyze(root):
             "Stale world label",
         )
         lookup = {obj.carla_id: obj for obj in chosen}
+        for actor, track in vehicle_tracks.items():
+            rotation, position = pose(lookup[actor].transform.to_dict())
+            expected_rotation, expected_position = pose(track[i])
+            position_error = float(np.linalg.norm(position - expected_position))
+            rotation_error = float(np.max(np.abs(rotation - expected_rotation)))
+            check(position_error <= 0.01 and rotation_error <= 0.002,
+                  f"Vehicle {actor}: trajectory/world disagree at {frame}")
+            max_vehicle_position_error = max(max_vehicle_position_error, position_error)
+            max_vehicle_rotation_error = max(max_vehicle_rotation_error, rotation_error)
         vehicles = {
             actor: Box.from_object(lookup[actor])
             for actor in vehicle_ids.values()
@@ -426,6 +440,8 @@ def analyze(root):
         "samples": len(frames),
         "max_clock_offset_s": maximum_offset,
         "vehicles_m": distances,
+        "max_vehicle_position_error_m": max_vehicle_position_error,
+        "max_vehicle_rotation_matrix_error": max_vehicle_rotation_error,
         "vehicle_ids": vehicle_ids,
         "tracks": paths,
         "instance_ids": mapping,

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.config_manager import ConfigManager
 import itertools
+from config.reappearance import add_targets, probe_groups
 
 DEFAULT_PLAN = ROOT / "config/batches/town10hd.yaml"
 
@@ -67,12 +68,14 @@ def compile_plan(plan):
                 dict(zip("xyz", goal, strict=True)),
             ],
         }
+        if plan.get("reappearance"):
+            add_targets(config)
         source = yaml.safe_dump(config, sort_keys=False).encode()
         result.append((segment, source, hashlib.sha256(source).hexdigest()))
     return result
 
 
-def complete_run(folder, digest, *, skip_rejected=False):
+def complete_run(folder, digest, *, skip_rejected=False, renderer=None, probes=None):
     for manifest in sorted(
         folder.glob("record_*/dataset_info.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True
     ):
@@ -81,14 +84,22 @@ def complete_run(folder, digest, *, skip_rejected=False):
         if skip_rejected and validation.exists() and json.loads(validation.read_text())["status"] == "failed":
             continue
         if data["status"] == "complete" and data["config_sha256"] == digest:
+            if probes and data.get("visibility_probes") != probes:
+                continue
+            if renderer:
+                actual = data.get("renderer", {})
+                if any(actual.get(key) != value for key, value in renderer.items()):
+                    continue
+                if hashlib.sha256((manifest.parent / "Engine.ini").read_bytes()).hexdigest() != renderer["sha256"]:
+                    raise ValueError(f"Archived renderer configuration changed in {manifest.parent}")
             if hashlib.sha256((manifest.parent / "capture.yaml").read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Archived capture configuration changed in {manifest.parent}")
             return manifest.parent
     return None
 
 
-def capture(folder, source, digest, host, port):
-    existing = complete_run(folder, digest, skip_rejected=True)
+def capture(folder, source, digest, host, port, renderer=None, probes=None):
+    existing = complete_run(folder, digest, skip_rejected=True, renderer=renderer, probes=probes)
     if existing:
         return existing
     config = folder / "input.yaml"
@@ -107,12 +118,14 @@ def capture(folder, source, digest, host, port):
                 str(port),
                 "--output-root",
                 str(folder),
+                *(["--launch-server", renderer["mode"]] if renderer else []),
+                *(value for group in probes or () for value in ["--visibility-probes", *group]),
             ],
             stdout=stream,
             stderr=subprocess.STDOUT,
             check=False,
         )
-    run = complete_run(folder, digest, skip_rejected=True)
+    run = complete_run(folder, digest, skip_rejected=True, renderer=renderer, probes=probes)
     if process.returncode or run is None:
         raise RuntimeError(f"Capture failed. See {log}")
     return run
@@ -154,7 +167,7 @@ def audit_stream_clocks(run):
     return summary
 
 
-def audit(run, segment, duration, digest):
+def audit(run, segment, duration, digest, probes=None):
     log = run.parent / "acceptance.log"
     env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OPENCV_FOR_THREADS_NUM="2")
     with log.open("w") as stream:
@@ -165,10 +178,31 @@ def audit(run, segment, duration, digest):
             check=False,
             env=env,
         )
+    expected = 20 * duration
+    visibility = {}
+    if probes:
+        metadata = json.loads((run / "dataset_info.json").read_text())
+        if metadata["visibility_probes"] != probes or metadata["renderer"]["mode"] != "capture":
+            raise ValueError(f"{segment['name']} has different capture settings or probe groups")
+        probe_log = run.parent / "reappearance.log"
+        with probe_log.open("w") as stream:
+            checked = subprocess.run([sys.executable, str(ROOT / "tests/validate_render_reappearance.py"),
+                                      "audit", str(run), "--expected-frames", str(expected)],
+                                     stdout=stream, stderr=subprocess.STDOUT, env=env)
+        if checked.returncode:
+            raise RuntimeError(f"Instance reappearance audit failed. See {probe_log}")
+        verified = json.loads((run / "reappearance.json").read_text())
+        if verified["config_sha256"] != digest or not verified["both_types"] or verified["misses"]:
+            raise ValueError(f"{segment['name']} failed the first-frame identity criteria")
+        if sum(verified["geometry_counts"].values()) != expected * sum(len(group) - 1 for group in probes):
+            raise ValueError(f"{segment['name']} has incomplete per-view target evidence")
+        visibility = {"instances": verified["instance_ids"], "binding_frames": verified["binding_frames"],
+                      "unbound_targets": verified["unbound_targets"], "geometry_counts": verified["geometry_counts"],
+                      "reappearances": [e for e in verified["events"] if e["complete_hidden_ticks"] >= 3],
+                      "renderer_sha256": metadata["renderer"]["sha256"]}
     if proc.returncode:
         raise RuntimeError(f"Full recording audit failed. See {log}")
     report = json.loads((run / "occlusion_acceptance.json").read_text())
-    expected = 20 * duration
     counts = {
         "sensor.camera.rt_lens": 6 * expected,
         "sensor.camera.instance_segmentation": 6 * expected,
@@ -190,6 +224,14 @@ def audit(run, segment, duration, digest):
     if dist[near] > 10:
         raise ValueError(f"{segment['name']} missed route checkpoint by {dist[near]:.1f} m")
     stream_clocks = audit_stream_clocks(run)
+    if probes:
+        edges = report["rgb_boundary_alignment"]
+        if (len(edges) != 6 or any(item["frames"] != expected or not math.isfinite(item["median_px"])
+                                  for item in edges.values()) or any(
+                visibility["instances"].get(name) != code for name, code in report["instance_ids"].items())):
+            raise ValueError(f"{segment['name']} failed the independent fisheye or pedestrian identity check")
+        visibility["rgb_boundary_alignment"] = edges
+        visibility["max_vehicle_position_error_m"] = report["max_vehicle_position_error_m"]
     compact_tracks = {n: {k: v for k, v in t.items() if k != "views"} for n, t in report["tracks"].items()}
     return {
         **segment,
@@ -208,13 +250,14 @@ def audit(run, segment, duration, digest):
         "checkpoint_frame": int(status[near]["frame"]),
         "walkers": compact_tracks,
         "events": report["events"],
+        **visibility,
     }
 
 
-def audit_and_save(run, segment, duration, digest):
+def audit_and_save(run, segment, duration, digest, probes=None):
     status = run / "batch_validation.json"
     try:
-        summary = audit(run, segment, duration, digest)
+        summary = audit(run, segment, duration, digest, probes)
     except Exception as exc:
         atomic_json(status, {"status": "failed", "error": str(exc), "config_sha256": digest})
         raise
@@ -222,11 +265,19 @@ def audit_and_save(run, segment, duration, digest):
     return summary
 
 
-def execute(output, plan, stage, host, port):
+def execute(output, plan, stage, host, port, launch_server=False):
     compiled = compile_plan(plan)
     frozen = output / "batch_plan.json"
     definition = {"plan": plan, "config_sha256": {s["name"]: h for s, _, h in compiled}}
-    if frozen.exists() and json.loads(frozen.read_text()) != definition:
+    previous = json.loads(frozen.read_text()) if frozen.exists() else None
+    renderer = previous.get("renderer") if previous else None
+    if launch_server or (renderer and stage in ("capture", "all")):
+        from recorder.render_server import VISIBILITY
+
+        renderer = {"mode": "capture", "sha256": hashlib.sha256(VISIBILITY.read_bytes()).hexdigest()}
+    if renderer:
+        definition["renderer"] = renderer
+    if previous is not None and previous != definition:
         raise ValueError("Existing batch uses different inputs. Choose a new output directory")
     if not frozen.exists():
         atomic_json(frozen, definition)
@@ -239,15 +290,16 @@ def execute(output, plan, stage, host, port):
             for segment, source, digest in compiled:
                 folder = output / segment["name"]
                 folder.mkdir(exist_ok=True)
+                probes = probe_groups(yaml.safe_load(source)) if plan.get("reappearance") else None
                 if stage in ("capture", "all"):
                     print(f"Recording {folder.name}", flush=True)
-                    run = capture(folder, source, digest, host, port)
+                    run = capture(folder, source, digest, host, port, renderer, probes)
                 else:
-                    run = complete_run(folder, digest)
+                    run = complete_run(folder, digest, renderer=renderer, probes=probes)
                     if run is None:
                         raise ValueError(f"No complete matching recording in {folder}")
                 if stage in ("audit", "all"):
-                    jobs.append(worker.submit(audit_and_save, run, segment, plan["duration_seconds"], digest))
+                    jobs.append(worker.submit(audit_and_save, run, segment, plan["duration_seconds"], digest, probes))
             if jobs:
                 results = [j.result() for j in jobs]
                 atomic_json(
@@ -277,13 +329,21 @@ def main():
     parser.add_argument("--stage", choices=["all", "capture", "audit", "reel"], default="all")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2000)
+    parser.add_argument("--launch-server", action="store_true",
+                        help="Start a dedicated corrected CARLA server for each segment and pin its configuration")
+    parser.add_argument("--reappearance", action="store_true",
+                        help="Use the controlled occlusion targets and all six visibility probes with corrected rendering")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".batch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            execute(output, yaml.safe_load(args.plan.read_bytes()), args.stage, args.host, args.port)
+            plan = yaml.safe_load(args.plan.read_bytes())
+            frozen = output / "batch_plan.json"
+            if args.reappearance or (frozen.is_file() and json.loads(frozen.read_text())["plan"].get("reappearance")):
+                plan["reappearance"] = True
+            execute(output, plan, args.stage, args.host, args.port, args.launch_server or plan.get("reappearance"))
         except Exception as exc:
             result_path = output / "batch_acceptance.json"
             if result_path.exists() and json.loads(result_path.read_text()).get("status") == "running":

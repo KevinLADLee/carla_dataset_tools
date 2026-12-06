@@ -47,6 +47,28 @@ def _check_pose(value, path):
         _number(coord, f"{path}.{key}")
 
 
+def with_actor_names(config):
+    """Assign stable output directory names before creating either actors or their manifest."""
+    actors = config.get('actors', [])
+    if all('name' in actor for actor in actors):
+        return config
+    reserved = {actor['name'] for actor in actors if 'name' in actor}
+    resolved = []
+    for position, actor in enumerate(actors, 1):
+        if 'name' not in actor:
+            prefix = 'others.infrastructure' if actor['type'].startswith('infrastructure') else actor['type']
+            _check_name(prefix, f'actors[{position - 1}].type')
+            suffix = position
+            name = f"{prefix}_{suffix}"
+            while name in reserved:
+                suffix += 1
+                name = f"{prefix}_{suffix}"
+            reserved.add(name)
+            actor = dict(actor, name=name)
+        resolved.append(actor)
+    return dict(config, actors=resolved)
+
+
 class ConfigManager:
     """Manages loading and validation of YAML configuration files"""
 
@@ -148,9 +170,9 @@ class ConfigManager:
         if apply_env and isinstance(config.get('recording'), dict):
             self._apply_env_overrides(config)
         self._validate_config(config, str(config_path))
-        self.config = config
+        self.config = with_actor_names(config)
         self.source_bytes = source
-        return config
+        return self.config
 
     def _apply_env_overrides(self, config: Dict[str, Any]) -> Dict[str, Any]:
         """

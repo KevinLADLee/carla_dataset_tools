@@ -6,48 +6,29 @@ import os.path
 import sys
 import time
 from enum import Enum
+from functools import cache
 from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
 import open3d as o3d
-from matplotlib import pyplot as plt
 from plyfile import PlyData
 
 sys.path.append(Path(__file__).parent.parent.as_posix())
+from core.semantic_palette import PALETTE_RGB, UNKNOWN_RGB
 from param import ROOT_PATH
 
-# Constants
-VIRIDIS = np.array(plt.get_cmap('inferno').colors)
-VID_RANGE = np.linspace(0.0, 1.0, VIRIDIS.shape[0])
-INTENSITY_MIN = 0.01  # Minimum intensity to avoid log(0)
-INTENSITY_SCALE = -0.004 * 100  # Scale factor for intensity normalization
+INTENSITY_MIN = 0.01
+INTENSITY_SCALE = -0.004 * 100
+LABEL_COLORS = PALETTE_RGB / 255.0  # Open3D uses RGB floats in [0, 1].
 
-LABEL_COLORS = np.array([
-    (255, 255, 255), # None
-    (70, 70, 70),    # Building
-    (100, 40, 40),   # Fences
-    (55, 90, 80),    # Other
-    (220, 20, 60),   # Pedestrian
-    (153, 153, 153), # Pole
-    (157, 234, 50),  # RoadLines
-    (128, 64, 128),  # Road
-    (244, 35, 232),  # Sidewalk
-    (107, 142, 35),  # Vegetation
-    (0, 0, 142),     # Vehicle
-    (102, 102, 156), # Wall
-    (220, 220, 0),   # TrafficSign
-    (70, 130, 180),  # Sky
-    (81, 0, 81),     # Ground
-    (150, 100, 100), # Bridge
-    (230, 150, 140), # RailTrack
-    (180, 165, 180), # GuardRail
-    (250, 170, 30),  # TrafficLight
-    (110, 190, 160), # Static
-    (170, 120, 50),  # Dynamic
-    (45, 60, 150),   # Water
-    (145, 170, 100), # Terrain
-]) / 255.0 # normalize each channel [0-1] since is what Open3D uses
+
+@cache
+def intensity_colormap():
+    from matplotlib import pyplot as plt
+    colors = np.array(plt.get_cmap('inferno').colors)
+    return np.linspace(0.0, 1.0, len(colors)), colors
+
 
 # KITTI object type to color mapping
 KITTI_COLORS = {
@@ -445,10 +426,11 @@ class LidarVisualizer:
                 intensity_col = 1.0 - np.log(intensity) / np.log(np.exp(INTENSITY_SCALE))
                 intensity_col = np.clip(intensity_col, 0.0, 1.0)  # Clamp to valid range
 
+                scale, colors = intensity_colormap()
                 int_color = np.c_[
-                    np.interp(intensity_col, VID_RANGE, VIRIDIS[:, 0]),
-                    np.interp(intensity_col, VID_RANGE, VIRIDIS[:, 1]),
-                    np.interp(intensity_col, VID_RANGE, VIRIDIS[:, 2])]
+                    np.interp(intensity_col, scale, colors[:, 0]),
+                    np.interp(intensity_col, scale, colors[:, 1]),
+                    np.interp(intensity_col, scale, colors[:, 2])]
 
                 # Isolate the 3D data
                 points = numpy_cloud[:, 0:3]
@@ -460,13 +442,11 @@ class LidarVisualizer:
                 # Read points
                 points = np.array([numpy_cloud['x'], numpy_cloud['y'], numpy_cloud['z']]).T
 
-                # Colorize the pointcloud based on the CityScapes color palette
-                labels = np.array(numpy_cloud['ObjTag'])
-
-                # Validate label indices to prevent out-of-bounds errors
-                labels = np.clip(labels, 0, len(LABEL_COLORS) - 1)
-
-                int_color = LABEL_COLORS[labels]
+                labels = numpy_cloud['ObjTag']
+                known = (labels >= 0) & (labels < len(LABEL_COLORS))
+                int_color = np.empty((len(labels), 3), dtype=np.float64)
+                int_color[known] = LABEL_COLORS[labels[known]]
+                int_color[~known] = np.asarray(UNKNOWN_RGB) / 255.0
 
                 self.pcd.points = o3d.utility.Vector3dVector(points)
                 self.pcd.colors = o3d.utility.Vector3dVector(int_color)

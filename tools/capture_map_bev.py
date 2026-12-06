@@ -631,12 +631,12 @@ class MapBEVCapture:
 
     def stitch_images(self, image_paths: List[str], grid_positions: List[Tuple[float, float]],
                      bounds: Tuple[float, float, float, float], coverage_width: float,
-                     step: float, resolution: int, overlap: float = 0.15) -> np.ndarray:
+                     step: float, resolution: int, overlap: float = 0.15, *, categorical: bool = False) -> np.ndarray:
         """
-        Stitch captured images into a single overhead view with feather blending.
+        Stitch captured tiles into a single overhead view.
 
-        Uses weighted blending in overlap regions to create seamless transitions
-        between adjacent tiles, eliminating visible seams.
+        In categorical mode each output pixel is copied from the covering tile
+        with the highest feather weight. Ties keep the first tile in grid order.
 
         Args:
             image_paths: List of image file paths (some may be None)
@@ -646,6 +646,7 @@ class MapBEVCapture:
             step: Grid step size
             resolution: Camera resolution
             overlap: Overlap ratio between cameras (default: 0.15)
+            categorical: Preserve the exact source class color in overlaps.
 
         Returns:
             Stitched image as numpy array
@@ -680,17 +681,14 @@ class MapBEVCapture:
 
         # Calculate overlap in pixels
         overlap_pixels = int(coverage_width * overlap * pixels_per_meter)
-        logger.info(f"Using feather blending with {overlap_pixels} pixel overlap")
+        method = "source class selection" if categorical else "feather blending"
+        logger.info("Using %s with %d pixel overlap", method, overlap_pixels)
 
-        # Create float32 accumulation buffers for weighted blending
-        if channels > 1:
-            stitched_float = np.zeros((output_height, output_width, channels), dtype=np.float32)
-        else:
-            stitched_float = np.zeros((output_height, output_width), dtype=np.float32)
+        shape = (output_height, output_width, channels) if channels > 1 else (output_height, output_width)
+        canvas = np.zeros(shape, dtype=np.uint8 if categorical else np.float32)
+        # A tile border can have zero weight and still contain a valid class.
+        weight_map = np.full(shape[:2], -1.0 if categorical else 0.0, dtype=np.float32)
 
-        weight_map = np.zeros((output_height, output_width), dtype=np.float32)
-
-        # Place each image on the canvas with weighted blending
         for img_path, (cam_x, cam_y) in zip(image_paths, grid_positions):
             if img_path is None:
                 logger.warning(f"Skipping None image at ({cam_x:.1f}, {cam_y:.1f})")
@@ -779,16 +777,16 @@ class MapBEVCapture:
                     src_region = cv.resize(src_region, (dst_w, dst_h), interpolation=cv.INTER_NEAREST)
                     weight_roi = cv.resize(weight_roi, (dst_w, dst_h), interpolation=cv.INTER_LINEAR)
 
-                # Apply weighted blending: accumulate weighted pixels
-                if channels > 1:
-                    # Multi-channel: expand weight to match channels
-                    stitched_float[dst_y1:dst_y2, dst_x1:dst_x2] += src_region.astype(np.float32) * weight_roi[..., np.newaxis]
+                destination = canvas[dst_y1:dst_y2, dst_x1:dst_x2]
+                weights = weight_map[dst_y1:dst_y2, dst_x1:dst_x2]
+                if categorical:
+                    take = weight_roi > weights
+                    destination[take] = src_region[take]
+                    weights[take] = weight_roi[take]
                 else:
-                    # Single channel
-                    stitched_float[dst_y1:dst_y2, dst_x1:dst_x2] += src_region.astype(np.float32) * weight_roi
-
-                # Accumulate weights
-                weight_map[dst_y1:dst_y2, dst_x1:dst_x2] += weight_roi
+                    pixel_weights = weight_roi[..., np.newaxis] if channels > 1 else weight_roi
+                    destination += src_region.astype(np.float32) * pixel_weights
+                    weights += weight_roi
 
                 logger.debug(f"Blended image at ({cam_x:.1f}, {cam_y:.1f}): dst[{dst_y1}:{dst_y2}, {dst_x1}:{dst_x2}]")
 
@@ -800,14 +798,17 @@ class MapBEVCapture:
                 # Release image memory after processing this tile
                 del img, tile_weight
 
+        if categorical:
+            return canvas
+
         # Normalize by weight map to get final blended image
         logger.info("Normalizing weighted accumulation...")
         weight_map[weight_map == 0] = 1  # Avoid division by zero
 
         if channels > 1:
-            stitched = (stitched_float / weight_map[..., np.newaxis]).astype(np.uint8)
+            stitched = (canvas / weight_map[..., np.newaxis]).astype(np.uint8)
         else:
-            stitched = (stitched_float / weight_map).astype(np.uint8)
+            stitched = (canvas / weight_map).astype(np.uint8)
 
         logger.info("Image stitching with feather blending completed")
         return stitched
@@ -992,7 +993,7 @@ Examples:
         logger.info("Stitching Semantic images...")
         semantic_stitched = capture.stitch_images(
             captured_data['semantic_paths'], grid_positions, bounds,
-            coverage_width, step, args.resolution, args.overlap
+            coverage_width, step, args.resolution, args.overlap, categorical=True
         )
 
         # Apply global depth normalization after stitching
