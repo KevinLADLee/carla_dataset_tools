@@ -24,8 +24,10 @@ sys.path.insert(0, str(ROOT))
 from config.config_manager import ConfigManager
 from param import FRAME_TIMEOUT_SECONDS
 from recorder.actor_factory import ActorFactory
+from recorder.world import WorldActor
 from core.geometry import Transform, Location, Rotation
 from tests.sensor_acceptance_nonvisual import verify_static_radar
+from tests.validate_occlusion_recording import Box
 from tests.validate_sensor_recording import validate_recording
 
 
@@ -70,6 +72,27 @@ def verify_route(carla_map, route):
         assert waypoint is not None, (carla_map.name, point)
 
 
+def verify_environment_boxes(world):
+    """Reconstruct the eight world corners from the recorder's object-local boxes."""
+    actor = WorldActor(0, world, str(OUTPUT))
+    errors = []
+    for category in ('Car', 'Truck', 'Bus', 'Bicycle', 'Motorcycle', 'Pedestrians'):
+        kind = getattr(carla.CityObjectLabel, category)
+        objects = {o.id: o for o in world.get_environment_objects(kind)}
+        saved = actor.get_env_objects_labels(1, 0.0, kind)
+        assert {obj.carla_id for obj in saved} == objects.keys()
+        for obj in saved:
+            native = objects[obj.carla_id].bounding_box.get_world_vertices(carla.Transform())
+            expected = np.array([[p.x, -p.y, p.z] for p in native])
+            actual = Box.from_object(obj).corners()
+            distances = np.linalg.norm(actual[:, None] - expected[None, :], axis=-1)
+            error = max(distances.min(axis=0).max(), distances.min(axis=1).max())
+            assert error < 0.001, (obj.carla_id, error)
+            errors.append(error)
+    assert errors, 'No environment objects checked'
+    print(f'Environment boxes: {len(errors)}, worst corner error {max(errors):.8f} m', flush=True)
+
+
 def audit_profiles(client, manager):
     by_map = defaultdict(list)
     for name in manager.list_profiles():
@@ -84,6 +107,8 @@ def audit_profiles(client, manager):
         world = client.load_world(map_name)
         carla_map = world.get_map()
         assert carla_map.name.rsplit('/', 1)[-1] == map_name, carla_map.name
+        if map_name == 'Town10HD_Opt':
+            verify_environment_boxes(world)
         for name, profile in profiles:
             factory = ActorFactory(world)
             indices = list(profile.get('other_vehicles', {}).get('spawn_points', []))
@@ -133,7 +158,13 @@ def verify_existing_rigs(port, manager):
             directory = run_recording(port, '--config', str(path))
         coverage.update(validate_recording(directory, config))
         if name == 'full_sensors_test':
-            radar = verify_static_radar(directory / 'ego_vehicle', 'radar_front')
+            rig = directory / 'ego_vehicle'
+            rgb, dvs = rig / 'camera_rgb', rig / 'camera_dvs'
+            assert read_rows(rgb / 'camera_info.csv') == read_rows(dvs / 'camera_info.csv')
+            for image, events in zip(read_rows(rgb / 'poses.csv'), read_rows(dvs / 'poses.csv'), strict=True):
+                assert image['frame'] == events['frame']
+                np.testing.assert_allclose(pose_matrix(image), pose_matrix(events), rtol=0, atol=1e-5)
+            radar = verify_static_radar(rig, 'radar_front')
             print(f'Static radar target velocity: {radar}', flush=True)
         master = read_rows(directory / 'master_index.csv')
         frames = [int(row['frame']) for row in master]

@@ -8,6 +8,7 @@ All error messages and logs are in English as required.
 import csv
 import os
 import logging
+import tempfile
 from typing import Dict, List, Any, Optional
 
 
@@ -24,16 +25,19 @@ def ensure_directory_exists(directory: str) -> bool:
     try:
         os.makedirs(directory, exist_ok=True)
 
-        # Test write permissions by creating a test file
-        test_file = os.path.join(directory, '.write_test')
-        with open(test_file, 'w') as f:
-            f.write('test')
-        os.remove(test_file)
+        # Do not truncate a user's .write_test or race another writer.
+        with tempfile.TemporaryFile(dir=directory):
+            pass
 
         return True
     except (OSError, PermissionError) as e:
         logging.error(f"Failed to access directory {directory}: {e}")
         return False
+
+
+def _open_existing(path, flags):
+    """An append must fail if a previously committed CSV disappeared."""
+    return os.open(path, flags & ~os.O_CREAT)
 
 
 def safe_append_to_csv(csv_path: str, fieldnames: List[str],
@@ -62,9 +66,9 @@ def safe_append_to_csv(csv_path: str, fieldnames: List[str],
             'file': os.path.basename(csv_path)
         }
 
-    # Ensure directory exists
+    # On later ticks the CSV must already exist. Avoid a filesystem probe per row.
     directory = os.path.dirname(csv_path)
-    if directory and not ensure_directory_exists(directory):
+    if is_first_write and directory and not ensure_directory_exists(directory):
         return {
             'success': False,
             'error': f'Cannot access directory: {directory}',
@@ -73,13 +77,14 @@ def safe_append_to_csv(csv_path: str, fieldnames: List[str],
 
     try:
         mode = 'w' if is_first_write else 'a'
-        write_header = is_first_write
-
-        with open(csv_path, mode, newline='', encoding='utf-8') as csv_file:
+        with open(csv_path, mode, newline='', encoding='utf-8',
+                  opener=None if is_first_write else _open_existing) as csv_file:
             writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
 
-            if write_header:
+            if is_first_write:
                 writer.writeheader()
+            elif csv_file.tell() == 0:
+                raise OSError('Cannot append to an empty CSV without its header')
 
             writer.writerow(data)
 

@@ -14,12 +14,13 @@ def location(point):
 
 
 class Crossings:
-    def __init__(self, world, spec, directory, cleanup):
+    def __init__(self, world, spec, directory, cleanup, *, actor_cleanup=None):
         self.world = world
         self.map = world.get_map()
         self.spec = spec
         self.directory = Path(directory)
         self.cleanup = cleanup
+        self.actor_cleanup = actor_cleanup if actor_cleanup is not None else cleanup
         self.walkers = []
         self.arrived = set()
         polygons = []
@@ -44,9 +45,9 @@ class Crossings:
             try:
                 bp = lib.find(crossing['blueprint'])
                 walker = self.world.spawn_actor(bp, carla.Transform(location(crossing['start'])))
-                self.cleanup.callback(walker.destroy)
+                self.actor_cleanup.callback(walker.destroy)
                 controller = self.world.spawn_actor(controller_bp, carla.Transform(), attach_to=walker)
-                self.cleanup.callback(controller.destroy)
+                self.actor_cleanup.callback(controller.destroy)
             except (RuntimeError, IndexError) as exc:
                 raise RuntimeError(f'Failed to spawn pedestrian {name}: {exc}') from exc
             self.walkers.append((crossing, walker, controller))
@@ -55,10 +56,11 @@ class Crossings:
         self.world.tick(seconds=FRAME_TIMEOUT_SECONDS)
         for crossing, walker, controller in self.walkers:
             controller.start()
-            self.cleanup.callback(controller.stop)
+            self.actor_cleanup.callback(controller.stop)
             controller.go_to_location(location(crossing['goal']))
             controller.set_max_speed(crossing['speed_mps'])
-        stream = self.cleanup.enter_context((self.directory / self.metadata['trajectory_file']).open('x', newline=''))
+        stream = self.cleanup.enter_context((self.directory / self.metadata['trajectory_file']).open(
+            'x', newline='', buffering=1))
         self.writer = csv.DictWriter(stream, fieldnames=('frame','timestamp','name','actor_id','x','y','z',
                                     'roll','pitch','yaw','driving_lane','arrived'))
         self.writer.writeheader()

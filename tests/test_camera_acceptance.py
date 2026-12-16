@@ -1,3 +1,4 @@
+import csv
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
+import carla
 import cv2
 import numpy as np
 
@@ -100,6 +102,32 @@ class CameraAcceptanceTests(unittest.TestCase):
         cv2.imwrite(str(self.directory / row['front_file']), img[:, :, ::-1].copy())
         with self.assertRaisesRegex(ValueError, 'packed flow'):
             validate_camera(camera_type, self.directory, row, 'front')
+
+    def test_dvs_pose_and_calibration_use_optical_axes(self):
+        native = carla.Transform(carla.Location(x=1.5, z=2.4))
+        actor = Mock(type_id='sensor.camera.dvs', id=42, attributes=self.attrs)
+        actor.get_transform.return_value = native
+        parent = SimpleNamespace(name='ego', get_carla_transform=carla.Transform)
+        writer = DVSCamera(1, 'front', str(self.directory.parent), parent, actor)
+        writer.queue.put(SimpleNamespace(frame=9, timestamp=0.05, width=3, height=2, transform=native,
+                                         raw_data=np.zeros(0, DVS_DTYPE).tobytes()))
+        saved = writer.save_to_disk(9, 0.05)
+        row = {'frame': '9', 'timestamp': '0.05', 'front_file': saved['file']}
+        validate_camera(actor.type_id, self.directory, row, 'front')
+        meta_path = self.directory / 'sensor_metadata.json'
+        meta = json.loads(meta_path.read_text())
+        self.assertEqual(meta['data_format'], 'npy')
+        self.assertEqual(meta['pose_axes'], 'x_right_y_down_z_forward')
+        with (self.directory / 'poses.csv').open() as stream:
+            pose, = csv.DictReader(stream)
+        for transform in (pose, meta['transform']['relative_to_parent']):
+            values = [float(transform[key]) for key in ('x', 'y', 'z', 'roll', 'pitch', 'yaw')]
+            np.testing.assert_allclose(values, (1.5, 0, 2.4, -90, 0, -90), atol=1e-6)
+        self.assertAlmostEqual(meta['camera_info']['fx'], 1.5)
+        meta['camera_info']['fx'] = 1.0
+        meta_path.write_text(json.dumps(meta))
+        with self.assertRaisesRegex(ValueError, 'fx differs'):
+            validate_camera(actor.type_id, self.directory, row, 'front')
 
     def test_dvs_empty_packet_is_persisted_and_malformed_buffer_fails(self):
         camera_type = 'sensor.camera.dvs'

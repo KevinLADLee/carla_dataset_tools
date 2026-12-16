@@ -15,12 +15,14 @@ The actor tree follows a hierarchical structure:
   - Other vehicle nodes (background traffic)
 """
 
+import math
 import os
 import logging
 
 import carla
-from config.config_manager import with_actor_names
+from config.config_manager import traffic_seed, with_actor_names
 from recorder.actor_factory import ActorFactory, Node, NodeType
+from param import FRAME_TIMEOUT_SECONDS
 from multiprocessing.dummy import Pool as ThreadPool
 
 # Get logger instance
@@ -69,6 +71,7 @@ class ActorTree(object):
 
         # Store vehicle nodes map for later autopilot enabling
         self.vehicle_nodes_map = {}
+        self.sensors = []
 
     def vehicle_counts(self):
         """Count successful vehicle spawn responses represented by live nodes."""
@@ -76,6 +79,45 @@ class ActorTree(object):
             'configured': sum(node.get_node_type() == NodeType.VEHICLE for node in self.node_list),
             'background': sum(node.get_node_type() == NodeType.OTHER_VEHICLE for node in self.node_list),
         }
+
+    def begin_sensor_warmup(self, delta, settle_ticks):
+        """Use the actual spawned attributes for both warm-up and alignment."""
+        self.sensors = [node.get_actor() for node in self.node_list if node.get_node_type() == NodeType.SENSOR]
+        self.slow_sensors = []
+        for sensor in self.sensors:
+            sensor.begin_warmup()
+            if sensor.sensor_type in ('sensor.other.v2x', 'sensor.other.v2x_custom'):
+                continue
+            period = round(float(sensor.carla_actor.attributes.get('sensor_tick', 0)) / delta)
+            if period > 1:
+                self.slow_sensors.append((sensor, period))
+                # A sensor may start listening one tick after spawning.
+                settle_ticks = max(settle_ticks, period + 1)
+        return settle_ticks
+
+    def sensor_queue_peaks(self):
+        """Return cumulative per-stream high-water marks since sampling began."""
+        return {f"{sensor.parent.name}/{sensor.name}": sensor.queue.peak for sensor in self.sensors}
+
+    def begin_sampling(self, step):
+        """Align the first saved tick with measured CARLA callback phases."""
+        phases = []
+        for sensor, period in self.slow_sensors:
+            if step % period:
+                raise RuntimeError(f"{sensor.name}: native period {period} cannot align with frame_step={step}")
+            phases.append((sensor.warmup_frame(), period))
+        first = self.world.get_snapshot().frame + 1
+        cycle = math.lcm(*(period for _, period in phases))
+        for extra in range(cycle):
+            if all((first + extra - frame) % period == 0 for frame, period in phases):
+                break
+        else:
+            raise RuntimeError(f"No common sensor sampling phase for (frame, interval) {phases}")
+        for _ in range(extra):
+            self.world.tick(seconds=FRAME_TIMEOUT_SECONDS)
+        for sensor in self.sensors:
+            sensor.begin_sampling(first + extra, step)
+        return extra
 
     def init_legacy(self):
         """Legacy initialization method (kept for reference)"""
@@ -204,7 +246,7 @@ class ActorTree(object):
         if other_vehicle_info:
             reserved = [cmd['transform'] for cmd in self.spawn_commands if cmd['type'] == 'vehicle']
             other_cmds = self.actor_factory.create_other_vehicle_spawn_commands(
-                other_vehicle_info, reserved, seed=self.config.get('recording', {}).get('seed'))
+                other_vehicle_info, reserved, seed=traffic_seed(self.config))
             self.spawn_commands.extend(other_cmds)
 
         logger.info(f"✓ Prepared {len(self.spawn_commands)} spawn commands")
@@ -245,12 +287,7 @@ class ActorTree(object):
         if type(spawn_point) is int:
             transform = self.actor_factory.spawn_points[spawn_point]
         else:
-            transform = create_spawn_point(
-                spawn_point.get("x", 0.0),
-                spawn_point.get("y", 0.0),
-                spawn_point.get("z", 0.0),
-                0, 0, 0
-            )
+            transform = create_spawn_point(**spawn_point)
 
         # Create sensor commands
         sensor_commands = []
@@ -452,21 +489,9 @@ class ActorTree(object):
                             carla_actor
                         )
                     else:
-                        # Infrastructure: spawn sensor at absolute position
-                        # Calculate world position by combining infrastructure transform and sensor relative transform
-                        parent_transform = parent_actor.get_carla_transform()
-                        sensor_relative_transform = sensor_cmd['transform']
-
-                        # Transform sensor location to world coordinates
-                        sensor_location = parent_transform.transform(sensor_relative_transform.location)
-                        sensor_world_transform = carla.Transform(
-                            sensor_location,
-                            sensor_relative_transform.rotation
-                        )
-
                         sensor_spawn_cmd = command.SpawnActor(
                             sensor_cmd['blueprint'],
-                            sensor_world_transform
+                            parent_actor.sensor_world_transform(sensor_cmd['transform'])
                         )
 
                     batch.append(sensor_spawn_cmd)
@@ -632,16 +657,16 @@ class ActorTree(object):
                     vehicle_node.get_actor().carla_actor, float(info['tm_speed_kmh']))
         return success_count
 
-    def destroy(self):
-        """Cleanup resources including thread pool and actors"""
-        # Cleanup thread pool first to ensure no pending tasks
+    def close_writer_pool(self):
+        """Release the local workers even if CARLA is no longer reachable."""
         if hasattr(self, 'thread_pool'):
             logger.info("Closing thread pool...")
             self.thread_pool.close()
             self.thread_pool.join()
             logger.info("Thread pool closed successfully")
 
-        # Then destroy actors
+    def destroy(self):
+        self.close_writer_pool()
         self.root.destroy()
 
     def add_node(self, node):
@@ -758,6 +783,22 @@ class ActorTree(object):
         """
         try:
             save_info = node.tick_data_saving(frame_id, timestamp)
+            kind = node.get_node_type()
+            # Background traffic has no vehicle_status.csv and virtual rigs only
+            # write metadata. Every other writer must acknowledge this frame.
+            if kind in (NodeType.VEHICLE, NodeType.WORLD, NodeType.SENSOR):
+                if (not isinstance(save_info, dict) or save_info.get('type') != kind.name.lower()
+                        or save_info.get('name') != node.get_actor().name or not save_info.get('success', True)):
+                    raise OSError(f"Missing or failed {kind.name.lower()} write: {save_info}")
+                if kind == NodeType.VEHICLE:
+                    state = save_info.get('vehicle_state') or {}
+                    if state.get('frame') != frame_id or state.get('timestamp') != timestamp:
+                        raise OSError("Missing or misaligned vehicle status")
+                elif kind == NodeType.WORLD:
+                    if save_info.get('file') != f"{frame_id:010d}.pkl":
+                        raise OSError("Missing or misaligned world snapshot")
+                elif not save_info.get('file') or not save_info.get('pose'):
+                    raise OSError("Missing sensor file or pose")
             return {
                 'success': True,
                 'node': self._get_node_name(node),
@@ -784,8 +825,11 @@ class ActorTree(object):
             str: Node name, or 'unknown' if name cannot be retrieved
         """
         try:
-            if node.get_actor():
-                return node.get_actor().name
+            actor = node.get_actor()
+            if actor:
+                if node.get_node_type() == NodeType.SENSOR and actor.parent is not None:
+                    return f"{actor.parent.name}/{actor.name}"
+                return actor.name
         except:
             pass
         return 'unknown'

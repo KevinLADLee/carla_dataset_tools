@@ -33,6 +33,9 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.client.get_client_version.return_value = '1.0'
         self.client.get_server_version.return_value = '1.0'
         self.tree.vehicle_counts.return_value = {'background': 0, 'configured': 0}
+        self.tree.begin_sensor_warmup.side_effect = lambda delta, ticks: ticks
+        self.tree.begin_sampling.return_value = 0
+        self.tree.sensor_queue_peaks.return_value = {}
         self.world = self.client.get_world.return_value
         self.world.get_settings.side_effect = carla.WorldSettings
         self.world.tick.return_value = 42
@@ -60,6 +63,7 @@ class RecorderLifecycleTests(unittest.TestCase):
 
     def test_record_and_release_world(self):
         self.recorder.start_record(self.config)
+        self.tm.set_random_device_seed.assert_called_once_with(42)
         self.tree.enable_autopilot_batch.assert_called_once()
         self.index.collect_frame_info.assert_called_once_with(42, 2.1, self.tree.tick_data_saving.return_value)
         self.client.stop_recorder.assert_called_once_with()
@@ -67,11 +71,27 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.tree.destroy.assert_called_once_with()
         self.assert_world_released()
 
+    def test_explicit_traffic_seed_is_published_and_used_even_when_zero(self):
+        self.config['recording']['seed'] = 0
+        self.recorder.start_record(self.config)
+        self.tm.set_random_device_seed.assert_called_once_with(0)
+        self.assertEqual(self.index.publish_run.call_args_list[0].kwargs['traffic_seed'], 0)
+
     def test_missing_map_reports_name_and_installed_alternatives(self):
         self.config['recording']['map'] = 'MyCustomTown'
         with self.assertRaisesRegex(ConfigValidationError, 'MyCustomTown.*Town01_Opt'):
             self.recorder.start_record(self.config)
         self.client.load_world.assert_not_called()
+
+    def test_relative_output_root_sends_absolute_log_path_to_simulator(self):
+        with tempfile.TemporaryDirectory(dir='.') as folder:
+            target = Path(folder).resolve().relative_to(Path.cwd())
+            recorder = DataRecorder(Namespace(host="localhost", port=2000, output_root=target))
+            recorder.start_record(self.config)
+            self.assertEqual(Path(recorder.base_save_dir).parent, target.resolve())
+            self.client.start_recorder.assert_called_once_with(
+                str(Path(recorder.base_save_dir) / 'carla_raw_record.log')
+            )
 
     def test_installed_custom_map_loads_by_server_name(self):
         self.client.get_available_maps.return_value = ['MyCustomTown']
@@ -213,6 +233,26 @@ class RecorderLifecycleTests(unittest.TestCase):
             self.recorder.start_record(self.config)
         self.client.load_world.assert_not_called()
         self.tree.init.assert_not_called()
+
+    def test_disconnected_server_cannot_block_partial_index_publication(self):
+        self.config['recording']['frame_total'] = 2
+        self.world.tick.side_effect = [42, RuntimeError('simulation RPC timed out')]
+        self.tree.tick_data_saving.return_value = {}
+        self.client.get_server_version.side_effect = ['1.0', RuntimeError('unreachable')]
+        seen = []
+
+        def check_disk_before_cleanup():
+            manifest = Path(self.recorder.base_save_dir) / 'dataset_info.json'
+            seen.append(json.loads(manifest.read_bytes()))
+
+        self.tree.close_writer_pool.side_effect = check_disk_before_cleanup
+        with patch('data_recorder.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'timed out'):
+            self.recorder.start_record(self.config)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual((seen[0]['status'], seen[0]['last_complete_frame']), ('partial', 42))
+        self.client.stop_recorder.assert_not_called()
+        self.tree.destroy.assert_not_called()
+        self.client.reload_world.assert_not_called()
 
     def test_rejects_clock_advanced_by_another_client_before_writing(self):
         self.world.get_snapshot.return_value.frame = 43

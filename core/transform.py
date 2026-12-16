@@ -157,7 +157,4 @@ def carla_bbox_to_bbox(carla_bbox: carla.BoundingBox):
 
 
 def bbox_to_o3d_bbox(bbox: BoundingBox):
-    center = bbox.location.get_vector()
-    rotation = bbox.rotation.get_rotation_matrix()
-    extent = 2.0 * bbox.extent.get_vector()
-    return o3d.geometry.OrientedBoundingBox(center, rotation, extent)
+    return bbox.to_open3d(color=[0.0, 0.0, 0.0])

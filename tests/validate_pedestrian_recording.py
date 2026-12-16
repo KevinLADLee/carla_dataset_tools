@@ -45,7 +45,7 @@ def check(condition, message):
 
 def analyze(root, name):
     run = Recording(root)
-    config = ConfigManager().load_config(run.root/'capture.yaml')
+    config = ConfigManager().load_recording(run.root)
     decoded = validate_recording(run.root, config)
     check(run.meta['map'].rsplit('/',1)[-1] == 'Town10HD_Opt' and run.ipm is not None and len(run.streams) == 6,
           'Expected the Town10HD six-fisheye rig')

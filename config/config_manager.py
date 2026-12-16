@@ -3,6 +3,7 @@
 Configuration Manager for CARLA Dataset Tools
 Provides unified YAML configuration loading and validation
 """
+import hashlib
 import json
 import math
 import os
@@ -16,6 +17,25 @@ import yaml
 class ConfigValidationError(Exception):
     """Raised when configuration validation fails"""
     pass
+
+
+class _CaptureLoader(yaml.SafeLoader):
+    """Reject silent overwrites before PyYAML flattens template merges."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = {}
+        for key, _ in node.value:
+            if not isinstance(key, yaml.ScalarNode):
+                continue  # SafeLoader handles invalid compound keys.
+            token = key.tag, key.value
+            if token in seen:
+                raise yaml.constructor.ConstructorError(
+                    "first occurrence", seen[token],
+                    f"duplicate configuration key {key.value!r}", key.start_mark,
+                )
+            seen[token] = key.start_mark
+        return node
 
 
 def _check_fields(value, allowed, path):
@@ -45,6 +65,11 @@ def _check_pose(value, path):
     _check_fields(value, {'x', 'y', 'z', 'roll', 'pitch', 'yaw'}, path)
     for key, coord in value.items():
         _number(coord, f"{path}.{key}")
+
+
+def traffic_seed(config):
+    """Use one repeatable seed for both the background spawn plan and Traffic Manager."""
+    return config.get('recording', {}).get('seed', 42)
 
 
 def with_actor_names(config):
@@ -154,15 +179,33 @@ class ConfigManager:
         """
         return self._load_file(Path(config_path), apply_env=False)
 
-    def _load_file(self, config_path, *, apply_env):
+    def load_recording(self, directory):
+        """Read a take without depending on the current contents of routes/."""
+        self.config = None
+        self.source_bytes = None
+        root = Path(directory)
+        manifest = json.loads((root / 'dataset_info.json').read_text())
+        if 'resolved_config_file' not in manifest and 'resolved_config_sha256' not in manifest:
+            return self._load_file(root / 'capture.yaml', apply_env=False, expected_hash=manifest.get('config_sha256'))
+        resolved = root / 'capture.resolved.yaml'
+        if manifest.get('resolved_config_file') != resolved.name:
+            raise ConfigValidationError(f'{root}: unexpected resolved configuration filename')
+        digest = manifest.get('resolved_config_sha256')
+        if not digest:
+            raise ConfigValidationError(f'{resolved}: missing configuration hash')
+        return self._load_file(resolved, apply_env=False, expected_hash=digest)
+
+    def _load_file(self, config_path, *, apply_env, expected_hash=None):
         self.config = None
         self.source_bytes = None
         with config_path.open('rb') as stream:
             source = stream.read(self.MAX_CONFIG_SIZE + 1)
         if len(source) > self.MAX_CONFIG_SIZE:
             raise ConfigValidationError(f"Configuration file too large: {config_path}")
+        if expected_hash is not None and hashlib.sha256(source).hexdigest() != expected_hash:
+            raise ConfigValidationError(f'{config_path}: configuration hash mismatch')
         try:
-            config = yaml.safe_load(source)
+            config = yaml.load(source, Loader=_CaptureLoader)
         except yaml.YAMLError as exc:
             raise ConfigValidationError(f"Failed to parse YAML configuration {config_path}: {exc}") from exc
         if not isinstance(config, dict):
@@ -213,7 +256,7 @@ class ConfigManager:
         _check_fields(config, self.REQUIRED_KEYS.keys() | {'spectator', 'sensor_templates', 'other_vehicles', 'pedestrians'},
                       config_path)
         optional_fields = {
-            'recording': {'weather', 'seed'},
+            'recording': {'weather', 'seed', 'index_segment_frames'},
             'world_settings': {'vehicle_stabilization'},
             'traffic_lights': set(),
         }
@@ -265,7 +308,7 @@ class ConfigManager:
         if 'pedestrians' in config:
             self._validate_pedestrians(config['pedestrians'], config['world_settings'])
         # Validate actors
-        self._validate_actors(config['actors'], config_path)
+        self._validate_actors(config['actors'], config_path, config['recording']['map'])
         self._validate_sampling(config)
 
     @staticmethod
@@ -278,7 +321,7 @@ class ConfigManager:
                 tick = sensor.get('sensor_tick', 0)
                 path = f'actors[{i}].sensors[{j}].sensor_tick'
                 _number(tick, path, minimum=0)
-                if not config['world_settings']['synchronous_mode'] or tick <= delta:
+                if tick <= delta:
                     continue
                 if sensor['type'] in ('sensor.other.v2x', 'sensor.other.v2x_custom'):
                     continue
@@ -293,6 +336,8 @@ class ConfigManager:
         """Validate recording section"""
         for key in ('frame_total', 'frame_step'):
             _number(recording[key], f'recording.{key}', integer=True, minimum=1)
+        _number(recording.get('index_segment_frames', 200), 'recording.index_segment_frames',
+                integer=True, minimum=1)
         map_name = recording['map']
         # Installed content packs determine map availability at connection time.
         if not isinstance(map_name, str) or not map_name.strip():
@@ -312,6 +357,8 @@ class ConfigManager:
         for key in ('synchronous_mode', 'substepping'):
             if not isinstance(world_settings[key], bool):
                 raise ConfigValidationError(f'world_settings.{key} must be a boolean')
+        if not world_settings['synchronous_mode']:
+            raise ConfigValidationError('world_settings.synchronous_mode must be true for synchronized recording')
         _number(world_settings['fixed_delta_seconds'], 'world_settings.fixed_delta_seconds')
         if not 0 < world_settings['fixed_delta_seconds'] <= 0.1:
             raise ConfigValidationError('world_settings.fixed_delta_seconds must be in (0, 0.1] seconds')
@@ -379,7 +426,7 @@ class ConfigManager:
             if crossing['speed_mps'] == 0:
                 raise ConfigValidationError(f'{path}.speed_mps must be positive')
 
-    def _validate_actors(self, actors: list, config_path: str):
+    def _validate_actors(self, actors: list, config_path: str, map_name=None):
         """Validate actors configuration"""
         if not isinstance(actors, list):
             raise ConfigValidationError(
@@ -415,139 +462,77 @@ class ConfigManager:
             if 'spawn_point' not in actor:
                 raise ConfigValidationError(f"{path}.spawn_point is required")
 
-            # Validate route if present
             if 'route' in actor:
-                self._validate_route(actor['route'], i, config_path)
+                if not actor_type.startswith('vehicle.'):
+                    raise ConfigValidationError(f'{path}.route requires a vehicle')
+                # Freeze file-backed routes before spawning, retaining source_bytes verbatim.
+                actor['route'] = self.resolve_route(actor['route'], path + '.route', map_name)
 
             # Validate sensors if present
             if 'sensors' in actor:
                 self._validate_sensors(actor['sensors'], i, config_path)
 
-    def _validate_route(self, route: Dict[str, Any], actor_index: int, config_path: str):
-        """Validate route configuration for an actor with path traversal protection"""
-        if not isinstance(route, dict):
-            raise ConfigValidationError(
-                f"Actor {actor_index} route must be a dictionary in {config_path}"
-            )
+    def _load_route_file(self, filename, path):
+        if not isinstance(filename, str) or not filename.strip() or '\x00' in filename:
+            raise ConfigValidationError(f'{path}.from_file must be a filename')
+        relative = Path(filename)
+        if relative.is_absolute() or '..' in relative.parts:
+            raise ConfigValidationError(f'{path}.from_file path traversal detected: {filename}')
+        try:
+            directory = (self.config_root.parent / 'routes').resolve()
+            source = (directory / relative).resolve(strict=True)
+            if not source.is_relative_to(directory) or not source.is_file():
+                raise ConfigValidationError(f'{path}.from_file must be a file within routes/: {filename}')
+            limit = 1024 * 1024
+            with source.open('rb') as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ConfigValidationError(f'{path} route file too large: {filename} (max 1 MB)')
+            return yaml.load(data, Loader=_CaptureLoader)
+        except FileNotFoundError as exc:
+            raise ConfigValidationError(f'{path} route file not found: {filename}') from exc
+        except (OSError, RuntimeError, yaml.YAMLError) as exc:
+            raise ConfigValidationError(f'{path} cannot load route file {filename}: {exc}') from exc
 
-        _check_fields(route, {'mode', 'loop', 'from_file', 'waypoints', 'speed_kmh'}, f'actors[{actor_index}].route')
-        if 'speed_kmh' in route:
-            _number(route['speed_kmh'], f'actors[{actor_index}].route.speed_kmh', minimum=0)
-            if route.get('mode', 'strict') != 'strict':
-                raise ConfigValidationError('route.speed_kmh requires strict waypoint following')
-        if 'loop' in route and not isinstance(route['loop'], bool):
-            raise ConfigValidationError(f'actors[{actor_index}].route.loop must be a boolean')
-        # Check if loading from file
+    def resolve_route(self, route, path='route', map_name=None):
+        """Return the validated inline route, with actor options overriding editor file defaults."""
+        options = {'mode', 'loop', 'speed_kmh', 'waypoints'}
+        _check_fields(route, options | {'from_file'}, path)
         if 'from_file' in route:
-            route_file_str = route['from_file']
-            if not isinstance(route_file_str, str) or not route_file_str:
-                raise ConfigValidationError(f'actors[{actor_index}].route.from_file must be a filename')
+            if 'waypoints' in route:
+                raise ConfigValidationError(f'{path} cannot combine from_file and waypoints')
+            data = self._load_route_file(route['from_file'], path)
+            _check_fields(data, options | {'map', 'metadata'}, f"{path} ({route['from_file']})")
+            defaults = {k: v for k, v in data.items() if k in options}
+            if route.get('mode') == 'disabled':
+                defaults.pop('speed_kmh', None)
+            route = defaults | {k: v for k, v in route.items() if k != 'from_file'}
+            if 'map' in data and route.get('mode', 'strict') == 'strict':
+                expected = data['map']
+                if not isinstance(expected, str) or not expected.strip():
+                    raise ConfigValidationError(f'{path} file must specify a non-empty map name')
+                if map_name and expected.rsplit('/', 1)[-1] != map_name.rsplit('/', 1)[-1]:
+                    raise ConfigValidationError(f'{path} map {expected!r} differs from recording.map {map_name!r}')
 
-            # Security: Sanitize path to prevent path traversal attacks
-            # Normalize path to resolve .. and . components
-            route_file_str = os.path.normpath(route_file_str)
-
-            # Reject absolute paths and paths starting with ..
-            if os.path.isabs(route_file_str) or route_file_str.startswith('..'):
-                raise ConfigValidationError(
-                    f"Actor {actor_index} route path traversal detected: {route['from_file']}. "
-                    f"Route files must be relative paths within the routes/ directory. "
-                    f"Example: 'Town02_example_route.yaml' or 'custom/my_route.yaml'"
-                )
-
-            # Resolve relative to routes directory (not config root)
-            routes_dir = self.config_root.parent / 'routes'
-            route_file = routes_dir / route_file_str
-
-            # Verify resolved path is within routes directory (prevent symlink attacks)
-            try:
-                route_file_resolved = route_file.resolve(strict=True)
-                routes_dir_resolved = routes_dir.resolve()
-
-                # Check if resolved path starts with routes directory
-                if not str(route_file_resolved).startswith(str(routes_dir_resolved)):
-                    raise ConfigValidationError(
-                        f"Actor {actor_index} route file must be within routes/ directory. "
-                        f"Attempted to access: {route['from_file']}"
-                    )
-            except FileNotFoundError:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} route file not found: {route['from_file']}. "
-                    f"Place route files in the routes/ directory."
-                )
-            except OSError as e:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} route file error: {route['from_file']}: {e}"
-                )
-
-            # Security: Check file size to prevent resource exhaustion
-            file_size = route_file_resolved.stat().st_size
-            max_route_size = 1024 * 1024  # 1MB limit for route files
-            if file_size > max_route_size:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} route file too large: {route['from_file']} "
-                    f"({file_size} bytes, max: {max_route_size} bytes / 1MB)"
-                )
-
-            # Load and validate the route file
-            try:
-                with open(route_file_resolved, 'r', encoding='utf-8') as f:
-                    route_data = yaml.safe_load(f)
-                    if 'waypoints' in route_data:
-                        self._validate_waypoints(route_data['waypoints'], actor_index, config_path)
-            except yaml.YAMLError as e:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} failed to parse route YAML from {route['from_file']}: {e}"
-                )
-            except Exception as e:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} failed to load route from {route['from_file']}: {e}"
-                )
-
-        # Validate mode if specified
-        if 'mode' in route:
-            valid_modes = {'strict', 'disabled'}
-            if route['mode'] not in valid_modes:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} route mode must be one of {valid_modes}, "
-                    f"got '{route['mode']}' in {config_path}"
-                )
-
-        # Validate waypoints if present
-        if 'waypoints' in route:
-            self._validate_waypoints(route['waypoints'], actor_index, config_path)
-
-    def _validate_waypoints(self, waypoints: list, actor_index: int, config_path: str):
-        """Validate waypoints list"""
-        if not isinstance(waypoints, list):
-            raise ConfigValidationError(
-                f"Actor {actor_index} route waypoints must be a list in {config_path}"
-            )
-
-        if len(waypoints) < 2:
-            raise ConfigValidationError(
-                f"Actor {actor_index} route must have at least 2 waypoints in {config_path}"
-            )
-
-        for i, wp in enumerate(waypoints):
-            if not isinstance(wp, dict):
-                raise ConfigValidationError(
-                    f"Actor {actor_index} waypoint {i} must be a dictionary in {config_path}"
-                )
-
-            # Check required fields
-            required_fields = {'x', 'y', 'z'}
-            path = f'actors[{actor_index}].route.waypoints[{i}]'
-            _check_fields(wp, required_fields, path)
-            missing_fields = required_fields - set(wp.keys())
-            if missing_fields:
-                raise ConfigValidationError(
-                    f"Actor {actor_index} waypoint {i} missing fields {missing_fields} in {config_path}"
-                )
-
-            # Validate that coordinates are numbers
-            for field in required_fields:
-                _number(wp[field], f'{path}.{field}')
+        mode = route.get('mode', 'strict')
+        if mode not in ('strict', 'disabled'):
+            raise ConfigValidationError(f'{path}.mode must be strict or disabled')
+        if 'speed_kmh' in route:
+            _number(route['speed_kmh'], f'{path}.speed_kmh', minimum=0)
+            if mode != 'strict':
+                raise ConfigValidationError(f'{path}.speed_kmh requires strict waypoint following')
+        if 'loop' in route and not isinstance(route['loop'], bool):
+            raise ConfigValidationError(f'{path}.loop must be a boolean')
+        if mode == 'strict' or 'waypoints' in route:
+            waypoints = route.get('waypoints')
+            if not isinstance(waypoints, list) or len(waypoints) < 2:
+                raise ConfigValidationError(f'{path}.waypoints requires at least 2 waypoints')
+            for i, waypoint in enumerate(waypoints):
+                waypoint_path = f'{path}.waypoints[{i}]'
+                _check_fields(waypoint, set('xyz'), waypoint_path)
+                for axis in 'xyz':
+                    _number(waypoint.get(axis), f'{waypoint_path}.{axis}')
+        return route
 
     def _validate_sensors(self, sensors: list, actor_index: int, config_path: str):
         """Validate sensor configurations"""

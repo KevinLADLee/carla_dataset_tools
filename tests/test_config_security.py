@@ -217,6 +217,82 @@ class TestConfigSecurityPathTraversal(unittest.TestCase):
 
         self.assertIn('too large', str(cm.exception).lower())
 
+    def test_route_symlink_cannot_escape_to_a_similarly_named_directory(self):
+        from config.config_manager import ConfigManager, ConfigValidationError
+
+        other = self.routes_dir.with_name('routes_archive')
+        other.mkdir()
+        target = other / 'copied.yaml'
+        target.write_bytes(self.legit_route.read_bytes())
+        (self.routes_dir / 'alias.yaml').symlink_to(target)
+        with self.assertRaisesRegex(ConfigValidationError, 'within routes/'):
+            ConfigManager(self.config_dir).resolve_route({'from_file': 'alias.yaml'})
+
+    def test_editor_file_is_resolved_once_with_actor_overrides(self):
+        from config.config_manager import ConfigManager
+
+        route = yaml.safe_load(self.legit_route.read_text())
+        route.update(map='Town01_Opt', mode='strict', loop=True, speed_kmh=12, metadata={'waypoint_count': 2})
+        self.legit_route.write_text(yaml.safe_dump(route))
+        config = self._create_config_with_route(self.legit_route.name)
+        config['recording']['map'] = 'Town01_Opt'
+        config['actors'][0]['route'].update(loop=False, speed_kmh=9)
+        source = self.profiles_dir / 'route.yaml'
+        source.write_text(yaml.safe_dump(config))
+        manager = ConfigManager(self.config_dir)
+        loaded = manager.load_config(source)
+        self.legit_route.unlink()
+        self.assertEqual(manager.source_bytes, source.read_bytes())
+        self.assertEqual(loaded['actors'][0]['route'], dict(
+            waypoints=route['waypoints'], mode='strict', loop=False, speed_kmh=9))
+
+    def test_recording_freezes_external_route_and_checks_resolved_yaml(self):
+        import hashlib
+        import json
+        from argparse import Namespace
+        from unittest.mock import patch
+
+        from config.config_manager import ConfigManager, ConfigValidationError
+        from data_recorder import DataRecorder
+
+        request = self._create_config_with_route(self.legit_route.name)
+        request['recording']['map'] = 'Town01_Opt'
+        source = self.profiles_dir / 'capture.yaml'
+        source.write_bytes(b'# Preserve this comment and formatting.\r\n' + yaml.safe_dump(request).encode())
+        manager = ConfigManager(self.config_dir)
+        expected = manager.load_config(source)
+        args = Namespace(host='localhost', port=2000, output_root=self.temp_dir, launch_server='capture')
+        with patch('data_recorder.signal.signal'):
+            recorder = DataRecorder(args)
+        try:
+            recorder._prepare_output(expected, manager.source_bytes, 'file')
+        finally:
+            recorder.destroy()
+
+        root = Path(recorder.base_save_dir)
+        manifest = json.loads((root / 'dataset_info.json').read_bytes())
+        self.assertEqual((root / 'capture.yaml').read_bytes(), source.read_bytes())
+        self.assertEqual(manifest['config_sha256'], hashlib.sha256(source.read_bytes()).hexdigest())
+        self.assertEqual(manifest['resolved_config_file'], 'capture.resolved.yaml')
+        resolved = root / manifest['resolved_config_file']
+        self.assertEqual(manifest['resolved_config_sha256'], hashlib.sha256(resolved.read_bytes()).hexdigest())
+        self.assertEqual(yaml.safe_load(resolved.read_bytes()), expected)
+
+        changed = yaml.safe_load(self.legit_route.read_bytes())
+        changed['waypoints'][-1]['x'] = 500
+        self.legit_route.write_text(yaml.safe_dump(changed))
+        self.assertEqual(ConfigManager(self.config_dir).load_recording(root), expected)
+        self.legit_route.unlink()
+        self.assertEqual(ConfigManager(self.config_dir).load_recording(root), expected)
+
+        tampered = yaml.safe_load(resolved.read_bytes())
+        tampered['actors'][0]['route']['waypoints'][0]['y'] = 1
+        resolved.write_text(yaml.safe_dump(tampered))
+        with self.assertRaisesRegex(ConfigValidationError, 'hash mismatch'):
+            manager.load_recording(root)
+        self.assertIsNone(manager.config)
+        self.assertIsNone(manager.source_bytes)
+
     def test_nonexistent_route_file_error(self):
         """Test that nonexistent route files produce clear error"""
         from config.config_manager import ConfigManager, ConfigValidationError

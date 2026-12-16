@@ -134,16 +134,14 @@ def write_image(output_dir: str, frame_id: str, image: np.array):
     image_dir = f"{output_dir}/image_2"
     os.makedirs(image_dir, exist_ok=True)
     file_path = "{}/{}.png".format(image_dir, frame_id)
-    cv2.imwrite(file_path, image)
+    if not cv2.imwrite(file_path, image):
+        raise OSError(f"Failed to save KITTI image: {file_path}")
 
 
 def write_label(output_dir, frame_id, kitti_labels):
     label_dir = f"{output_dir}/label_2"
     os.makedirs(label_dir, exist_ok=True)
     file_path = "{}/{}.txt".format(label_dir, frame_id)
-
-    if len(kitti_labels) < 1:
-        kitti_labels.append('DontCare -1 -1 -10 522.25 202.35 547.77 219.71 -1 -1 -1 -1000 -1000 -1000 -10 -10 \n')
 
     with open(file_path, 'w') as label_file:
         label_file.writelines(kitti_labels)
@@ -206,7 +204,7 @@ def generate_kitti_labels(label_type: str,
                           bbox_2d: list,
                           bbox_3d: o3d.geometry.OrientedBoundingBox,
                           rotation_y: float):
-    # Note: Kitti Object 3d bbox location is top-plane-center, not the bbox center
+    # KITTI stores the bottom center. Optical Y points down.
     label_str = "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} \n".format(label_type, truncated, occlusion, alpha,
                                                                          bbox_2d[0], bbox_2d[1],
                                                                          bbox_2d[2], bbox_2d[3],

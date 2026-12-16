@@ -273,7 +273,7 @@ class GlobalRoutePlanner:
                     next_waypoint, next_road_option, next_segment = None, None, None
 
                     if waypoint.right_lane_marking and waypoint.right_lane_marking.lane_change & carla.LaneChange.Right and not right_found:
-                        next_waypoint = waypoint.get_right_lane()
+                        next_waypoint = waypoint.get_right_waypoint()
                         if next_waypoint is not None \
                                 and next_waypoint.lane_type == carla.LaneType.Driving \
                                 and waypoint.road_id == next_waypoint.road_id:
@@ -286,7 +286,7 @@ class GlobalRoutePlanner:
                                     path=[], length=0, type=next_road_option, change_waypoint=next_waypoint)
                                 right_found = True
                     if waypoint.left_lane_marking and waypoint.left_lane_marking.lane_change & carla.LaneChange.Left and not left_found:
-                        next_waypoint = waypoint.get_left_lane()
+                        next_waypoint = waypoint.get_left_waypoint()
                         if next_waypoint is not None \
                                 and next_waypoint.lane_type == carla.LaneType.Driving \
                                 and waypoint.road_id == next_waypoint.road_id:
@@ -308,6 +308,8 @@ class GlobalRoutePlanner:
         is part of, returning the edge it belongs to
         """
         waypoint = self._wmap.get_waypoint(location)
+        if waypoint is None:
+            return None
         edge = None  # type: None | tuple[int, int]
         try:
             edge = self._road_id_to_edge[waypoint.road_id][waypoint.section_id][waypoint.lane_id]
@@ -335,6 +337,8 @@ class GlobalRoutePlanner:
         connecting origin and destination
         """
         start, end = self._localize(origin), self._localize(destination)
+        if start is None or end is None:
+            raise nx.NetworkXNoPath(f"No road topology connecting {origin} to {destination}")
 
         route = nx.astar_path(
             self._graph, source=start[0], target=end[0],

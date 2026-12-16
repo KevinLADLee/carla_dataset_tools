@@ -66,7 +66,7 @@ class BasicAgent:
         self._offset = 0
 
         # Change parameters according to the dictionary
-        opt_dict['target_speed'] = target_speed
+        opt_dict = dict(opt_dict, target_speed=target_speed)
         if 'ignore_traffic_lights' in opt_dict:
             self._ignore_traffic_lights = opt_dict['ignore_traffic_lights']
         if 'ignore_stop_signs' in opt_dict:
@@ -157,9 +157,9 @@ class BasicAgent:
             if clean_queue and self._local_planner.target_waypoint:
                 # Plan from the waypoint in front of the vehicle onwards
                 start_location = self._local_planner.target_waypoint.transform.location
-            elif not clean_queue and self._local_planner._waypoints_queue:
+            elif not clean_queue and self._local_planner.get_plan():
                 # Append to the current plan
-                start_location = self._local_planner._waypoints_queue[-1][0].transform.location
+                start_location = self._local_planner.get_plan()[-1][0].transform.location
             else:
                 # no target_waypoint or _waypoints_queue empty, use vehicle location
                 start_location = self._vehicle.get_location()
@@ -260,6 +260,7 @@ class BasicAgent:
         )
         if not path:
             print("WARNING: Ignoring the lane change as no path was found")
+            return
 
         self.set_global_plan(path)
 
@@ -479,13 +480,13 @@ class BasicAgent:
 
             # Get the side lane
             if direction == 'left':
-                if check and str(next_wp.lane_change) not in ['Left', 'Both']:
+                if check and not next_wp.lane_change & carla.LaneChange.Left:
                     return []
-                side_wp = next_wp.get_left_lane()
+                side_wp = next_wp.get_left_waypoint()
             else:
-                if check and str(next_wp.lane_change) not in ['Right', 'Both']:
+                if check and not next_wp.lane_change & carla.LaneChange.Right:
                     return []
-                side_wp = next_wp.get_right_lane()
+                side_wp = next_wp.get_right_waypoint()
 
             if not side_wp or side_wp.lane_type != carla.LaneType.Driving:
                 return []

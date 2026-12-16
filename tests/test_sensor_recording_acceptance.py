@@ -1,11 +1,15 @@
 """Cross-file corruption cases that per-sensor decoders alone cannot detect."""
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import hashlib
+import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
+from tests.test_sensor_data_format import main as check_data_format
 from tests.validate_sensor_recording import validate_recording
 
 
@@ -19,9 +23,14 @@ class TestRecordingAcceptance(unittest.TestCase):
         self.sensor.mkdir(parents=True)
         self.frames = [(14, 1.0), (16, 1.1)]
         self.recording = {'map': 'Town01_Opt', 'frame_total': 3, 'frame_step': 2}
-        self.config = {'recording': self.recording, 'world_settings': {'fixed_delta_seconds': 0.05, 'synchronous_mode': True},
-                       'actors': [{'name': 'reference', 'type': 'infrastructure', 'sensors': [
-                           {'name': 'imu', 'type': 'sensor.other.imu', 'spawn_point': {}, 'noise_seed': 8}]}]}
+        self.config = {
+            'recording': self.recording,
+            'world_settings': {'fixed_delta_seconds': 0.05, 'synchronous_mode': True, 'substepping': True,
+                               'max_substeps': 10, 'max_substep_delta_time': 0.01},
+            'traffic_lights': {'red_time': 5, 'green_time': 5, 'yellow_time': 1},
+            'actors': [{'name': 'reference', 'type': 'infrastructure', 'spawn_point': {}, 'sensors': [
+                {'name': 'imu', 'type': 'sensor.other.imu', 'spawn_point': {}, 'noise_seed': 8}]}],
+        }
         archive = json.dumps(self.config).encode()
         (self.root / 'capture.yaml').write_bytes(archive)
         self.manifest = dict(status='complete', failure_reason=None, server_version='1.0', client_version='1.0',
@@ -81,6 +90,23 @@ class TestRecordingAcceptance(unittest.TestCase):
         self.table(self.sensor / 'poses.csv', ['x', 'y', 'z', 'roll', 'pitch', 'yaw'], [0] * 6)
         with self.assertRaisesRegex(ValueError, 'frame 16, timestamp'):
             self.validate()
+
+    def test_format_cli_checks_only_selected_batch_runs_and_reports_corruption(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as output:
+            batch = Path(directory) / 'raw_data' / 'batches' / 'sample'
+            run = shutil.copytree(self.root, batch / 'selected')
+            rejected = shutil.copytree(self.root, batch / 'rejected')
+            (rejected / 'reference/imu/imu_data.csv').unlink()
+            (batch / 'batch_acceptance.json').write_text(json.dumps({
+                'status': 'passed', 'segments': [{'recording': 'selected'}],
+            }))
+            self.assertEqual(check_data_format(['--data-dir', directory, '-v']), 0)
+            self.assertIn('sensor.other.imu: 2', output.getvalue())
+            self.assertNotIn('rejected', output.getvalue())
+            (run / 'reference/imu/imu_data.csv').unlink()
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(check_data_format(['--data-dir', str(run)]), 1)
+            self.assertIn('imu_data.csv', errors.getvalue())
 
 
 if __name__ == '__main__':

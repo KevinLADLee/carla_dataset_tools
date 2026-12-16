@@ -11,7 +11,11 @@ Tests verify:
 """
 
 import sys
+import io
+import pickle
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 import math
 from pathlib import Path
 
@@ -37,6 +41,9 @@ from core.transform import (
     bbox_to_o3d_bbox
 )
 from core.geometry import Location, Rotation, Transform, Vector3d, BoundingBox
+from core.types import WorldLabels
+from recorder.infrastructure import Infrastructure
+from recorder.world import WorldActor
 
 
 class TestCoordinateTransformation(unittest.TestCase):
@@ -273,6 +280,36 @@ class TestCoordinateTransformation(unittest.TestCase):
         self.assertAlmostEqual(extent[0], 2.0, places=6)
         self.assertAlmostEqual(extent[1], 4.0, places=6)
         self.assertAlmostEqual(extent[2], 6.0, places=6)
+
+    def test_directions_ignore_the_origin_and_match_carla_axes(self):
+        native = carla.Transform(carla.Location(-15, 22, 7), carla.Rotation(pitch=35, yaw=108, roll=-4))
+        pose = carla_transform_to_transform(native)
+        for received, axis in ((pose.get_forward_vector(), native.get_forward_vector()),
+                               (pose.get_up_vector(), native.get_up_vector())):
+            np.testing.assert_allclose(received, carla_vec3d_to_numpy_vec(axis), atol=1e-6)
+
+    def test_environment_box_round_trip_from_world_to_object_and_back(self):
+        origin = carla.Transform(carla.Location(60, 7, 2), carla.Rotation(pitch=5, yaw=70, roll=10))
+        box = carla.BoundingBox(carla.Location(61, 8, 3), carla.Vector3D(2, 1, .9))
+        box.rotation = carla.Rotation(pitch=-6, yaw=83, roll=2)
+        world = Mock()
+        world.get_environment_objects.return_value = [SimpleNamespace(id=22, transform=origin, bounding_box=box)]
+        labels = WorldActor(0, world, 'example').get_env_objects_labels(11, 1.5, carla.CityObjectLabel.Car)
+        obj, = WorldLabels(io.BytesIO(pickle.dumps(labels))).load()
+        self.assertEqual(obj.transform, carla_transform_to_transform(origin))
+        world_pose = obj.transform.get_matrix()
+        local = np.asarray(obj.bounding_box.to_open3d().get_box_points())
+        restored = local @ world_pose[:3, :3].T + world_pose[:3, 3]
+        expected = np.array([[p.x, -p.y, p.z] for p in box.get_world_vertices(carla.Transform())])
+        distances = np.linalg.norm(restored[:, None] - expected[None, :], axis=2)
+        self.assertLess(distances.min(axis=0).max(), 1e-5)
+
+    def test_rsu_composes_parent_and_mount_rotation(self):
+        parent = carla.Transform(carla.Location(60, 7, 2), carla.Rotation(pitch=5, yaw=70, roll=10))
+        mount = carla.Transform(carla.Location(1, -2, 3), carla.Rotation(pitch=-30, yaw=9, roll=-5))
+        rsu = Infrastructure(1, 'roadside', 'example', parent)
+        expected = np.asarray(parent.get_matrix()) @ mount.get_matrix()
+        np.testing.assert_allclose(rsu.sensor_world_transform(mount).get_matrix(), expected, atol=1e-5)
 
     def test_equality_operators(self):
         """Test equality operators for custom types"""

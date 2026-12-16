@@ -75,7 +75,8 @@ class LocalPlanner:
         self._stop_waypoint_creation = False
 
         # Base parameters
-        self._dt = 1.0 / 20.0
+        # The controller runs every world tick, even when the recorder skips frames.
+        self._dt = (opt_dict or {}).get('dt') or self._world.get_settings().fixed_delta_seconds or 1.0 / 20.0
         self._target_speed = 20.0  # Km/h
         self._sampling_radius = 2.0
         self._args_lateral_dict = {'K_P': 1.95, 'K_I': 0.05, 'K_D': 0.2, 'dt': self._dt}
@@ -90,8 +91,6 @@ class LocalPlanner:
 
         # Overload parameters
         if opt_dict:
-            if 'dt' in opt_dict:
-                self._dt = opt_dict['dt']
             if 'target_speed' in opt_dict:
                 self._target_speed = opt_dict['target_speed']
             if 'sampling_radius' in opt_dict:
@@ -232,7 +231,7 @@ class LocalPlanner:
             self._target_speed = self._vehicle.get_speed_limit()
 
         # Add more waypoints too few in the horizon
-        if not self._stop_waypoint_creation and len(self._waypoints_queue) < self._min_waypoint_queue_length:
+        if not self._stop_waypoint_creation and 0 < len(self._waypoints_queue) < self._min_waypoint_queue_length:
             self._compute_next_waypoints(k=self._min_waypoint_queue_length)
 
         # Purge the queue of obsolete waypoints
@@ -318,8 +317,8 @@ def _retrieve_options(list_waypoints, current_waypoint):
         # this is needed because something we are linking to
         # the beginning of an intersection, therefore the
         # variation in angle is small
-        next_next_waypoint = next_waypoint.next(3.0)[0]
-        link = _compute_connection(current_waypoint, next_next_waypoint)
+        ahead = next_waypoint.next(3.0)
+        link = _compute_connection(current_waypoint, ahead[0] if ahead else next_waypoint)
         options.append(link)
 
     return options

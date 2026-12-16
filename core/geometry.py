@@ -106,7 +106,8 @@ class Transform:
         trans_vec = trans_mat[0:3, 3]
         rot_mat = trans_mat[0:3, 0:3]
         r, p, y = transforms3d.euler.mat2euler(rot_mat)
-        location = Location(trans_vec[0], trans_vec[1], trans_vec[2])
+        # Keep serialized world labels independent of NumPy's pickle types.
+        location = Location(*map(float, trans_vec))
         rotation = Rotation(roll=math.degrees(r), yaw=math.degrees(y), pitch=math.degrees(p))
         return Transform(location, rotation)
 
@@ -130,20 +131,10 @@ class Transform:
         return numpy.linalg.inv(trans_mat)
 
     def get_forward_vector(self):
-        f_vec = np.array([1.0, 0.0, 0.0, 1.0]).reshape(4, 1)
-        f_vec_raw = np.matmul(self.get_matrix(), f_vec)
-        norm = np.linalg.norm(f_vec_raw)
-        if norm != 0:
-            f_vec_raw /= norm
-        return f_vec_raw[0:3]
+        return self.rotation.get_rotation_matrix()[:, 0:1]
 
     def get_up_vector(self):
-        u_vec = np.array([0.0, 0.0, 1.0, 1.0]).reshape(4, 1)
-        u_vec_raw = np.matmul(self.get_matrix(), u_vec)
-        norm = np.linalg.norm(u_vec_raw)
-        if norm != 0:
-            u_vec_raw /= norm
-        return u_vec_raw[0:3]
+        return self.rotation.get_rotation_matrix()[:, 2:3]
 
     def transform(self, point: Vector3d):
         trans_mat = self.get_matrix()
@@ -178,7 +169,8 @@ class BoundingBox:
     def to_open3d(self, color=None):
         center = self.location.get_vector()
         rotation = self.rotation.get_rotation_matrix()
-        extent = self.extent.get_vector()
+        # CARLA extents are half lengths, Open3D expects full side lengths.
+        extent = 2.0 * self.extent.get_vector()
         bbox = o3d.geometry.OrientedBoundingBox(center, rotation, extent)
         if color is None:
             color = [0.5, 0.5, 0.5]  # 默认灰色

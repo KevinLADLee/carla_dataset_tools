@@ -233,12 +233,12 @@ class KittiObjectLabelTool:
             if o3d_bbox_cam.center[2] <= 0:
                 continue
 
-            rotation_y = -math.radians(label.transform.rotation.yaw - cam_trans.rotation.yaw)
-            rotation_y = math.atan2(math.sin(rotation_y), math.cos(rotation_y))
-
-            bbox_center = np.asarray(o3d_bbox_cam.center)
-            theta = math.atan2(-bbox_center[0], bbox_center[2])
-            alpha = rotation_y - theta
+            # KITTI's local length axis is (cos(ry), 0, -sin(ry)) in optical coordinates.
+            # The box may have its own rotation relative to the CARLA actor.
+            forward = o3d_bbox_cam.R[:, 0]
+            rotation_y = math.atan2(-forward[2], forward[0])
+            x, _, z = o3d_bbox_cam.center
+            alpha = rotation_y - math.atan2(x, z)
             alpha = math.atan2(math.sin(alpha), math.cos(alpha))
 
             kitti_label = generate_kitti_labels(label_type, truncated, occlusion, alpha,

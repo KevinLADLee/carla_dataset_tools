@@ -2,11 +2,12 @@
 import os
 import pickle
 import logging
+
 import carla
-from dataclasses import dataclass
 
 from recorder.actor import PseudoActor
-from core.types import *
+from core.geometry import Transform
+from core.types import ObjectLabel
 from core.transform import carla_bbox_to_bbox, carla_transform_to_transform
 
 # Get logger instance
@@ -31,20 +32,7 @@ class WorldActor(PseudoActor):
         Returns:
             dict: World objects information including counts by type
         """
-        # Note: Currently saves object labels (vehicles, pedestrians, static objects)
-        # with transform and bounding box information. The implementation covers:
-        # - Dynamic actors (vehicles, walkers) via get_actors()
-        # - Static environment objects (cars, trucks, buses, etc.) via get_environment_objects()
-        # 
-        # Future enhancement: Could add more detailed bbox information or
-        # additional object metadata if needed for specific use cases.
-        # 
-        # Current format: ObjectLabel with frame, timestamp, label_type, carla_id,
-        # transform, and bounding_box (location + extent)
         object_labels = []
-
-        # Get environment objects for different vehicle types (CARLA 0.9.16 API)
-        # In CARLA 0.9.16, CityObjectLabel.Vehicles was removed, use specific types instead
         object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Car)
         object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Truck)
         object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Bus)
@@ -69,17 +57,8 @@ class WorldActor(PseudoActor):
                                                  transform=transform,
                                                  bounding_box=bbox))
 
-        if len(object_labels) == 0:
-            return {
-                'type': 'world',
-                'name': self.name,
-                'objects_count': 0,
-                'vehicle_count': 0,
-                'pedestrian_count': 0,
-                'static_count': 0,
-                'file': None
-            }
-
+        # An empty scene is still a complete observation. Write [] so a missing
+        # snapshot cannot be mistaken for a valid frame with no objects.
         # Count by type
         vehicle_count = sum(1 for obj in object_labels if obj.label_type == 'vehicle')
         pedestrian_count = sum(1 for obj in object_labels if obj.label_type == 'pedestrian')
@@ -116,7 +95,6 @@ class WorldActor(PseudoActor):
 
     def get_env_objects_labels(self, frame, timestamp, object_type: carla.CityObjectLabel) -> list:
         object_labels = []
-        # Map CARLA 0.9.16 CityObjectLabel types to our label types
         if object_type in (carla.CityObjectLabel.Car, carla.CityObjectLabel.Truck,
                            carla.CityObjectLabel.Bus, carla.CityObjectLabel.Motorcycle,
                            carla.CityObjectLabel.Bicycle):
@@ -128,13 +106,19 @@ class WorldActor(PseudoActor):
         env_objects = self.carla_world.get_environment_objects(object_type=object_type)
         for env_object in env_objects:
             transform = carla_transform_to_transform(env_object.transform)
-            bbox_extent = Vector3d(env_object.bounding_box.extent.x,
-                                   env_object.bounding_box.extent.y,
-                                   env_object.bounding_box.extent.z)
+            # CARLA 1.0 gives environment meshes world-space boxes. ObjectLabel
+            # stores the box in the object's local frame, just like Actor.bounding_box.
+            box = carla_bbox_to_bbox(env_object.bounding_box)
+            world_box = Transform(box.location, box.rotation)
+            local_box = Transform.create_transform_from_matrix(
+                transform.get_inverse_matrix() @ world_box.get_matrix()
+            )
+            box.location = local_box.location
+            box.rotation = local_box.rotation
             object_labels.append(ObjectLabel(frame=frame,
                                              timestamp=timestamp,
                                              label_type=label_type,
                                              carla_id=env_object.id,
                                              transform=transform,
-                                             bounding_box=BoundingBox(Location(0, 0, 0), bbox_extent)))
+                                             bounding_box=box))
         return object_labels

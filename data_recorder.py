@@ -13,7 +13,7 @@ import carla
 import yaml
 
 from param import FRAME_TIMEOUT_SECONDS, RAW_DATA_PATH, ROOT_PATH
-from config.config_manager import ConfigManager, ConfigValidationError
+from config.config_manager import ConfigManager, ConfigValidationError, traffic_seed
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
 from recorder.pedestrians import Crossings
@@ -22,6 +22,7 @@ from recorder.visibility_reference import VisibilityReference
 from core.transform import Transform, Location, Rotation
 from core.transform import transform_to_carla_transform
 from core.logger import configure_global_logging, get_logger
+from core.index_checkpoint import recording_lock
 
 
 RPC_TIMEOUT_SECONDS = 10.0
@@ -44,10 +45,13 @@ class DataRecorder:
         self.debug_helper = None
         self.actor_tree = None
         self._cleanup = ExitStack()
+        self._remote_cleanup = ExitStack()
 
         self.record_name = None
         self.base_save_dir = None
-        self.output_root = getattr(args, "output_root", None)
+        # The simulator opens its log from a different working directory.
+        output_root = getattr(args, "output_root", None)
+        self.output_root = Path(output_root).resolve() if output_root else None
         self.visibility_probes = getattr(args, "visibility_probes", None)
         self.config = None
         self.index_manager = None  # Will be initialized after config is loaded
@@ -69,6 +73,21 @@ class DataRecorder:
 
     def destroy(self):
         self._cleanup.close()
+
+    def _check_server_for_cleanup(self):
+        """Avoid a full render timeout per actor after a failed simulation RPC."""
+        if self.world is None:
+            return
+        self.carla_client.set_timeout(2.0)
+        try:
+            self.carla_client.get_server_version()
+        except (OSError, RuntimeError):
+            self.logger.warning("CARLA RPC unavailable. Closing local resources without further world calls.")
+            self._remote_cleanup.pop_all()
+            if self.actor_tree is not None:
+                self.actor_tree.close_writer_pool()
+        else:
+            self.carla_client.set_timeout(FRAME_TIMEOUT_SECONDS)
 
     def _map_rpc(self, method, *args):
         # Loading a packaged city such as Town12 can take much longer than a tick.
@@ -110,7 +129,7 @@ class DataRecorder:
         if map_name not in available:
             raise ConfigValidationError(f"recording.map: {map_name!r} is unavailable on this server. Installed: {sorted(available)}")
         self._map_rpc(self.carla_client.load_world, map_name)
-        self._cleanup.callback(self._map_rpc, self.carla_client.reload_world)
+        self._remote_cleanup.callback(self._map_rpc, self.carla_client.reload_world)
 
         time.sleep(2.0)  # Wait for map to load
 
@@ -162,8 +181,8 @@ class DataRecorder:
         # even an interrupted settings RPC cannot leave the server awaiting ticks.
         # Batch actor creation can also tick and wait for a full GPU render.
         self.carla_client.set_timeout(FRAME_TIMEOUT_SECONDS)
-        self._cleanup.callback(self.carla_client.set_timeout, RPC_TIMEOUT_SECONDS)
-        self._cleanup.callback(self.world.apply_settings, self.world.get_settings())
+        self._remote_cleanup.callback(self.carla_client.set_timeout, RPC_TIMEOUT_SECONDS)
+        self._remote_cleanup.callback(self.world.apply_settings, self.world.get_settings())
         self.world.apply_settings(settings)
         self.logger.info("✓ World settings applied")
 
@@ -179,13 +198,13 @@ class DataRecorder:
         tm_port = self.tm.get_port()
         self.logger.info(f"  TM port: {tm_port}")
 
-        self._cleanup.callback(self.tm.set_synchronous_mode, False)
+        self._remote_cleanup.callback(self.tm.set_synchronous_mode, False)
         self.tm.set_synchronous_mode(settings.synchronous_mode)
         self.tm.set_global_distance_to_leading_vehicle(2.5)
 
         # Official recommended parameters
         self.tm.global_percentage_speed_difference(30.0)  # 30% speed variation
-        seed = config['recording'].get('seed', 42)
+        seed = traffic_seed(config)
         self.tm.set_random_device_seed(seed)
 
         self.logger.info(f"  ✓ TM synchronous mode: {settings.synchronous_mode}")
@@ -242,7 +261,7 @@ class DataRecorder:
 
         # Initialize ActorTree (spawn vehicles and sensors, autopilot not enabled yet)
         self.actor_tree = ActorTree(self.world, config, self.base_save_dir)
-        self._cleanup.callback(self.actor_tree.destroy)
+        self._remote_cleanup.callback(self.actor_tree.destroy)
         try:
             self.actor_tree.init(self.carla_client, tm_port)
         finally:
@@ -267,7 +286,8 @@ class DataRecorder:
 
         # Get stabilization config
         stabilization_config = config.get('world_settings', {}).get('vehicle_stabilization', {})
-        init_tick_num = stabilization_config.get('init_tick_num', 5)
+        init_tick_num = self.actor_tree.begin_sensor_warmup(
+            settings.fixed_delta_seconds, stabilization_config.get('init_tick_num', 5))
 
         self.logger.info(f"Ticking {init_tick_num} times for vehicles to settle on ground...")
         for i in range(init_tick_num):
@@ -292,23 +312,12 @@ class DataRecorder:
         )
         self.logger.info(f"✓ Autopilot enabled for {autopilot_count} vehicles")
         if config.get('pedestrians'):
-            self.crossings = Crossings(self.world, config['pedestrians'], self.base_save_dir, self._cleanup)
+            self.crossings = Crossings(self.world, config['pedestrians'], self.base_save_dir,
+                                       self._cleanup, actor_cleanup=self._remote_cleanup)
             try:
                 self.crossings.spawn()
             finally:
                 self.index_manager.publish_run(pedestrians=self.crossings.metadata)
-
-        # ============================================================
-        # Phase 8.5: Clear Initialization Sensor Data
-        # ============================================================
-        self.logger.info("=" * 60)
-        self.logger.info("Phase 8.5: Clearing initialization sensor data...")
-        self.logger.info("=" * 60)
-
-        # Clear accumulated sensor data from initialization phase
-        # This frees memory and ensures clean state before recording
-        cleared_frames = self.actor_tree.clear_sensor_queues()
-        self.logger.info(f"✓ Cleared {cleared_frames} frames from sensor queues")
 
         # ============================================================
         # Phase 9: Ready to Record
@@ -334,7 +343,7 @@ class DataRecorder:
         self.logger.info(f"  Actors: {len(self.actor_tree.node_list)} nodes")
         self.logger.info("=" * 60)
 
-    def _prepare_output(self, config, source_bytes, config_source):
+    def _prepare_output(self, config, source_bytes, config_source, lock_stack=None):
         # Reserve a fresh directory even for concurrent starts in the same minute.
         timestamp = time.strftime("%Y_%m%d_%H%M")
         for attempt in count():
@@ -348,12 +357,23 @@ class DataRecorder:
             self.base_save_dir = directory
             break
 
+        if lock_stack is not None:
+            lock_stack.enter_context(recording_lock(directory))
         if source_bytes is None:
             source_bytes = yaml.safe_dump(config, sort_keys=False).encode('utf-8')
         config_hash = hashlib.sha256(source_bytes).hexdigest()
         (Path(self.base_save_dir) / 'capture.yaml').write_bytes(source_bytes)
+        route_archive = {}
+        if any('route' in actor for actor in config.get('actors', [])):
+            # Retain the exact request as well as replayable waypoints if a
+            # route came from a separate file which may later move or change.
+            request = yaml.safe_load(source_bytes)
+            if any('from_file' in actor.get('route', {}) for actor in request['actors']):
+                resolved = yaml.safe_dump(config, sort_keys=False).encode('utf-8')
+                (Path(self.base_save_dir) / 'capture.resolved.yaml').write_bytes(resolved)
+                route_archive = dict(resolved_config_file='capture.resolved.yaml',
+                                     resolved_config_sha256=hashlib.sha256(resolved).hexdigest())
         self.index_manager = IndexManager(base_save_dir=self.base_save_dir, config=config)
-        self._cleanup.callback(self.index_manager.finalize)
         commit = None
         dirty = None
         try:
@@ -378,8 +398,10 @@ class DataRecorder:
             if config_source == 'profile' and 'CARLA_MAP' in os.environ else {},
             tool_commit=commit, tool_worktree_dirty=dirty, client_version=None, server_version=None,
             renderer={'mode': self.launch_server or 'external'},
+            traffic_seed=traffic_seed(config),
             requested_world_steps=config['recording']['frame_total'], frame_step=config['recording']['frame_step'],
             vehicles=self.vehicles, background_vehicles=self.background_vehicles,
+            **route_archive,
         )
 
     def start_record(self, config, *, source_bytes=None, config_source='in_memory'):
@@ -389,12 +411,16 @@ class DataRecorder:
         self.interrupted = None
         self.index_manager = None
         self.actor_tree = None
+        self.world = None
         self.base_save_dir = None
         self.require_background = config_source == 'file'
         self.crossings = None
         complete_groups = 0
+        finalizing = False
+        lock_stack = ExitStack()
         try:
-            self._prepare_output(config, source_bytes, config_source)
+            self._prepare_output(config, source_bytes, config_source, lock_stack)
+            self.logger.info("Recording manifest: %s", Path(self.base_save_dir) / "dataset_info.json")
             if self.launch_server:
                 renderer = self._cleanup.enter_context(launch(self.base_save_dir, self.host, self.port, self.launch_server))
                 self.index_manager.publish_run(renderer=renderer)
@@ -406,7 +432,12 @@ class DataRecorder:
             self.index_manager.publish_run(server_version=server_version)
             if client_version != '1.0' or server_version != '1.0':
                 raise ConfigValidationError(f"CARLA 1.0 required, client={client_version}, server={server_version}")
+            self._cleanup.callback(self._remote_cleanup.close)
             self.setting_world_and_actors(config)
+            self.index_manager.queue_peaks = self.actor_tree.sensor_queue_peaks
+            extra = self.actor_tree.begin_sampling(self.frame_step)
+            if extra:
+                self.logger.info("Aligned sensor callback phases with %s additional warm-up ticks", extra)
             reference = None
             if self.visibility_probes:
                 reference = VisibilityReference(self.actor_tree, self.crossings, self.visibility_probes,
@@ -417,7 +448,7 @@ class DataRecorder:
             carla_logfile = f"{self.base_save_dir}/carla_raw_record.log"
             self.logger.info(f"Start recording to {carla_logfile}")
             self.carla_client.start_recorder(carla_logfile)
-            self._cleanup.callback(self.carla_client.stop_recorder)
+            self._remote_cleanup.callback(self.carla_client.stop_recorder)
 
             total_frame_count = 0  # Count from initialization complete
             while True:
@@ -463,7 +494,7 @@ class DataRecorder:
 
                         complete_groups += 1
                         save_cost = time.monotonic() - save_s
-                        self.logger.info(f"Data saved (frame {frame_id}), cost {save_cost:.3f}s")
+                        self.logger.info(f"Data saved (frame {frame_id}), cost {save_cost:.6f}s")
                     except (RuntimeError, TimeoutError) as e:
                         # Data save failed or timeout - strict mode: abort immediately
                         self.logger.error(
@@ -483,17 +514,21 @@ class DataRecorder:
                     time.sleep(2.0)
                     break
 
+            finalizing = True
+            self.index_manager.finalize()
             self.destroy()
             if self.interrupted:
                 raise InterruptedError(f"Recording interrupted by {self.interrupted}")
             self.index_manager.publish_run(status='complete', vehicles=self.vehicles,
                                            background_vehicles=self.background_vehicles)
         except BaseException as exc:
-            try:
-                self.destroy()
-            except Exception:
-                self.logger.exception("Cleanup also failed while aborting the recording")
+            # Publish completed work locally before any potentially blocking RPC.
             if self.index_manager is not None:
+                if not finalizing:
+                    try:
+                        self.index_manager.finalize()
+                    except Exception:
+                        self.logger.exception("Could not commit final segment during failure handling")
                 try:
                     result = self.index_manager.publish_run(
                         status='partial' if complete_groups else 'failed',
@@ -505,7 +540,18 @@ class DataRecorder:
                                       result['last_complete_frame'])
                 except Exception:
                     self.logger.exception("Failed to publish recording failure in %s", self.base_save_dir)
+            try:
+                if not finalizing and isinstance(exc, (RuntimeError, TimeoutError, ConnectionError)):
+                    self._check_server_for_cleanup()
+            except Exception:
+                self.logger.exception("Could not check server availability during cleanup")
+            try:
+                self.destroy()
+            except Exception:
+                self.logger.exception("Cleanup also failed while aborting the recording")
             raise
+        finally:
+            lock_stack.close()
         self.logger.info("Recording session ended.")
 
 
@@ -526,7 +572,7 @@ def main():
         '--profile',
         default='default',
         type=str,
-        help='Configuration profile name (default: default). Available: default, kitti, argoverse, simple')
+        help='Configuration profile (default: default). List available profiles with tools/config_list.py')
     argparser.add_argument(
         '--config',
         type=str,

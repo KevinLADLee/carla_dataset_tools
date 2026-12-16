@@ -1,14 +1,14 @@
 #!/usr/bin/python3
 import copy
-import csv
 import json
+from itertools import pairwise
 import os
 import logging
 import carla
 
+from core.csv_utils import safe_append_to_csv
 from recorder.actor import Actor
-from recorder.agents.navigation.behavior_agent import BasicAgent
-from recorder.agents.navigation.behavior_agent import BehaviorAgent
+from recorder.agents.navigation.basic_agent import BasicAgent
 
 # Get logger instance
 logger = logging.getLogger(__name__)
@@ -68,123 +68,42 @@ class Vehicle(Actor):
         self.save_dir = '{}/{}'.format(base_save_dir, self.name)
         self.first_tick = True
 
-        # Route configuration
         self.route_config = route_config
-
-        # For vehicle control
-        if self.route_config is None:
-            # No route specified, use default autopilot
-            self.use_auto_pilot = True
-            self.vehicle_agent = BasicAgent(self.carla_actor)
-        else:
-            # Route specified, setup agent for route following
-            self.use_auto_pilot = False
+        self.use_auto_pilot = route_config is None or route_config.get('mode') == 'disabled'
+        self.vehicle_agent = None
+        self._loop_plan = None
+        if not self.use_auto_pilot:
             self._setup_route()
-
-        # self.vehicle_agent = BehaviorAgent(self.carla_actor)
 
         # V2X Custom sensors for message broadcasting (like Infrastructure)
         self.v2x_custom_sensors = []
         self._control_step_count = 0
 
     def _setup_route(self):
-        """
-        Setup vehicle agent to follow configured route.
+        """Build the strict route once with the agent's CARLA topology planner."""
+        route = self.route_config
+        if route.get('mode', 'strict') != 'strict' or len(route.get('waypoints', [])) < 2:
+            raise ValueError(f"Vehicle {self.name!r} requires a strict route with at least two waypoints")
 
-        Configures the vehicle to follow a predefined route using waypoints.
-        Supports two modes:
-        - 'strict': Follow waypoints exactly using GlobalRoutePlanner
-        - 'disabled': Ignore route, use autopilot
+        self.vehicle_agent = BasicAgent(self.carla_actor, target_speed=route.get('speed_kmh', 20))
+        planner = self.vehicle_agent.get_global_planner()
+        locations = [carla.Location(**point) for point in route['waypoints']]
+        if route.get('loop'):
+            locations.append(locations[0])
 
-        Route can be loaded from file or specified inline in configuration.
-        Supports loop routes where the vehicle returns to the first waypoint.
-
-        Process:
-            1. Parse route configuration (from file or inline)
-            2. Convert waypoints to CARLA locations
-            3. Use GlobalRoutePlanner to build complete route respecting road topology
-            4. Set route plan for BasicAgent to follow
-
-        Args:
-            None (uses self.route_config set during initialization)
-        """
-        if self.route_config is None:
-            return
-
-        mode = self.route_config.get('mode', 'strict')
-        waypoints = self.route_config.get('waypoints', [])
-        is_loop = self.route_config.get('loop', False)  # Check if it's a loop route
-
-        if mode == 'strict' and len(waypoints) >= 2:
-            # Create BasicAgent for waypoint following
-            self.vehicle_agent = BasicAgent(self.carla_actor, target_speed=self.route_config.get("speed_kmh", 20))
-
-            # Convert waypoint dicts to carla.Location objects
-            world = self.carla_actor.get_world()
-            carla_map = world.get_map()
-
-            # Build complete route through all waypoints using GlobalRoutePlanner
-            from recorder.agents.navigation.global_route_planner import GlobalRoutePlanner
-
-            # Create route planner with 2.0m sampling resolution
-            grp = GlobalRoutePlanner(carla_map, 2.0)
-
-            # Build complete plan by connecting waypoints with road topology
-            complete_plan = []
-
-            # Determine number of segments
-            num_segments = len(waypoints) - 1
-            if is_loop:
-                num_segments = len(waypoints)  # Include segment from last back to first
-
-            for i in range(num_segments):
-                # Current waypoint
-                start_loc = carla.Location(
-                    x=float(waypoints[i]['x']),
-                    y=float(waypoints[i]['y']),
-                    z=float(waypoints[i]['z'])
-                )
-
-                # Next waypoint (wrap around for loop routes)
-                next_idx = (i + 1) % len(waypoints)
-                end_loc = carla.Location(
-                    x=float(waypoints[next_idx]['x']),
-                    y=float(waypoints[next_idx]['y']),
-                    z=float(waypoints[next_idx]['z'])
-                )
-
-                # Use GlobalRoutePlanner to find the route between waypoints
-                # This respects road topology, lanes, and intersections
-                segment_route = grp.trace_route(start_loc, end_loc)
-
-                # Add segment to complete plan
-                if i == 0:
-                    # First segment: add all waypoints
-                    complete_plan.extend(segment_route)
-                else:
-                    # Subsequent segments: skip first waypoint to avoid duplicates
-                    complete_plan.extend(segment_route[1:])
-
-            # Set the global plan for the agent
-            if len(complete_plan) >= 2:
-                self.vehicle_agent.set_global_plan(complete_plan, clean_queue=True)
-                loop_info = " (LOOP)" if is_loop else ""
-                logger.info(
-                    f"Vehicle '{self.name}' configured with route: {len(waypoints)} waypoints "
-                    f"expanded to {len(complete_plan)} road waypoints following topology{loop_info}"
-                )
-            else:
-                logger.warning(f"Vehicle '{self.name}' route planning failed. Using autopilot.")
-                self.use_auto_pilot = True
-
-        elif mode == 'disabled':
-            # Explicitly disabled route, use autopilot
-            self.use_auto_pilot = True
-            self.vehicle_agent = BasicAgent(self.carla_actor)
-        else:
-            logger.warning(f"Unknown route mode '{mode}' for vehicle '{self.name}'. Using autopilot.")
-            self.use_auto_pilot = True
-            self.vehicle_agent = BasicAgent(self.carla_actor)
+        plan = []
+        for index, (start, end) in enumerate(pairwise(locations)):
+            segment = planner.trace_route(start, end)
+            if not segment:
+                raise ValueError(f"Vehicle {self.name!r} has no route for segment {index + 1}")
+            plan.extend(segment[1:] if plan else segment)
+        if len(plan) < 2:
+            raise ValueError(f"Vehicle {self.name!r} has no drivable route")
+        self.vehicle_agent.set_global_plan(plan, clean_queue=True)
+        if route.get('loop'):
+            self._loop_plan = plan
+        logger.info("Vehicle '%s' configured with route: %d waypoints expanded to %d road waypoints%s",
+                    self.name, len(route['waypoints']), len(plan), " (LOOP)" if self._loop_plan else "")
 
     def get_save_dir(self):
         return self.save_dir
@@ -235,11 +154,6 @@ class Vehicle(Actor):
 
         if self.first_tick:
             self.save_vehicle_info()
-            with open('{}/vehicle_status.csv'.format(self.save_dir), 'w', encoding='utf-8') as csv_file:
-                writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
-                if self.first_tick:
-                    writer.writeheader()
-                    self.first_tick = False
 
         # Save vehicle status to csv file
         try:
@@ -251,9 +165,11 @@ class Vehicle(Actor):
             csv_line.update(self.get_transform().to_dict())
             csv_line.update(self.vehicle_control_to_dict(self.get_control()))
 
-            with open('{}/vehicle_status.csv'.format(self.save_dir), 'a', encoding='utf-8') as csv_file:
-                writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
-                writer.writerow(csv_line)
+            result = safe_append_to_csv(os.path.join(self.save_dir, 'vehicle_status.csv'),
+                                        fieldnames, csv_line, self.first_tick, __name__)
+            if not result['success']:
+                raise OSError(f"{self.name} frame {frame_id}: {result['error']}")
+            self.first_tick = False
 
             if debug:
                 logger.debug(f"Vehicle status recorded: uid={self.uid} name={self.name}")
@@ -403,7 +319,8 @@ class Vehicle(Actor):
 
         # Then execute normal control
         if self.route_config is not None and not self.use_auto_pilot:
-            # Using agent-based route following
+            if self._loop_plan and self.vehicle_agent.done():
+                self.vehicle_agent.set_global_plan(self._loop_plan)
             control = self.vehicle_agent.run_step()
             self.carla_actor.apply_control(control)
         else:

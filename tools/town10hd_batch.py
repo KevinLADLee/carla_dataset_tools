@@ -135,7 +135,7 @@ def audit_stream_clocks(run):
     with (run / "master_index.csv").open(newline="") as stream:
         master = {int(row["frame"]): float(row["timestamp"]) for row in csv.DictReader(stream)}
     summary = {}
-    config = ConfigManager().load_config(run / "capture.yaml")
+    config = ConfigManager().load_recording(run)
     ego = next(actor for actor in config["actors"] if actor["name"] == "ego_vehicle")
     for sensor in ego["sensors"]:
         name = sensor["name"]

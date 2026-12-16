@@ -4,12 +4,10 @@ import random
 import warnings
 import logging
 from enum import Enum
-from pathlib import Path
-import yaml
 
 import carla
 
-from param import RAW_DATA_PATH, ROOT_PATH
+from config.config_manager import ConfigManager
 from core.geometry import *
 from core.transform import transform_to_carla_transform
 
@@ -100,7 +98,7 @@ class Node(object):
             Save information from the actor
         """
         # Fixed condition: check if node type is one of SENSOR, VEHICLE, or WORLD
-        if self.get_node_type() in (NodeType.SENSOR, NodeType.VEHICLE, NodeType.WORLD):
+        if self.get_node_type() in (NodeType.SENSOR, NodeType.VEHICLE, NodeType.WORLD, NodeType.INFRASTRUCTURE):
             return self._actor.save_to_disk(frame_id, timestamp, True)
 
 
@@ -123,7 +121,7 @@ def get_name_from_json(json_info, name_set: set):
     return name
 
 
-def create_spawn_point(x, y, z, roll, pitch, yaw):
+def create_spawn_point(x=0., y=0., z=0., roll=0., pitch=0., yaw=0.):
     return transform_to_carla_transform(Transform(Location(x, y, z), Rotation(roll=roll, pitch=pitch, yaw=yaw)))
 
 
@@ -294,19 +292,12 @@ class ActorFactory(object):
         return other_vehicle_nodes
 
     def create_infrastructure_node(self, actor_info):
-        infrastructure_name = get_name_from_json(actor_info, self.v2x_layer_name_set)
+        infrastructure_name = get_name_from_json(actor_info.copy(), self.v2x_layer_name_set)
         spawn_point = actor_info["spawn_point"]
         if type(spawn_point) is int:
             transform = self.spawn_points[spawn_point]
         else:
-            transform = create_spawn_point(
-                spawn_point.pop("x", 0.0),
-                spawn_point.pop("y", 0.0),
-                spawn_point.pop("z", 0.0),
-                0,
-                0,
-                0,
-            )
+            transform = create_spawn_point(**spawn_point)
 
         # Validate sensor configuration: Infrastructure does not support V2X CAM
         # V2X CAM sensors automatically generate messages based on vehicle dynamics
@@ -330,50 +321,12 @@ class ActorFactory(object):
         return infrastructure_node
 
     def _parse_route_config(self, route_info):
-        """
-        Parse route configuration from actor info
-
-        Args:
-            route_info: Route configuration dictionary
-
-        Returns:
-            Parsed route configuration dictionary
-        """
-        route_config = {}
-
-        # Check if loading from file
-        if "from_file" in route_info:
-            route_file = Path(route_info["from_file"])
-            # Match the route directory used by ConfigManager.
-            if not route_file.is_absolute():
-                route_file = Path(ROOT_PATH) / "routes" / route_file
-
-            try:
-                with open(route_file, 'r', encoding='utf-8') as f:
-                    route_data = yaml.safe_load(f)
-                    # Use waypoints and mode from file
-                    route_config['waypoints'] = route_data.get('waypoints', [])
-                    route_config['mode'] = route_data.get('mode', 'strict')
-                    route_config['loop'] = route_data.get('loop', False)
-                    logger.info(f"Loaded route from file: {route_file} ({len(route_config['waypoints'])} waypoints)")
-            except Exception as e:
-                warnings.warn(f"Failed to load route from {route_file}: {e}")
-                return None
-        else:
-            # Use directly specified waypoints
-            route_config['waypoints'] = route_info.get('waypoints', [])
-            route_config['mode'] = route_info.get('mode', 'strict')
-            route_config['loop'] = route_info.get('loop', False)
-
-        if 'speed_kmh' in route_info:
-            route_config['speed_kmh'] = route_info['speed_kmh']
-
-        # Validate minimum requirements
-        if len(route_config.get('waypoints', [])) < 2:
-            warnings.warn("Route must have at least 2 waypoints. Ignoring route.")
+        """A disabled route uses Traffic Manager, just like a vehicle without a route."""
+        map_name = self.world.get_map().name if 'from_file' in route_info else None
+        route = ConfigManager().resolve_route(route_info, map_name=map_name)
+        if route.get('mode') == 'disabled':
             return None
-
-        return route_config
+        return {'mode': 'strict', 'loop': False, **route}
 
     def create_sensor_node(self, sensor_info: dict, parent_actor: PseudoActor, sensor_name_set: set):
         cmd = self.create_sensor_spawn_command(sensor_info, parent_actor.name)
@@ -383,8 +336,7 @@ class ActorFactory(object):
         if parent_actor.get_carla_actor() is not None:
             carla_actor = self.world.spawn_actor(blueprint, sensor_transform, parent_actor.get_carla_actor())
         else:
-            sensor_location = parent_actor.get_carla_transform().transform(sensor_transform.location)
-            sensor_transform = carla.Transform(sensor_location, sensor_transform.rotation)
+            sensor_transform = parent_actor.sensor_world_transform(sensor_transform)
             carla_actor = self.world.spawn_actor(blueprint, sensor_transform)
 
         sensor = self.create_sensor_object(cmd, carla_actor, parent_actor)

@@ -15,7 +15,12 @@ from core.transform import carla_transform_to_transform
 CARLA_IMAGE_CHANNELS = 4  # BGRA format: Blue, Green, Red, Alpha
 CARLA_IMAGE_DTYPE = 'uint8'  # Standard CARLA image data type
 IMAGE_FRAME_ID_FORMAT = '{:0>10d}'  # Format for frame ID in filenames
-DEGREES_TO_RADIANS = math.pi / 180.0  # Conversion factor from degrees to radians
+# Optical axes (right, down, forward) in the camera body's forward, left, up frame.
+OPTICAL_TO_BODY = transforms3d.quaternions.mat2quat(np.array([
+    [0, 0, 1],
+    [-1, 0, 0],
+    [0, -1, 0],
+]))
 
 
 class CameraBase(Sensor):
@@ -121,12 +126,7 @@ class CameraBase(Sensor):
     @staticmethod
     def convert_pose(c_trans) -> Transform:
         trans = carla_transform_to_transform(c_trans)
-        quat = trans.rotation.get_quaternion()
-        quat_swap = transforms3d.quaternions.mat2quat(np.matrix(
-                      [[0, 0, 1],
-                       [-1, 0, 0],
-                       [0, -1, 0]]))
-        quat_camera = transforms3d.quaternions.qmult(quat, quat_swap)
+        quat_camera = transforms3d.quaternions.qmult(trans.rotation.get_quaternion(), OPTICAL_TO_BODY)
         roll, pitch, yaw = transforms3d.euler.quat2euler(quat_camera)
         return Transform(trans.location, Rotation(roll=math.degrees(roll),
                                                   pitch=math.degrees(pitch),

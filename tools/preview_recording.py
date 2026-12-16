@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 from core.instances import instance_ids
-from core.recording_index import at_frame, discover_recordings, indexed, inside, table
+from core.recording_index import at_frame, committed_limit, discover_recordings, indexed, inside, table
 
 if __package__:
     from . import _preview_layout as layout
@@ -39,8 +39,9 @@ SPATIAL = {'hss_lidar', 'ray_cast', 'ray_cast_semantic', 'radar'}
 
 
 class Stream:
-    def __init__(self, rig, name, kind):
+    def __init__(self, rig, name, kind, limit=None):
         self.folder = inside(rig, name)
+        self.limit = limit
         self.name = name
         self.kind = kind
 
@@ -64,7 +65,7 @@ class Stream:
             return np.column_stack([vertices[k] for k in ('x', 'y', 'z')])
         if self.kind in ('imu', 'gnss'):
             if getattr(self, '_table_path', None) != path:
-                self._records = indexed(path)
+                self._records = indexed(path, self.limit)
                 self._table_path = path
             return at_frame(self._records, int(index['frame']), float(index['timestamp']), self.name)
         if self.kind in ('v2x', 'v2x_custom'):
@@ -105,7 +106,8 @@ class Recording:
         self.meta = json.loads((self.root / 'dataset_info.json').read_text())
         if self.meta.get('status', 'complete') not in ('complete', 'partial'):
             raise ValueError(f"Cannot preview a run with status {self.meta.get('status')!r}")
-        self.frames = table(self.root / 'master_index.csv')
+        limit = committed_limit(self.root, self.meta)
+        self.frames = table(self.root / 'master_index.csv', limit)
         if not self.frames:
             raise ValueError('No committed frames in master_index.csv')
         self.times = [float(row['timestamp']) for row in self.frames]
@@ -132,7 +134,7 @@ class Recording:
                                    next(iter(rest), None))
         if first and first == second:
             raise ValueError('Choose distinct primary and secondary sensors')
-        self.streams = [Stream(rig, n, sensors[n]) for n in (first, second) if n]
+        self.streams = [Stream(rig, n, sensors[n], limit) for n in (first, second) if n]
         self.ipm = None
         lenses = [Stream(rig, k.rsplit('/', 1)[-1], 'rt_lens') for k, s in self.meta['sensors'].items()
                   if s['parent'] == self.actor and s['type'] == 'sensor.camera.rt_lens'
@@ -149,12 +151,12 @@ class Recording:
                 self.ipm = SurroundIPM(lenses, vehicle['footprint_xy_m'])
                 self.streams = lenses
                 for lens in lenses:
-                    poses = indexed(lens.folder / 'poses.csv')
+                    poses = indexed(lens.folder / 'poses.csv', limit)
                     for frame, ts in zip(ids, self.times):
                         at_frame(poses, frame, ts, lens.name)
-        self.indices = indexed(rig / 'sensor_index.csv') if self.streams else {}
+        self.indices = indexed(rig / 'sensor_index.csv', limit) if self.streams else {}
         status_path = rig / 'vehicle_status.csv'
-        self.status = indexed(status_path) if status_path.exists() else {}
+        self.status = indexed(status_path, limit) if status_path.exists() else {}
         if not self.streams and not self.status:
             raise ValueError(f'No visualizable sensors or vehicle states for {self.actor}')
         self.track = np.array([(float(r['x']), float(r['y'])) if (r := self.status.get(f)) else (np.nan, np.nan)

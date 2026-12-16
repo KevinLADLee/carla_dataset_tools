@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from config.config_manager import ConfigManager, ConfigValidationError
+from core.index_checkpoint import verify_checkpoint
 from tests.sensor_acceptance_cameras import CAMERA_TYPES, validate_camera
 from tests.sensor_acceptance_nonvisual import NONVISUAL_TYPES, validate_nonvisual
 
@@ -63,6 +64,8 @@ def validate_recording(directory, config):
           'Update acceptance checks when registering a new sensor writer')
     check(manifest.get('status') == 'complete' and manifest.get('failure_reason') is None,
           f'{directory}: incomplete run ({manifest.get("status")}, {manifest.get("failure_reason")})')
+    if 'index_checkpoint' in manifest:
+        verify_checkpoint(directory, manifest)
     check(manifest.get('client_version') == manifest.get('server_version') == '1.0',
           f'{directory}: expected CARLA 1.0 client and server')
     archived = directory / 'capture.yaml'
@@ -166,7 +169,7 @@ def main():
     args = parser.parse_args()
     try:
         path = args.config or args.recording / 'capture.yaml'
-        config = ConfigManager().load_config(path)
+        config = ConfigManager().load_recording(args.recording)
         metadata = json.loads((args.recording / 'dataset_info.json').read_text())
         if metadata.get('config_sha256'):
             check(hashlib.sha256(path.read_bytes()).hexdigest() == metadata['config_sha256'],

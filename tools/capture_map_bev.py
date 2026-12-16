@@ -39,6 +39,9 @@ import carla
 import cv2 as cv
 import numpy as np
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from param import FRAME_TIMEOUT_SECONDS
+
 # Setup logging
 logging.basicConfig(
     level=logging.INFO,
@@ -47,9 +50,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Constants
-SENSOR_QUEUE_TIMEOUT = 10.0  # Timeout for sensor data capture
 CARLA_IMAGE_CHANNELS = 4  # BGRA format
-CARLA_IMAGE_DTYPE = 'uint8'
+
+
+def write_png(path, image):
+    if not cv.imwrite(str(path), image):
+        raise OSError(f'Failed to write image: {path}')
 
 
 class SynchronizedCameraGroup:
@@ -76,6 +82,7 @@ class SynchronizedCameraGroup:
         self.rotation = rotation
         self.resolution = resolution
         self.fov = fov
+        self.last_tile = None
 
         # Camera actors
         self.rgb_camera = None
@@ -158,69 +165,48 @@ class SynchronizedCameraGroup:
 
         logger.debug("All cameras spawned successfully")
 
+    def _read_image(self, name, stream, snapshot, deadline):
+        frame = snapshot.frame
+        while True:
+            try:
+                image = stream.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty as exc:
+                raise TimeoutError(f'{name}: timed out waiting for frame {frame}') from exc
+            if image.frame < frame:
+                continue
+            if image.frame != frame:
+                raise RuntimeError(f'{name}: expected frame {frame}, received {image.frame}')
+            if not math.isclose(image.timestamp, snapshot.timestamp.elapsed_seconds, abs_tol=1e-6, rel_tol=0):
+                raise RuntimeError(f'{name}: timestamp mismatch at frame {frame}')
+            if image.transform.location.distance(self.position) > 0.01:
+                raise RuntimeError(f'{name}: camera position mismatch at frame {frame}')
+            if (image.width, image.height) != (self.resolution, self.resolution):
+                raise RuntimeError(f'{name}: unexpected image dimensions at frame {frame}')
+            return image
+
     def capture_images(self, temp_dir: str) -> Tuple[str, str, str]:
-        """
-        Capture synchronized images from all cameras with deep copy and save to temp files.
+        """Read all three images from the exact world tick at the requested grid position."""
+        frame = self.world.tick(FRAME_TIMEOUT_SECONDS)
+        snapshot = self.world.get_snapshot()
+        if snapshot.frame != frame:
+            raise RuntimeError(f'World advanced during capture: expected {frame}, got {snapshot.frame}')
 
-        Args:
-            temp_dir: Temporary directory path to save captured images
+        deadline = time.monotonic() + FRAME_TIMEOUT_SECONDS
+        rgb = self._read_image('RGB', self.rgb_queue, snapshot, deadline)
+        depth = self._read_image('Depth', self.depth_queue, snapshot, deadline)
+        semantic = self._read_image('Semantic', self.semantic_queue, snapshot, deadline)
+        depth.convert(carla.ColorConverter.Raw)
+        semantic.convert(carla.ColorConverter.CityScapesPalette)
 
-        Returns:
-            Tuple of (rgb_path, depth_path, semantic_path) as file paths
-
-        Raises:
-            TimeoutError: If image capture times out
-        """
-        # Trigger world tick to generate sensor data
-        self.world.tick()
-
-        try:
-            # Wait for images from all cameras
-            rgb_data = self.rgb_queue.get(timeout=SENSOR_QUEUE_TIMEOUT)
-            depth_data = self.depth_queue.get(timeout=SENSOR_QUEUE_TIMEOUT)
-            semantic_data = self.semantic_queue.get(timeout=SENSOR_QUEUE_TIMEOUT)
-
-            # CRITICAL: Deep copy immediately to break CARLA memory references
-            # Convert RGB image and deep copy
-            rgb_array = np.frombuffer(rgb_data.raw_data, dtype=np.uint8)
-            rgb_image = rgb_array.reshape((rgb_data.height, rgb_data.width, CARLA_IMAGE_CHANNELS)).copy()
-
-            # Convert Depth image with Raw color converter
-            # Raw format encodes depth in RGB channels: (R + G*256 + B*256²) / (256³-1) * 1000
-            depth_data.convert(carla.ColorConverter.Raw)
-            depth_array = np.frombuffer(depth_data.raw_data, dtype=np.uint8)
-            depth_image = depth_array.reshape((depth_data.height, depth_data.width, CARLA_IMAGE_CHANNELS)).copy()
-
-            # Convert Semantic image with CityScapesPalette and deep copy
-            semantic_data.convert(carla.ColorConverter.CityScapesPalette)
-            semantic_array = np.frombuffer(semantic_data.raw_data, dtype=np.uint8)
-            semantic_image = semantic_array.reshape((semantic_data.height, semantic_data.width, CARLA_IMAGE_CHANNELS)).copy()
-
-            logger.debug(f"Images deep copied: RGB{rgb_image.shape}, Depth{depth_image.shape}, Semantic{semantic_image.shape}")
-
-            # Generate unique filenames based on position
-            position_key = f"{int(self.position.x)}_{int(self.position.y)}"
-            rgb_path = os.path.join(temp_dir, f"rgb_{position_key}.png")
-            depth_path = os.path.join(temp_dir, f"depth_{position_key}.png")
-            semantic_path = os.path.join(temp_dir, f"semantic_{position_key}.png")
-
-            # Save deep-copied arrays to temp files
-            cv.imwrite(rgb_path, rgb_image)
-            cv.imwrite(depth_path, depth_image)
-            cv.imwrite(semantic_path, semantic_image)
-
-            logger.debug(f"Images saved to temp files: {rgb_path}, {depth_path}, {semantic_path}")
-
-            # Explicitly release memory
-            del rgb_image, depth_image, semantic_image
-            del rgb_array, depth_array, semantic_array
-
-            return rgb_path, depth_path, semantic_path
-
-        except queue.Empty:
-            error_msg = f"Timeout waiting for camera data at position ({self.position.x:.1f}, {self.position.y:.1f})"
-            logger.error(error_msg)
-            raise TimeoutError(error_msg)
+        paths = []
+        for name, image in (('rgb', rgb), ('depth', depth), ('semantic', semantic)):
+            path = os.path.join(temp_dir, f'{name}_{frame}.png')
+            pixels = np.frombuffer(image.raw_data, dtype=np.uint8)
+            write_png(path, pixels.reshape(image.height, image.width, CARLA_IMAGE_CHANNELS))
+            paths.append(path)
+        self.last_tile = dict(frame=frame, timestamp=snapshot.timestamp.elapsed_seconds,
+                              x=self.position.x, y=self.position.y, z=self.position.z)
+        return tuple(paths)
 
     def _decode_depth_from_bgra(self, depth_bgra: np.ndarray) -> np.ndarray:
         """
@@ -290,18 +276,15 @@ class SynchronizedCameraGroup:
             if camera is not None:
                 try:
                     camera.stop()
+                except Exception as e:
+                    logger.warning(f"Failed to stop {name} camera: {e}")
+                try:
                     camera.destroy()
                     logger.debug(f"{name} camera destroyed")
                 except Exception as e:
                     logger.warning(f"Failed to destroy {name} camera: {e}")
 
-        # Clear queues
-        for q in [self.rgb_queue, self.depth_queue, self.semantic_queue]:
-            while not q.empty():
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    break
+        self.clear_queues()
 
 
 class MapBEVCapture:
@@ -323,29 +306,33 @@ class MapBEVCapture:
         """
         self.host = host
         self.port = port
-        self.map_name = map_name
 
         # Connect to CARLA
         logger.info(f"Connecting to CARLA server at {host}:{port}")
         self.client = carla.Client(host, port)
-        self.client.set_timeout(60.0)
+        self.client.set_timeout(FRAME_TIMEOUT_SECONDS)
+        self.world = self.client.get_world()
+        self.original_settings = self.world.get_settings()
 
         # Load map if specified
         if map_name:
             logger.info(f"Loading map: {map_name}")
             self.world = self.client.load_world(map_name)
-        else:
-            self.world = self.client.get_world()
-            self.map_name = self.world.get_map().name.split('/')[-1]
 
         self.carla_map = self.world.get_map()
+        self.map_name = self.carla_map.name.split('/')[-1]
         logger.info(f"Using map: {self.map_name}")
 
         # Enable synchronous mode for consistent captures
         settings = self.world.get_settings()
         settings.synchronous_mode = True
+        settings.no_rendering_mode = False
         settings.fixed_delta_seconds = 0.05  # 20 FPS
-        self.world.apply_settings(settings)
+        try:
+            self.world.apply_settings(settings)
+        except BaseException:
+            self.cleanup()
+            raise
         logger.info("Synchronous mode enabled")
 
     def calculate_map_bounds(self, margin: float = 50.0) -> Tuple[float, float, float, float]:
@@ -516,6 +503,9 @@ class MapBEVCapture:
         """
         logger.info(f"Starting capture of {len(grid_positions)} positions...")
 
+        if not grid_positions:
+            raise ValueError('Camera grid is empty')
+
         # Create temporary directory for captured images
         temp_dir = tempfile.mkdtemp(prefix="carla_overhead_")
         logger.info(f"Temporary directory created: {temp_dir}")
@@ -525,6 +515,7 @@ class MapBEVCapture:
             'depth_paths': [],
             'semantic_paths': [],
             'positions': [],
+            'tiles': [],
             'temp_dir': temp_dir
         }
 
@@ -539,45 +530,22 @@ class MapBEVCapture:
             camera_group.spawn_cameras()
             logger.info("Cameras spawned once for all positions")
 
-            # Wait for cameras to initialize
-            time.sleep(0.2)
-
             for idx, (x, y) in enumerate(grid_positions):
                 logger.info(f"Capturing position {idx + 1}/{len(grid_positions)}: ({x:.1f}, {y:.1f})")
-
-                try:
-                    # Move camera to new position using set_transform (KEY OPTIMIZATION)
-                    position = carla.Location(x=x, y=y, z=height)
-                    camera_group.set_transform(position)
-
-                    # Clear queues to remove old data from previous position
-                    cleared_count = camera_group.clear_queues()
-                    if cleared_count > 0:
-                        logger.debug(f"Cleared {cleared_count} old frames from queues")
-
-                    # Wait for position update and stabilization
-                    time.sleep(0.05)
-
-                    # Capture images and save to temp files
-                    rgb_path, depth_path, semantic_path = \
-                        camera_group.capture_images(temp_dir)
-
-                    # Store file paths
-                    captured_data['rgb_paths'].append(rgb_path)
-                    captured_data['depth_paths'].append(depth_path)
-                    captured_data['semantic_paths'].append(semantic_path)
-                    captured_data['positions'].append((x, y))
-
-                    logger.info(f"✓ Position {idx + 1} captured successfully")
-
-                except Exception as e:
-                    logger.error(f"✗ Failed to capture at position ({x:.1f}, {y:.1f}): {e}")
-                    # Add placeholder None paths to maintain grid structure
-                    captured_data['rgb_paths'].append(None)
-                    captured_data['depth_paths'].append(None)
-                    captured_data['semantic_paths'].append(None)
-                    captured_data['positions'].append((x, y))
-
+                position = carla.Location(x=x, y=y, z=height)
+                camera_group.set_transform(position)
+                # CARLA can publish the preceding pose for one camera on the move tick.
+                # Discard that complete tick, then check the pose of every captured image.
+                self.world.tick(FRAME_TIMEOUT_SECONDS)
+                rgb_path, depth_path, semantic_path = camera_group.capture_images(temp_dir)
+                captured_data['rgb_paths'].append(rgb_path)
+                captured_data['depth_paths'].append(depth_path)
+                captured_data['semantic_paths'].append(semantic_path)
+                captured_data['positions'].append((x, y))
+                captured_data['tiles'].append(camera_group.last_tile)
+        except BaseException:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise
         finally:
             # Destroy cameras once at the end (KEY OPTIMIZATION)
             camera_group.destroy()
@@ -603,31 +571,15 @@ class MapBEVCapture:
             Weight mask (height, width) with values 0.0-1.0
         """
         height, width = img_shape
-        weight = np.ones((height, width), dtype=np.float32)
-
-        # Calculate distance to nearest edge for each pixel
-        for y in range(height):
-            for x in range(width):
-                # Distance to each edge
-                dist_to_left = x
-                dist_to_right = width - 1 - x
-                dist_to_top = y
-                dist_to_bottom = height - 1 - y
-
-                # Minimum distance to any edge
-                dist_to_edge = min(dist_to_left, dist_to_right, dist_to_top, dist_to_bottom)
-
-                # Apply feather blending in the overlap region
-                if dist_to_edge < overlap_pixels:
-                    # Linear interpolation from 0 to 1
-                    alpha = dist_to_edge / overlap_pixels
-
-                    # Apply smooth transition using tanh for softness
-                    # This creates a smoother S-curve than linear
-                    alpha = (np.tanh((alpha - 0.5) / sharpness) + 1) / 2
-                    weight[y, x] = alpha
-
-        return weight
+        if overlap_pixels <= 0:
+            return np.ones((height, width), dtype=np.float32)
+        # The same distance to the nearest border always gives the same weight.
+        y, x = np.ogrid[:height, :width]
+        edges = np.minimum(np.minimum(y, height - 1 - y), np.minimum(x, width - 1 - x))
+        distances = np.arange(overlap_pixels + 1) / overlap_pixels
+        weights = (np.tanh((distances - 0.5) / sharpness) + 1) / 2
+        weights[-1] = 1.0
+        return weights.astype(np.float32)[np.minimum(edges, overlap_pixels)]
 
     def stitch_images(self, image_paths: List[str], grid_positions: List[Tuple[float, float]],
                      bounds: Tuple[float, float, float, float], coverage_width: float,
@@ -646,7 +598,7 @@ class MapBEVCapture:
             step: Grid step size
             resolution: Camera resolution
             overlap: Overlap ratio between cameras (default: 0.15)
-            categorical: Preserve the exact source class color in overlaps.
+            categorical: Keep exact source pixels for encoded depth or semantic classes.
 
         Returns:
             Stitched image as numpy array
@@ -681,7 +633,7 @@ class MapBEVCapture:
 
         # Calculate overlap in pixels
         overlap_pixels = int(coverage_width * overlap * pixels_per_meter)
-        method = "source class selection" if categorical else "feather blending"
+        method = "source pixel selection" if categorical else "feather blending"
         logger.info("Using %s with %d pixel overlap", method, overlap_pixels)
 
         shape = (output_height, output_width, channels) if channels > 1 else (output_height, output_width)
@@ -689,7 +641,7 @@ class MapBEVCapture:
         # A tile border can have zero weight and still contain a valid class.
         weight_map = np.full(shape[:2], -1.0 if categorical else 0.0, dtype=np.float32)
 
-        for img_path, (cam_x, cam_y) in zip(image_paths, grid_positions):
+        for img_path, (cam_x, cam_y) in zip(image_paths, grid_positions, strict=True):
             if img_path is None:
                 logger.warning(f"Skipping None image at ({cam_x:.1f}, {cam_y:.1f})")
                 continue
@@ -697,8 +649,7 @@ class MapBEVCapture:
             # Load image from file
             img = cv.imread(img_path, cv.IMREAD_UNCHANGED)
             if img is None:
-                logger.warning(f"Failed to load image from {img_path}")
-                continue
+                raise OSError(f"Failed to load image from {img_path}")
 
             # Calculate pixel position in output image
             # CRITICAL: In overhead view (pitch=-90°), CARLA axes map to image axes as:
@@ -784,6 +735,8 @@ class MapBEVCapture:
                     destination[take] = src_region[take]
                     weights[take] = weight_roi[take]
                 else:
+                    # The tanh mask rounds to zero on tile borders, including at the map edge.
+                    weight_roi = np.maximum(weight_roi, 1e-6)
                     pixel_weights = weight_roi[..., np.newaxis] if channels > 1 else weight_roi
                     destination += src_region.astype(np.float32) * pixel_weights
                     weights += weight_roi
@@ -791,8 +744,7 @@ class MapBEVCapture:
                 logger.debug(f"Blended image at ({cam_x:.1f}, {cam_y:.1f}): dst[{dst_y1}:{dst_y2}, {dst_x1}:{dst_x2}]")
 
             except Exception as e:
-                logger.error(f"Failed to blend image at ({cam_x:.1f}, {cam_y:.1f}): {e}")
-                logger.error(f"  src: [{src_y1}:{src_y2}, {src_x1}:{src_x2}], dst: [{dst_y1}:{dst_y2}, {dst_x1}:{dst_x2}]")
+                raise RuntimeError(f"Failed to blend image at ({cam_x:.1f}, {cam_y:.1f})") from e
 
             finally:
                 # Release image memory after processing this tile
@@ -805,10 +757,9 @@ class MapBEVCapture:
         logger.info("Normalizing weighted accumulation...")
         weight_map[weight_map == 0] = 1  # Avoid division by zero
 
-        if channels > 1:
-            stitched = (canvas / weight_map[..., np.newaxis]).astype(np.uint8)
-        else:
-            stitched = (canvas / weight_map).astype(np.uint8)
+        canvas /= weight_map[..., np.newaxis] if channels > 1 else weight_map
+        np.rint(canvas, out=canvas)
+        stitched = canvas.astype(np.uint8)
 
         logger.info("Image stitching with feather blending completed")
         return stitched
@@ -838,16 +789,16 @@ class MapBEVCapture:
 
         logger.info(f"Saving RGB image to {rgb_path}")
         # RGB image is in BGRA format, OpenCV saves as-is
-        cv.imwrite(rgb_path, rgb_stitched)
+        write_png(rgb_path, rgb_stitched)
 
         logger.info(f"Saving Depth image to {depth_path}")
-        cv.imwrite(depth_path, depth_stitched)
+        write_png(depth_path, depth_stitched)
 
         logger.info(f"Saving Normalized Depth image to {depth_normalized_path}")
-        cv.imwrite(depth_normalized_path, depth_normalized_stitched)
+        write_png(depth_normalized_path, depth_normalized_stitched)
 
         logger.info(f"Saving Semantic image to {semantic_path}")
-        cv.imwrite(semantic_path, semantic_stitched)
+        write_png(semantic_path, semantic_stitched)
 
         # Save metadata
         metadata_path = os.path.join(output_path, "metadata.json")
@@ -862,10 +813,8 @@ class MapBEVCapture:
         """Restore CARLA settings and cleanup."""
         logger.info("Restoring CARLA settings...")
         try:
-            settings = self.world.get_settings()
-            settings.synchronous_mode = False
-            self.world.apply_settings(settings)
-            logger.info("Synchronous mode disabled")
+            self.world.apply_settings(self.original_settings)
+            logger.info("Original world settings restored")
         except Exception as e:
             logger.warning(f"Failed to restore settings: {e}")
 
@@ -898,7 +847,7 @@ Examples:
     parser.add_argument('--output', required=True,
                        help='Output directory path (required)')
     parser.add_argument('--height', type=float, default=120.0,
-                       help='Camera height in meters (default: 150)')
+                       help='Camera height in meters (default: 120)')
     parser.add_argument('--fov', type=float, default=60.0,
                        help='Camera field of view in degrees (default: 60, lower FOV reduces distortion)')
     parser.add_argument('--overlap', type=float, default=0.15,
@@ -987,7 +936,8 @@ Examples:
         logger.info("Stitching Depth images...")
         depth_stitched = capture.stitch_images(
             captured_data['depth_paths'], grid_positions, bounds,
-            coverage_width, step, args.resolution, args.overlap
+            # A raw depth pixel encodes one 24-bit value. Keep it paired with its semantic tile.
+            coverage_width, step, args.resolution, args.overlap, categorical=True
         )
 
         logger.info("Stitching Semantic images...")
@@ -1024,7 +974,8 @@ Examples:
             'grid_info': {
                 'num_positions': len(grid_positions),
                 'coverage_width': coverage_width,
-                'step_size': step
+                'step_size': step,
+                'tiles': captured_data['tiles']
             },
             'output_dimensions': {
                 'rgb': {'width': rgb_final.shape[1], 'height': rgb_final.shape[0]},

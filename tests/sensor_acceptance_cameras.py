@@ -117,6 +117,11 @@ def validate_camera(sensor_type, sensor_dir: Path, row: dict, sensor_name: str):
     if is_dvs:
         if meta['image_size'] != [width, height]:
             raise ValueError(f'{directory}: DVS dimensions differ between blueprint and metadata')
+        # Early 1.0 recordings contain only body-frame poses and no DVS calibration.
+        if 'pose_axes' in meta or 'camera_info' in meta or (directory / 'camera_info.csv').exists():
+            if meta.get('pose_axes') != 'x_right_y_down_z_forward' or 'camera_info' not in meta:
+                raise ValueError(f'{directory}: incomplete DVS optical calibration')
+            _check_intrinsics(directory, attrs, meta['camera_info'], lens=False)
         count = _check_dvs(primary, width, height, float(row['timestamp']))
         if sensor_name + '_event_count' in row and int(row[sensor_name + '_event_count']) != count:
             raise ValueError(f'{primary}: event count differs from index')

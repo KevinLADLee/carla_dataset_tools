@@ -8,13 +8,15 @@
 
 正式实景使用 Epic 离屏渲染。光追鱼眼使用 `sensor.camera.rt_lens`，每像素默认 64 次采样，移动平台开启降噪，采用 AutomotiveHDR。自定义 YAML 可覆盖这些渲染属性。服务端需将每帧路径追踪的采样次数上限设为至少 64，并将 `carla.RTLens.SyncModeBlockingReadback` 设为 1。配对的 HSS 在 120° 视场内以 0.1° 角距扫描。验收逐帧检查镜头重投影和点云，测量图、类别图等模态按照各自原生编码验收。[服务启动命令](../AGENTS.md) · [官方光追镜头属性](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera)
 
+同步录制要求 `synchronous_mode: true`。慢速周期传感器的 `sensor_tick` 必须是世界步长的整数倍，且该倍数必须整除 `frame_step`。录制器用预热回调确定各路首个共同采样帧，忽略预热和未选中的帧。没有公共相位或回调队列溢出时，录制失败并保留失败原因。V2X 按事件接收，不参与周期相位计算。[混合采样复跑与边界](CARLA_1_0_REVIEW.md)
+
 ## 已接入的 15 种
 
 | 责任与入口 | 每种数据的标准 |
 | --- | --- |
 | 相机组，7 种 | 针孔 RGB、光追鱼眼 RGB、深度、语义分割、实例分割、光流、DVS。逐种列出原始通道、标定、正例、反例和物理参考。[相机验收表](SENSOR_CAMERAS.md) |
 | 点云、导航与通信组，8 种 | 旋转、语义和混合固态 LiDAR，Radar、IMU、GNSS、CAM 和自定义 V2X。逐种列出字段类型、单位、允许的空观测和场景判据。[非相机验收表](SENSOR_LIDAR_NAV_V2X.md) |
-| 采集与集成组 | 校验 YAML、运行结果和完整帧组；从归档配置遍历到实际字节。真实服务运行十个配置的设置检查与四组短录制；单独运行静态物理参考场景，以及 Town12 雨夜 200 帧样例。[全类型采集](../tests/smoke_sensor_profiles.py) · [物理参考场景](../tests/smoke_sensor_reference.py) · [离线验收器](../tests/validate_sensor_recording.py) |
+| 采集与集成组 | 校验 YAML、运行结果和完整帧组，从归档配置遍历到实际字节。真实服务检查 13 个配置并执行四组短录制，另测混合周期、静态物理参考场景和 Town12 雨夜 200 帧样例。[全类型采集](../tests/smoke_sensor_profiles.py) · [混合采样](../tests/smoke_multirate.py) · [物理参考场景](../tests/smoke_sensor_reference.py) · [离线验收器](../tests/validate_sensor_recording.py) |
 
 ### 通用通过条件
 

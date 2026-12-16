@@ -43,7 +43,7 @@ class V2XReceiver(Sensor):
                 # Earlier unsaved ticks include warm-up and intentionally skipped frames.
             try:
                 timeout = 0 if current else max(0.0, deadline - time.monotonic())
-                available = [self.queue.get(timeout=timeout)]
+                available = [self.next_measurement(timeout)]
             except queue.Empty:
                 break
 

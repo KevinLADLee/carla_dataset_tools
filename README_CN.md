@@ -8,9 +8,9 @@
 
 用于 [CARLA 仿真器](https://carla.org/) 的数据采集和标注工具。本工具包提供了高效的流水线,用于生成高质量的自动驾驶数据集,支持多种传感器类型和标准数据集格式。
 
-本分支支持 **CARLA 1.0**。十个内置配置覆盖三张地图。实机回归覆盖普通 RGB 与旋转 LiDAR，以及鱼眼 RGB 与混合固态 LiDAR 的同步录制。[验收标准与复跑命令](TODO.md)
+本分支只支持 **CARLA 1.0**。13 个内置配置覆盖四张地图。15 种传感器通过实录解码验收，包括鱼眼 RGB、混合固态 LiDAR 和 DVS。[验收标准与复跑命令](TODO.md)
 
-**⚠️ 重要提示**: 本工具生成的所有原始数据使用**右手坐标系**。
+车辆位姿和世界标签使用右手坐标系。相机位姿采用右、下、前的光学坐标轴，新录制的 DVS 也遵循此约定。路线文件和路侧单元的 `infrastructure_metadata.json` 使用 CARLA 原生坐标。[坐标核对与旧实录注意事项](docs/CARLA_1_0_REVIEW.md)
 
 🌟 本项目是 [**CarlaFLCAV**](https://github.com/SIAT-INVS/CarlaFLCAV) 项目的一部分。欢迎给我们点个 Star!
 
@@ -62,6 +62,27 @@ install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engin
 ```bash
 .venv/bin/python tests/smoke_recording.py --port 2000
 ```
+
+离线逐帧检查单段或批次时，运行 `.venv/bin/python tests/test_sensor_data_format.py --data-dir 路径 -v`。多种采样周期共用同一世界时钟的示例见[混合采样实录测试](tests/smoke_multirate.py)。
+
+长时采集默认每 200 个完整帧组提交一次索引。可在 YAML 中设置 `recording.index_segment_frames`。用 [RecordingReader](docs/RECORDING_READER.md) 按主体、传感器、绝对帧或仿真时间窗读取。参见[一小时采集配置](config/examples/long_capture.yaml)和[长时验收与中断恢复](docs/S1_CAPTURE.md)。
+
+### 生成、修改和核验采集任务
+
+只要配置时运行前两条。默认生成 Town12 雨夜、1 辆自车、5 辆背景车、前视 RGB 和车顶 LiDAR，按 20 Hz 录 10 秒。第三条另存 5 秒版本。需要实录时选择连续四个空闲端口，用下面的命令启动独占服务并核验原始数据。
+
+```sh
+.venv/bin/python tools/config_capture.py capture.yaml
+.venv/bin/python tools/config_validate.py capture.yaml
+.venv/bin/python tools/config_capture.py short.yaml --from-config capture.yaml --duration 5
+
+mkdir -p raw_data
+out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
+.venv/bin/python data_recorder.py --config capture.yaml --output-root "$out" --port 3470 --launch-server
+.venv/bin/python tools/verify_recording.py "$out"/record_* --config capture.yaml
+```
+
+离线核验输出 JSON。录制和核验均返回 0 且 `passed=true` 表示通过。检查已发布的 Town10HD 批次可用 `.venv/bin/python tools/verify_recording.py --batch 批次目录`。详见[复跑、错误定位与实测](docs/CAPTURE_HANDOFF.md)和[项目技能](.agents/skills/carla-dataset-capture/SKILL.md)。
 
 ---
 
@@ -132,6 +153,13 @@ install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engin
 - **`simple`** - 测试用最小配置
 - **`fisheye_hss`** — 在支持硬件光线追踪的 GPU 上同步录制三帧 640 × 480 鱼眼 RGB 和 128 线混合固态点云。
 - **`route_example`** - 演示车辆路线跟随功能
+- **`v2x_test`** - 车车及车路通信
+- **`bev`** - 地图俯视相机
+- **`cosmos`** - 前视 RGB 和语义分割
+- **`full_sensors_test`** - 单车 12 路同步观测
+- **`surround_demo`** - 六路鱼眼、HSS 和俯拍参考
+- **`pedestrian_crossing`** - 静止自车与过街行人
+- **`pedestrian_occlusion`** - 移动自车、背景车与过街行人
 
 ```bash
 # 列出可用配置文件

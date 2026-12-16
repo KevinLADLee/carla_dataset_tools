@@ -1,18 +1,17 @@
 #!/usr/bin/python3
 
 import logging
-import numpy as np
-import carla
 
-from recorder.sensor import Sensor
+import numpy as np
+
+from recorder.camera import CameraBase
 
 # Get logger instance
 logger = logging.getLogger(__name__)
 
 
-class DVSCamera(Sensor):
-    def __init__(self, uid, name: str, base_save_dir: str, parent, carla_actor: carla.Sensor):
-        super().__init__(uid, name, base_save_dir, parent, carla_actor)
+class DVSCamera(CameraBase):
+    """Use the pinhole camera calibration and optical pose for event pixels."""
 
     def save_to_disk_impl(self, save_dir, sensor_data) -> dict:
         """
@@ -58,12 +57,11 @@ class DVSCamera(Sensor):
 
     def _save_metadata(self, save_dir, sensor_data):
         """Save DVS camera metadata"""
-        import json
-
         metadata = {
             'sensor_type': 'sensor.camera.dvs',
             'attributes': dict(self.carla_actor.attributes),
             'data_format': 'npy',
+            'pose_axes': 'x_right_y_down_z_forward',
             'image_size': [sensor_data.width, sensor_data.height],
             'array_structure': {
                 'description': 'NumPy structured array with DVS events',
@@ -81,4 +79,4 @@ class DVSCamera(Sensor):
             ]
         }
 
-        self.save_sensor_metadata(save_dir, additional_metadata=metadata)
+        self.save_camera_info(save_dir, metadata)

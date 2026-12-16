@@ -1,6 +1,7 @@
 """Frame-keyed access to committed CARLA recording indices."""
 
 import csv
+from itertools import islice
 import json
 import math
 import os
@@ -9,16 +10,27 @@ from pathlib import Path
 import cv2
 
 from core.instances import instance_ids
+from core.index_checkpoint import verify_checkpoint
 
 
-def table(path):
-    with path.open(encoding='utf-8', newline='') as stream:
-        return list(csv.DictReader(stream))
+def committed_limit(root, manifest):
+    """Never let a partial capture expose extra rows left by the last writer."""
+    if 'index_checkpoint' in manifest:
+        verify_checkpoint(root, manifest)
+    if manifest.get('status') in ('partial', 'running', 'failed'):
+        return manifest.get('complete_frame_groups')
+    return None
 
 
-def indexed(path):
+def table(path, limit=None):
+    with path.open('rb') as stream:
+        rows = csv.DictReader(line.decode('utf-8') for line in stream)
+        return list(islice(rows, limit))
+
+
+def indexed(path, limit=None):
     result = {}
-    for row in table(path):
+    for row in table(path, limit):
         frame = int(row['frame'])
         if frame in result:
             raise ValueError(f'Duplicate frame {frame} in {path}')
@@ -104,6 +116,8 @@ class LabelFrames:
 
     def __init__(self, root, actor, sensors, *, world=False):
         self.root = Path(root).resolve()
+        manifest = json.loads((self.root / 'dataset_info.json').read_text())
+        limit = committed_limit(self.root, manifest)
         rig = inside(self.root, actor)
         self.sensor_types = sensor_catalog(self.root).get(actor, {})
         self.directories = {}
@@ -112,11 +126,10 @@ class LabelFrames:
             if name not in self.sensor_types:
                 raise ValueError(f'Unknown sensor {actor}/{name}, available: {list(self.sensor_types)}')
             self.directories[name] = inside(rig, name)
-            self.poses[name] = indexed(self.directories[name] / 'poses.csv')
+            self.poses[name] = indexed(self.directories[name] / 'poses.csv', limit)
         self.actor = actor
-        self.index = indexed(rig / 'sensor_index.csv')
-        self.clock = {frame: float(row['timestamp']) for frame, row in indexed(self.root / 'master_index.csv').items()}
-        manifest = json.loads((self.root / 'dataset_info.json').read_text())
+        self.index = indexed(rig / 'sensor_index.csv', limit)
+        self.clock = {frame: float(row['timestamp']) for frame, row in indexed(self.root / 'master_index.csv', limit).items()}
         step = manifest.get('frame_step')
         previous, prev_time = None, -math.inf
         for frame, stamp in self.clock.items():
@@ -136,7 +149,7 @@ class LabelFrames:
             if len(indices) != 1:
                 raise ValueError(f'Expected one world objects index in {self.root}')
             self.world_dir = indices[0].parent
-            self.world = indexed(indices[0])
+            self.world = indexed(indices[0], limit)
 
     def read(self, frame):
         stamp = self.clock[frame]

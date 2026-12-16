@@ -10,6 +10,7 @@ traffic signs, and has different possible configurations. """
 
 import numpy as np
 import carla
+from networkx import NetworkXNoPath
 from recorder.agents.navigation.basic_agent import BasicAgent
 from recorder.agents.navigation.local_planner import RoadOption
 from recorder.agents.navigation.behavior_types import Cautious, Aggressive, Normal
@@ -98,34 +99,46 @@ class BehaviorAgent(BasicAgent):
             :param vehicle_list: list of all the nearby vehicles
         """
 
-        left_turn = waypoint.left_lane_marking.lane_change
-        right_turn = waypoint.right_lane_marking.lane_change
+        distance = max(self._behavior.min_proximity_threshold, self._speed_limit / 2)
+        behind, vehicle, _ = self._vehicle_obstacle_detected(
+            vehicle_list, distance, up_angle_th=180, low_angle_th=160)
+        if not behind or self._speed >= get_speed(vehicle):
+            return
 
-        left_wpt = waypoint.get_left_lane()
-        right_wpt = waypoint.get_right_lane()
+        for direction, offset, flag, marking, adjacent in (
+            ('right', 1, carla.LaneChange.Right, waypoint.right_lane_marking, waypoint.get_right_waypoint()),
+            ('left', -1, carla.LaneChange.Left, waypoint.left_lane_marking, waypoint.get_left_waypoint()),
+        ):
+            if not marking or not marking.lane_change & flag or adjacent is None:
+                continue
+            if waypoint.lane_id * adjacent.lane_id <= 0 or adjacent.lane_type != carla.LaneType.Driving:
+                continue
+            blocked, _, _ = self._vehicle_obstacle_detected(
+                vehicle_list, distance, up_angle_th=180, lane_offset=offset)
+            if not blocked and self._evade_tailgater(waypoint, direction):
+                return
 
-        behind_vehicle_state, behind_vehicle, _ = self._vehicle_obstacle_detected(vehicle_list, max(
-            self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=180, low_angle_th=160)
-        if behind_vehicle_state and self._speed < get_speed(behind_vehicle):
-            if (right_turn == carla.LaneChange.Right or right_turn ==
-                    carla.LaneChange.Both) and waypoint.lane_id * right_wpt.lane_id > 0 and right_wpt.lane_type == carla.LaneType.Driving:
-                new_vehicle_state, _, _ = self._vehicle_obstacle_detected(vehicle_list, max(
-                    self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=180, lane_offset=1)
-                if not new_vehicle_state:
-                    print("Tailgating, moving to the right!")
-                    end_waypoint = self._local_planner.target_waypoint
-                    self._behavior.tailgate_counter = 200
-                    self.set_destination(end_waypoint.transform.location,
-                                         right_wpt.transform.location)
-            elif left_turn == carla.LaneChange.Left and waypoint.lane_id * left_wpt.lane_id > 0 and left_wpt.lane_type == carla.LaneType.Driving:
-                new_vehicle_state, _, _ = self._vehicle_obstacle_detected(vehicle_list, max(
-                    self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=180, lane_offset=-1)
-                if not new_vehicle_state:
-                    print("Tailgating, moving to the left!")
-                    end_waypoint = self._local_planner.target_waypoint
-                    self._behavior.tailgate_counter = 200
-                    self.set_destination(end_waypoint.transform.location,
-                                         left_wpt.transform.location)
+    def _evade_tailgater(self, waypoint, direction):
+        """Follow the CARLA 1.0 lane-change maneuver, then resume toward the original destination."""
+        plan = self._local_planner.get_plan()
+        if not plan:
+            return False
+        destination = plan[-1][0]
+        speed = self._vehicle.get_velocity().length()
+        change = self._generate_lane_change_path(
+            waypoint, direction, distance_same_lane=0, distance_other_lane=max(3 * speed, 10),
+            lane_change_distance=max(2 * speed, 10), check=False, step_distance=self._sampling_resolution)
+        if not change:
+            return False
+        try:
+            continuation = self.trace_route(change[-1][0], destination)
+        except NetworkXNoPath:
+            return False
+        if not continuation:
+            return False
+        self.set_global_plan(change + continuation)
+        self._behavior.tailgate_counter = 200
+        return True
 
     def collision_and_car_avoid_manager(self, waypoint):
         """
@@ -286,7 +299,8 @@ class BehaviorAgent(BasicAgent):
                 control = self.car_following_manager(vehicle, distance)
 
         # 3: Intersection behavior
-        elif self._incoming_waypoint.is_junction and (self._incoming_direction in [RoadOption.LEFT, RoadOption.RIGHT]):
+        elif (self._incoming_waypoint is not None and self._incoming_waypoint.is_junction
+              and self._incoming_direction in (RoadOption.LEFT, RoadOption.RIGHT)):
             target_speed = min([
                 self._behavior.max_speed,
                 self._speed_limit - 5])

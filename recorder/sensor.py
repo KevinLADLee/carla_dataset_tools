@@ -19,7 +19,27 @@ from core.transform import Transform, carla_transform_to_transform
 logger = logging.getLogger(__name__)
 
 
+class _MeasurementQueue(queue.Queue):
+    """Measure depth at enqueue time, before a waiting writer can consume the item."""
+
+    def __init__(self, maxsize=0):
+        super().__init__(maxsize)
+        self._peak = 0
+
+    def _put(self, item):
+        # Queue.put already holds the queue mutex here, including for put_nowait.
+        super()._put(item)
+        self._peak = max(self._peak, self._qsize())
+
+    @property
+    def peak(self):
+        with self.mutex:
+            return self._peak
+
+
 class Sensor(Actor):
+    measurement_timeout = FRAME_TIMEOUT_SECONDS
+
     # Camera writers override this conversion to express poses in optical coordinates.
     convert_pose = staticmethod(carla_transform_to_transform)
 
@@ -35,11 +55,12 @@ class Sensor(Actor):
         super(Sensor, self).__init__(uid=uid, name=name, parent=parent, carla_actor=carla_actor)
         self.sensor_type = copy.deepcopy(self.get_type_id())
         self.save_dir = base_save_dir + '/{}'.format(name)
-        self.queue = queue.Queue()
+        self.queue = _MeasurementQueue()
+        self._warmup = None
+        self._schedule = None
+        self._overflow_frame = None
         weak_self = weakref.ref(self)
-        self.carla_actor.listen(lambda sensor_data: Sensor.data_callback(weak_self,
-                                                                         sensor_data,
-                                                                         self.queue))
+        self.carla_actor.listen(lambda data: Sensor.data_callback(weak_self, data))
 
         self.csv_fieldnames = ['frame',
                                'timestamp',
@@ -47,41 +68,48 @@ class Sensor(Actor):
                                'roll', 'pitch', 'yaw']
         self._first_frame = True
 
+    def begin_warmup(self):
+        """Only the native callback phase is needed while the vehicle settles."""
+        self._warmup = queue.Queue(maxsize=1)
+
+    def warmup_frame(self):
+        try:
+            return self._warmup.get(timeout=FRAME_TIMEOUT_SECONDS)
+        except queue.Empty as exc:
+            raise TimeoutError(f"{self.name}: no measurement during sensor warm-up") from exc
+
+    def begin_sampling(self, first_frame, step):
+        # Only the recorder drives ticks. Allow a short burst of same-tick events
+        # without ever blocking a CARLA worker thread or retaining skipped images.
+        self.queue = _MeasurementQueue(maxsize=8)
+        self._schedule = first_frame, step
+        self._warmup = None
+
     @staticmethod
-    def data_callback(weak_self, sensor_data, data_queue: queue.Queue):
-        """
-        Static callback method for CARLA sensor data.
+    def data_callback(weak_self, sensor_data):
+        sensor = weak_self()
+        if sensor is None:
+            return
+        warmup = sensor._warmup
+        if warmup is not None:
+            try:
+                warmup.put_nowait(sensor_data.frame)
+            except queue.Full:
+                pass  # The first observed frame already determines the phase.
+            return
+        if sensor._schedule is not None:
+            first, step = sensor._schedule
+            if sensor_data.frame < first or (sensor_data.frame - first) % step:
+                return
+        try:
+            sensor.queue.put_nowait(sensor_data)
+        except queue.Full:
+            sensor._overflow_frame = sensor_data.frame
 
-        This callback is registered with CARLA sensors via carla_actor.listen().
-        It receives sensor data asynchronously and puts it into a queue for
-        synchronous processing during save_to_disk().
-
-        For V2X sensors, provides additional logging of message counts to help
-        debug V2X communication. V2X sensors may receive multiple messages per
-        frame from different sources.
-
-        Uses weak reference to prevent circular references that could prevent
-        garbage collection.
-
-        Args:
-            weak_self: Weak reference to Sensor instance
-            sensor_data: CARLA sensor data object (type depends on sensor)
-            data_queue: Queue for storing sensor data for later processing
-        """
-        obj = weak_self()
-        if obj:
-            # Log V2X sensor callbacks with message count for debugging
-            # V2X sensors can receive multiple messages per frame from different sources
-            if 'v2x' in obj.get_type_id().lower():
-                msg_count = 0
-                try:
-                    if hasattr(sensor_data, 'get_message_count'):
-                        msg_count = sensor_data.get_message_count()
-                except:
-                    pass
-                logger.info(f"V2X callback triggered: sensor='{obj.name}', messages={msg_count}, frame={sensor_data.frame if hasattr(sensor_data, 'frame') else 'N/A'}")
-
-        data_queue.put(sensor_data)
+    def next_measurement(self, timeout):
+        if self._overflow_frame is not None:
+            raise RuntimeError(f"{self.name}: sensor queue overflow at frame {self._overflow_frame}")
+        return self.queue.get(timeout=timeout)
 
     def save_to_disk(self, frame_id, timestamp, debug=False):
         """
@@ -109,12 +137,12 @@ class Sensor(Actor):
             IOError: If data save fails
         """
         sensor_frame_id = None
-        deadline = time.monotonic() + FRAME_TIMEOUT_SECONDS
+        deadline = time.monotonic() + self.measurement_timeout
 
         while True:
             try:
                 # Get from queue with timeout to prevent permanent blocking
-                sensor_data = self.queue.get(timeout=max(0.0, deadline - time.monotonic()))
+                sensor_data = self.next_measurement(max(0.0, deadline - time.monotonic()))
                 sensor_frame_id = sensor_data.frame
 
                 # Drop old frames
@@ -140,18 +168,9 @@ class Sensor(Actor):
                 # Save data and get additional info (pass sensor_data for frame naming)
                 save_result = self.save_to_disk_impl(self.save_dir, sensor_data)
 
-                if not isinstance(save_result, dict):
-                    # Backward compatibility: if save_to_disk_impl returns bool
-                    success = save_result
-                    save_info = {}
-                else:
-                    success = save_result.get('success', False)
-                    save_info = save_result
-
-                if not success:
-                    error_msg = f"Sensor {self.name} failed to save frame {frame_id}"
-                    logger.error(error_msg)
-                    raise IOError(error_msg)
+                if not isinstance(save_result, dict) or not save_result.get('success') or not save_result.get('file'):
+                    detail = save_result.get('error', 'no saved observation') if isinstance(save_result, dict) else save_result
+                    raise OSError(f"Sensor {self.name} failed to save frame {frame_id}: {detail}")
 
                 # Save sensor pose
                 pose = self.convert_pose(sensor_data.transform)
@@ -168,7 +187,7 @@ class Sensor(Actor):
                 }
 
                 # Add sensor-specific info from save_to_disk_impl
-                result.update(save_info)
+                result.update(save_result)
 
                 if debug:
                     self.print_debug_info(sensor_data.frame, sensor_data)
@@ -183,14 +202,14 @@ class Sensor(Actor):
                 # 3. System I/O bottleneck preventing sensor data delivery
                 # 4. Synchronous mode timing issues
                 error_msg = (
-                    f"Sensor {self.name} timeout waiting for frame {frame_id} ({FRAME_TIMEOUT_SECONDS}s). "
+                    f"Sensor {self.name} timeout waiting for frame {frame_id} ({self.measurement_timeout}s). "
                     f"Last received frame: {sensor_frame_id}. "
                     f"Possible causes: CARLA running too slow, sensor stopped responding, or system I/O bottleneck."
                 )
                 logger.error(error_msg)
                 raise TimeoutError(error_msg)
 
-    def save_to_disk_impl(self, save_dir, sensor_data) -> bool:
+    def save_to_disk_impl(self, save_dir, sensor_data) -> dict:
         """
         Save sensor data implementation (to be overridden by subclasses)
 
@@ -199,7 +218,7 @@ class Sensor(Actor):
             sensor_data: Sensor data from CARLA (contains sensor_data.frame for file naming)
 
         Returns:
-            dict or bool: Save result
+            dict: Save result with success status and relative filename
         """
         raise NotImplementedError
 

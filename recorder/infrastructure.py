@@ -21,6 +21,8 @@ Limitations:
 import json
 import logging
 import carla
+from core.transform import carla_transform_to_transform, transform_to_carla_transform
+from core.geometry import Transform
 from recorder.actor import PseudoActor
 
 # Get logger instance
@@ -78,6 +80,13 @@ class Infrastructure(PseudoActor):
         """
         return self.carla_transform
 
+    def sensor_world_transform(self, relative):
+        """Compose the full mount pose because a virtual RSU cannot be a CARLA parent."""
+        parent = carla_transform_to_transform(self.carla_transform)
+        mount = carla_transform_to_transform(relative)
+        world = Transform.create_transform_from_matrix(parent.get_matrix() @ mount.get_matrix())
+        return transform_to_carla_transform(world)
+
     def get_carla_bbox(self):
         """
         Get infrastructure bounding box.
@@ -133,16 +142,13 @@ class Infrastructure(PseudoActor):
             - name: Infrastructure name
             - location: {x, y, z} coordinates in CARLA world
         """
+        if not self.v2x_custom_sensors:
+            return  # A stationary camera or LiDAR rig needs no transmitter.
         self._control_step_count += 1
 
         # Log every 10 calls to avoid log spam
         if self._control_step_count % 10 == 1:
             logger.info(f"Infrastructure '{self.name}' control_step called (count: {self._control_step_count})")
-
-        if not self.v2x_custom_sensors:
-            if self._control_step_count == 1:  # Only warn once
-                logger.warning(f"⚠️  Infrastructure '{self.name}' has no V2X sensors registered!")
-            return
 
         # Generate message
         message = self._generate_v2x_message()
@@ -240,6 +246,7 @@ class Infrastructure(PseudoActor):
             'carla_actor_id': None,  # Infrastructure is virtual, no CARLA actor
             'is_virtual': True,
             'uid': self.uid,
+            'coordinate_system': 'carla_world_left_handed',
             'location': {
                 'x': float(location.x),
                 'y': float(location.y),

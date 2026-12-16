@@ -208,7 +208,7 @@ def events_for(rows, name, camera):
 
 def analyze(root):
     run = Recording(root)
-    config = ConfigManager().load_config(run.root / "capture.yaml")
+    config = ConfigManager().load_recording(run.root)
     decoded = validate_recording(run.root, config)
     check(
         run.meta["map"].rsplit("/", 1)[-1] == "Town10HD_Opt" and run.ipm and len(run.streams) == 6,

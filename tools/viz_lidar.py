@@ -211,13 +211,13 @@ def create_3d_bbox(label: dict, calib: Optional[dict] = None) -> o3d.geometry.Or
         Open3D OrientedBoundingBox object in LiDAR coordinate system
     """
     h, w, l = label['dimensions']  # height, width, length
-    x, y, z = label['location']    # center location in camera coords
+    x, y, z = label['location']    # bottom center in rectified camera coordinates
     ry = label['rotation_y']       # rotation around Y-axis in camera coords
 
     # Create bounding box in camera coordinate system
     # KITTI camera: X right, Y down, Z forward
-    center_cam = np.array([x, y, z])
-    extent = np.array([l, w, h])  # Open3D uses [length, width, height]
+    center_cam = np.array([x, y - h / 2, z])
+    extent = np.array([l, h, w])  # Local length is X, height is Y, width is Z.
 
     # Create rotation matrix (rotation around Y-axis in camera coords)
     R_cam = np.array([
@@ -228,12 +228,10 @@ def create_3d_bbox(label: dict, calib: Optional[dict] = None) -> o3d.geometry.Or
 
     # Transform from camera coordinates to LiDAR coordinates
     if calib and 'Tr_velo_to_cam' in calib:
-        # Get the transformation matrix from velodyne to camera
-        Tr_velo_to_cam = calib['Tr_velo_to_cam']  # 3x4 matrix
-
-        # Create 4x4 homogeneous matrix
+        # KITTI labels live in the rectified camera frame.
         T_velo_to_cam = np.eye(4)
-        T_velo_to_cam[0:3, :] = Tr_velo_to_cam
+        rectification = calib.get('R0_rect', np.eye(3))
+        T_velo_to_cam[:3] = rectification @ calib['Tr_velo_to_cam']
 
         # Compute inverse transformation (camera to velodyne)
         T_cam_to_velo = np.linalg.inv(T_velo_to_cam)
@@ -243,8 +241,7 @@ def create_3d_bbox(label: dict, calib: Optional[dict] = None) -> o3d.geometry.Or
         center_lidar_h = T_cam_to_velo @ center_cam_h
         center_lidar = center_lidar_h[0:3]
 
-        # Transform rotation from camera to LiDAR
-        # R_lidar = R_cam_to_velo @ R_cam @ R_velo_to_cam
+        # Rotate each local box axis from the rectified camera frame into LiDAR.
         R_cam_to_velo = T_cam_to_velo[0:3, 0:3]
         R_lidar = R_cam_to_velo @ R_cam
     else:

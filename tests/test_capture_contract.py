@@ -65,9 +65,11 @@ class CaptureConfigTests(unittest.TestCase):
     def test_unknown_fields_and_duplicate_names_report_yaml_paths(self):
         bad_specs = [
             ('recording.frame_totla', lambda c: c['recording'].update(frame_totla=20)),
+            ('world_settings.synchronous_mode', lambda c: c['world_settings'].update(synchronous_mode=False)),
             ('actors[0].sensors[0].image_siz_x', lambda c: c['actors'][0]['sensors'][0].update(image_siz_x=80)),
             ('actors[0].sensors[1].name', lambda c: c['actors'][0]['sensors'][1].update(name='rgb_front')),
             ('actors[0].sensors[1].sensor_tick', lambda c: c['actors'][0]['sensors'][1].update(sensor_tick=0.1)),
+            ('actors[0].sensors[1].sensor_tick', lambda c: c['actors'][0]['sensors'][1].update(sensor_tick=0.075)),
         ]
         for path, mutate in bad_specs:
             with self.subTest(field=path):
@@ -79,6 +81,27 @@ class CaptureConfigTests(unittest.TestCase):
         self.config['recording']['frame_step'] = 4
         self.config['actors'][0]['sensors'][1]['sensor_tick'] = 0.1
         self.manager._validate_config(self.config, 'capture.yaml')
+
+    def test_duplicate_yaml_keys_fail_before_merge_but_templates_allow_overrides(self):
+        original = EXAMPLE.read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'request.yaml'
+            for key, source in (
+                ('frame_total', original.replace('frame_total: 200', 'frame_total: 1\n  "frame_total": 200')),
+                ('name', original.replace('name: rgb_front', 'name: lost\n        name: rgb_front')),
+                ('map', original.replace('map: Town12', 'map: Unknown\n  map: Town12')),
+            ):
+                path.write_text(source)
+                with self.subTest(key=key), self.assertRaises(ConfigValidationError) as ctx:
+                    self.manager.load_config(path)
+                self.assertIn(f"duplicate configuration key '{key}'", str(ctx.exception))
+                self.assertIn("line ", str(ctx.exception))
+                self.assertIsNone(self.manager.source_bytes)
+            path.write_text(original.replace('frame_total: 200', '<<: {frame_total: 1}\n  frame_total: 200'))
+            self.assertEqual(self.manager.load_config(path)['recording']['frame_total'], 200)
+            for profile in self.manager.list_profiles():
+                with self.subTest(profile=profile):
+                    self.manager.load_profile(profile)
 
     def test_committed_observation_counter_and_raw_index_reject_incomplete_group(self):
         with tempfile.TemporaryDirectory() as output:
@@ -124,3 +147,19 @@ class CaptureConfigTests(unittest.TestCase):
                 with self.subTest(frame=frame, timestamp=timestamp), self.assertRaises(ValueError):
                     index.collect_frame_info(frame, timestamp, {})
             self.assertEqual(len(index.master_index_data), 1)
+
+    def test_traffic_seed_controls_background_spawn_points_and_models(self):
+        world = Mock()
+        get_points = world.get_map.return_value.get_spawn_points
+        get_points.return_value = [carla.Transform(carla.Location(x=i)) for i in range(25)]
+        world.get_blueprint_library.return_value.filter.return_value = ['sedan', 'van', 'truck']
+
+        def plan(**recording):
+            tree = ActorTree(world, dict(actors=[], recording=recording, other_vehicles=dict(count=5)), 'example')
+            self.addCleanup(tree.destroy)
+            tree.prepare_spawn_commands()
+            return [(cmd['transform'].location.x, cmd['blueprint']) for cmd in tree.spawn_commands]
+
+        self.assertEqual(plan(), plan(seed=42))
+        self.assertEqual(plan(seed=0), plan(seed=0))
+        self.assertNotEqual(plan(seed=17), plan(seed=73))

@@ -63,11 +63,17 @@ def _table(path, fields, mtime, size):
         return result
 
 
-def _aggregate(path, fields, frame, timestamp):
-    stat = path.stat()
-    records = _table(path, ('frame', 'timestamp', *fields), stat.st_mtime_ns, stat.st_size)
-    _check(frame in records, f'missing frame {frame} in {path.name}')
-    record = records[frame]
+def _aggregate(path, fields, frame, timestamp, record=None):
+    columns = ('frame', 'timestamp', *fields)
+    if record is None:
+        stat = path.stat()
+        records = _table(path, columns, stat.st_mtime_ns, stat.st_size)
+        _check(frame in records, f'missing frame {frame} in {path.name}')
+        record = records[frame]
+    else:
+        # RecordingReader stops at the published prefix, even with a torn CSV suffix.
+        _check(tuple(record) == columns, f'unexpected columns in {path.name}')
+        _check(int(record['frame']) == frame, f'wrong frame in {path.name}')
     _clock(record['timestamp'], timestamp)
     return record
 
@@ -172,7 +178,7 @@ def verify_static_radar(rig_directory: Path, sensor_name: str):
             'fraction_within_tolerance': float(accurate.mean()), 'p95_error_mps': float(np.quantile(errors, 0.95))}
 
 
-def _v2x(sensor_type, path, frame, timestamp, expected_count):
+def _v2x(sensor_type, path, frame, timestamp, expected_count, aggregate=None):
     payload = json.loads(path.read_text(encoding='utf-8'))
     _check(type(payload['frame']) is int and payload['frame'] == frame, 'V2X frame mismatch')
     _clock(payload['timestamp'], timestamp)
@@ -206,14 +212,14 @@ def _v2x(sensor_type, path, frame, timestamp, expected_count):
             data = base64.b64decode(body, validate=True) if encoding == 'base64' else body.encode('utf-8')
             _check(len(data) <= 100, 'custom V2X payload exceeds CARLA 1.0 buffer')
     summary_file = 'v2x_summary.csv' if sensor_type == CAM else 'v2x_custom_summary.csv'
-    summary = _aggregate(path.parent / summary_file, ['message_count', *POWER_FIELDS], frame, timestamp)
+    summary = _aggregate(path.parent / summary_file, ['message_count', *POWER_FIELDS], frame, timestamp, aggregate)
     _check(int(summary['message_count']) == len(messages), 'V2X summary count mismatch')
     stats = (sum(powers) / len(powers), min(powers), max(powers)) if powers else (0., 0., 0.)
     for key, value in zip(POWER_FIELDS, stats):
         _check(math.isclose(_finite(summary[key], key), value, rel_tol=0, abs_tol=1e-5), f'V2X summary {key} mismatch')
 
 
-def validate_nonvisual(sensor_type, sensor_dir: Path, row: dict, sensor_name: str):
+def validate_nonvisual(sensor_type, sensor_dir: Path, row: dict, sensor_name: str, *, aggregate=None):
     """Raise on an invalid sensor observation, keyed by its parent actor's sensor_index row."""
     _check(sensor_type in NONVISUAL_TYPES, f'unsupported sensor {sensor_type}')
     frame = int(row['frame'])
@@ -237,11 +243,11 @@ def validate_nonvisual(sensor_type, sensor_dir: Path, row: dict, sensor_name: st
             _lidar(sensor_type, path, int(row[f'{sensor_name}_points_count']), metadata)
     elif sensor_type in {IMU, GNSS}:
         fields = IMU_FIELDS if sensor_type == IMU else GNSS_FIELDS
-        record = _aggregate(path, fields, frame, timestamp)
+        record = _aggregate(path, fields, frame, timestamp, aggregate)
         values = {field: _finite(record[field], field) for field in fields}
         if sensor_type == IMU:
             _check(-1e-6 <= values['compass'] <= math.tau + 1e-6, 'compass outside [0, 2π]')
         else:
             _check(abs(values['latitude']) <= 90 and abs(values['longitude']) <= 180, 'GNSS outside geographic bounds')
     else:
-        _v2x(sensor_type, path, frame, timestamp, row.get(f'{sensor_name}_message_count'))
+        _v2x(sensor_type, path, frame, timestamp, row.get(f'{sensor_name}_message_count'), aggregate)

@@ -4,7 +4,11 @@
 
 ## 每帧可执行检查
 
-车目录的 `sensor_index.csv` 提供世界帧号、仿真时间（秒）和各传感器的相对路径。以下用 `F` 表示补零到十位的世界帧号。PNG 用 OpenCV 的 `IMREAD_UNCHANGED` 读取，返回 H×W×4 的 uint8 数组，内存通道依次为 B、G、R、A。所有相机检查蓝图类型、传感器 ID、实际图像大小和元数据。六种稠密相机另核对 `camera_info.csv` 与 JSON 标定数据。对针孔相机，由水平视场角计算的像素焦距为 `fx = fy = W / (2 tan(fov / 2))`，式中角度先转弧度。[离线验收实现](../tests/sensor_acceptance_cameras.py)
+车目录的 `sensor_index.csv` 提供世界帧号、仿真时间（秒）和各传感器的相对路径。以下用 `F` 表示补零到十位的世界帧号。PNG 用 OpenCV 的 `IMREAD_UNCHANGED` 读取，返回 H×W×4 的 uint8 数组，内存通道依次为 B、G、R、A。所有相机检查蓝图类型、传感器 ID、实际图像大小和元数据，并核对 `camera_info.csv` 与 JSON 标定数据。对针孔相机，由水平视场角计算的像素焦距为 `fx = fy = W / (2 tan(fov / 2))`，式中角度先转弧度。[离线验收实现](../tests/sensor_acceptance_cameras.py)
+
+DVS 的逐帧位姿及相对父级外参采用相机光学坐标（X 向右、Y 向下、Z 向前），元数据标记为 `pose_axes: x_right_y_down_z_forward`。`full_sensors_test` 的 RGB 和 DVS 共用机位、分辨率与视场角，要求两者内参一致，逐帧比较齐次变换矩阵，每个元素的绝对差不超过 10⁻⁵。早期 CARLA 1.0 录制缺少该标记和 DVS 标定文件，使用车体轴向（前、左、上）。对这些存量录制，离线验收可核对事件数据，做跨相机投影时需先转换轴向。[同机位实录检查](../tests/smoke_sensor_profiles.py)
+
+2026-12-14 在 Town03_Opt 实录第 1586992–1586994 帧，共解码 597,466 个 DVS 事件。两机位的分辨率均为 1920 × 1080，像素焦距均为 960，主点均为 (960, 540)。逐帧位姿、相对父级外参及时间戳的最大差值均为 0。另用既有 Town02_Opt 明暗切换录制的 42 个回调离线重放，2,331,019 条事件的原始字节全部一致。[DVS 标定](../raw_data/record_2026_1214_2348_1/ego_vehicle/camera_dvs/sensor_metadata.json) · [RGB 标定](../raw_data/record_2026_1214_2348_1/ego_vehicle/camera_rgb/sensor_metadata.json)
 
 | 蓝图 | 回调、磁盘内容与逐帧判定 |
 | --- | --- |

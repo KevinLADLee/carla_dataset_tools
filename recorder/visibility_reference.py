@@ -31,7 +31,7 @@ class VisibilityReference:
                 actor = targets[target]
                 self.targets[target] = actor.id, actor.bounding_box, actor.type_id
         path = Path(directory) / 'visibility_rays.jsonl'
-        self.stream = cleanup.enter_context(path.open('x'))
+        self.stream = cleanup.enter_context(path.open('x', buffering=1))
 
     def observe(self, snapshot):
         rows = {}

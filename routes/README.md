@@ -81,13 +81,17 @@ actors:
     spawn_point: 73
     route:
       from_file: my_route_01.yaml
+      speed_kmh: 12
+      loop: true
     sensors: [...]
 ```
 
+Use paths relative to `routes/`. A route file can provide `map`, `mode`, `loop`, `speed_kmh`, `waypoints`, and editor `metadata`. The loader resolves the file once during validation. A declared route map must match the recording map for strict driving. Choose either `from_file` or inline `waypoints`. Actor-level `mode`, `loop`, and `speed_kmh` take precedence over the file's defaults.
+
 ## Route Modes
 
-- **`strict`**: Vehicle must pass through all specified waypoints, following road topology between them
-- **`disabled`**: Ignores route, uses default autopilot (backward compatible)
+- **`strict`** uses BasicAgent to follow at least two waypoints. It defaults to 20 km/h. With `loop: true` the vehicle returns to the first waypoint and repeats the plan. Both PID controllers use the simulation timestep.
+- **`disabled`** hands control to Traffic Manager, including when the configuration still contains a waypoint list or a route file. Omit the actor's `route.speed_kmh` in this mode.
 
 ## Route Planning Details
 

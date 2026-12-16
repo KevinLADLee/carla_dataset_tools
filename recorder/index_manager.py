@@ -13,15 +13,18 @@ Generated index files:
 """
 
 import os
-import json
+import io
+import hashlib
+from pathlib import Path
 import csv
 import logging
 import math
 from collections import Counter
-from typing import Dict, List, Optional, Any
+from typing import Dict, Any
 from datetime import datetime
 
 from config.config_manager import with_actor_names
+from core.index_checkpoint import write_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +58,14 @@ class IndexManager:
         self.actor_index_data = {}   # Per-actor index data
         self.world_index_data = []   # World objects index
 
+        self.segment_frames = config.get('recording', {}).get('index_segment_frames', 200)
+        self._previous = None
+        self._start_stamp = None
+        self._flush_failed = False
+        self._columns = {}
+        self._hashes = {}
+        self.queue_peaks = dict
+
         # Metadata
         self.dataset_metadata = {
             'dataset_name': os.path.basename(base_save_dir),
@@ -62,6 +73,11 @@ class IndexManager:
             'map': config.get('recording', {}).get('map', 'unknown'),
             'weather': config.get('recording', {}).get('weather', 'default'),
             'frame_rate': 1.0 / config.get('world_settings', {}).get('fixed_delta_seconds', 0.1),
+            'frame_step': config.get('recording', {}).get('frame_step', 1),
+            'complete_frame_groups': 0, 'total_frames': 0, 'last_complete_frame': None,
+            'duration_seconds': 0.0, 'sensor_observations': dict(self.sensor_observations),
+            'index_checkpoint': {'version': 1, 'segment_frames': self.segment_frames,
+                                 'segments': 0, 'peak_buffered_frames': 0, 'files': {}},
             'actors': {},
             'sensors': {}
         }
@@ -145,8 +161,10 @@ class IndexManager:
         if not math.isfinite(timestamp):
             raise ValueError(f"Frame {frame_id}: non-finite simulation timestamp {timestamp}")
         settings = self.config.get('world_settings', {})
-        if self.master_index_data and settings.get('synchronous_mode'):
-            previous = self.master_index_data[-1]
+        if self._flush_failed:
+            raise RuntimeError('Index commit failed, refusing additional frames')
+        previous = self._previous
+        if previous is not None and settings.get('synchronous_mode'):
             step = self.config['recording']['frame_step']
             elapsed = timestamp - previous['timestamp']
             expected = step * settings['fixed_delta_seconds']
@@ -186,6 +204,11 @@ class IndexManager:
         self.world_index_data.extend(world_rows)
         self.sensor_observations.update(observed)
         self.master_index_data.append(master_entry)
+        if self._previous is None:
+            self._start_stamp = timestamp
+        self._previous = master_entry
+        if len(self.master_index_data) >= self.segment_frames:
+            self._flush_segment()
 
     def _vehicle_row(self, frame_id: int, timestamp: float,
                      actor_info: Dict[str, Any]):
@@ -226,127 +249,78 @@ class IndexManager:
             'static_count': actor_info.get('static_count', 0)
         }
 
+    def _append_rows(self, relative, rows):
+        """Append a single table. Only the manifest can make the new bytes visible."""
+        path = Path(self.base_save_dir) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        previous = self.dataset_metadata['index_checkpoint']['files'].get(relative)
+        if previous is None:
+            self._columns[relative] = sorted({k for row in rows for k in row})
+            self._hashes[relative] = hashlib.sha256()
+        buffer = io.StringIO(newline='')
+        writer = csv.DictWriter(buffer, fieldnames=self._columns[relative])
+        if previous is None:
+            writer.writeheader()
+        writer.writerows(rows)
+        data = buffer.getvalue().encode('utf-8')
+        with path.open('ab' if previous else 'xb') as stream:
+            if previous and stream.tell() != previous['bytes']:
+                raise ValueError(f'{path}: index size changed outside the recorder')
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            length = stream.tell()
+        self._hashes[relative].update(data)
+        return {'bytes': length, 'sha256': self._hashes[relative].hexdigest()}
+
+    def _flush_segment(self):
+        if not self.master_index_data or self._flush_failed:
+            return
+        # A failed append may leave a partial CSV row. Never retry in-place in
+        # finalize(), and never count this segment in an error publication.
+        self._flush_failed = True
+        rows = len(self.master_index_data)
+        tables = {f'{name}/sensor_index.csv': data for name, data in self.actor_index_data.items()}
+        if self.world_index_data:
+            tables['others.world_0/objects_index.csv'] = self.world_index_data
+        tables['master_index.csv'] = self.master_index_data
+        checkpoint = self.dataset_metadata['index_checkpoint']
+        if checkpoint['segments'] and tables.keys() != checkpoint['files'].keys():
+            raise ValueError('Indexed actors changed between segments')
+        if any(len(data) != rows for data in tables.values()):
+            raise ValueError('Inconsistent frame counts in index segment')
+        files = {name: self._append_rows(name, data) for name, data in tables.items()}
+        last = self.master_index_data[-1]
+        total = self.dataset_metadata['complete_frame_groups'] + rows
+        state = dict(checkpoint, segments=checkpoint['segments'] + 1, files=files,
+                     peak_buffered_frames=max(checkpoint['peak_buffered_frames'], rows),
+                     last_segment_first_frame=self.master_index_data[0]['frame'], last_segment_groups=rows)
+        self.publish_run(index_checkpoint=state, complete_frame_groups=total, total_frames=total,
+                         last_complete_frame=last['frame'], duration_seconds=last['timestamp'] - self._start_stamp,
+                         sensor_observations=dict(self.sensor_observations), sensor_queue_peaks=self.queue_peaks())
+        self.master_index_data.clear()
+        self.actor_index_data.clear()
+        self.world_index_data.clear()
+        self._flush_failed = False
+        logger.info("Committed index segment %d through frame %d (%d groups)",
+                    state['segments'], last['frame'], total)
+
     def finalize(self):
-        """
-        Finalize dataset and save all index files.
-
-        Should be called after recording is complete.
-        """
-        logger.info("Finalizing indices...")
-
-        # Update metadata with final statistics
-        if self.master_index_data:
-            self.dataset_metadata['total_frames'] = len(self.master_index_data)
-            self.dataset_metadata['duration_seconds'] = (
-                self.master_index_data[-1]['timestamp'] -
-                self.master_index_data[0]['timestamp']
-            )
-
-        # Save all index files
-        try:
-            self._save_dataset_info()
-            self._save_master_index()
-            self._save_actor_indices()
-            self._save_world_index()
-
-            logger.info("✓ All index files generated successfully")
-            logger.info(f"  - Dataset: {self.dataset_metadata['dataset_name']}")
-            logger.info(f"  - Frames: {self.dataset_metadata.get('total_frames', 0)}")
-            logger.info(f"  - Duration: {self.dataset_metadata.get('duration_seconds', 0):.2f}s")
-            logger.info(f"  - Actors: {len(self.actor_index_data)}")
-
-        except Exception as e:
-            logger.error(f"Failed to save index files: {e}")
-            raise
+        """Publish a short tail on normal completion or graceful interruption."""
+        self._flush_segment()
+        if not self.dataset_metadata['complete_frame_groups'] and not self._flush_failed:
+            self.publish_run()
 
     def publish_run(self, **fields):
-        """Publish the result after the previously indexed groups, including on failure."""
-        self.dataset_metadata.update(fields)
-        self.dataset_metadata.update(
-            complete_frame_groups=len(self.master_index_data),
-            last_complete_frame=self.master_index_data[-1]['frame'] if self.master_index_data else None,
-            sensor_observations=dict(self.sensor_observations),
-        )
-        self._save_dataset_info()
-        return self.dataset_metadata
-
-    def _save_dataset_info(self):
-        """Save dataset metadata to JSON file."""
-        filepath = os.path.join(self.base_save_dir, 'dataset_info.json')
-
-        temporary = filepath + '.tmp'
-        with open(temporary, 'w', encoding='utf-8') as f:
-            json.dump(self.dataset_metadata, f, indent=2, ensure_ascii=False)
-        os.replace(temporary, filepath)
-
-        logger.info(f"✓ Saved dataset_info.json")
-
-    def _save_master_index(self):
-        """Save master index CSV."""
-        if not self.master_index_data:
-            logger.warning("No master index data to save")
-            return
-
-        filepath = os.path.join(self.base_save_dir, 'master_index.csv')
-
-        # Get all fieldnames from all entries (in case some have different fields)
-        fieldnames = set()
-        for entry in self.master_index_data:
-            fieldnames.update(entry.keys())
-        fieldnames = sorted(list(fieldnames))
-
-        with open(filepath, 'w', encoding='utf-8', newline='') as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(self.master_index_data)
-
-        logger.info(f"✓ Saved master_index.csv ({len(self.master_index_data)} frames)")
-
-    def _save_actor_indices(self):
-        """Save per-actor index CSV files."""
-        for actor_name, index_data in self.actor_index_data.items():
-            if not index_data:
-                continue
-
-            actor_dir = os.path.join(self.base_save_dir, actor_name)
-            os.makedirs(actor_dir, exist_ok=True)
-            filepath = os.path.join(actor_dir, 'sensor_index.csv')
-
-            # Get all fieldnames
-            fieldnames = set()
-            for entry in index_data:
-                fieldnames.update(entry.keys())
-            fieldnames = sorted(list(fieldnames))
-
-            with open(filepath, 'w', encoding='utf-8', newline='') as f:
-                writer = csv.DictWriter(f, fieldnames=fieldnames)
-                writer.writeheader()
-                writer.writerows(index_data)
-
-            logger.info(f"✓ Saved {actor_name}/sensor_index.csv ({len(index_data)} frames)")
-
-    def _save_world_index(self):
-        """Save world objects index CSV."""
-        if not self.world_index_data:
-            logger.warning("No world index data to save")
-            return
-
-        # Find world actor directory
-        world_dirs = [d for d in os.listdir(self.base_save_dir)
-                     if d.startswith('others.world_')]
-        if not world_dirs:
-            logger.warning("No world directory found, skipping world index")
-            return
-
-        world_dir = os.path.join(self.base_save_dir, world_dirs[0])
-        filepath = os.path.join(world_dir, 'objects_index.csv')
-
-        fieldnames = ['frame', 'timestamp', 'pkl_file', 'object_count',
-                     'vehicle_count', 'pedestrian_count', 'static_count']
-
-        with open(filepath, 'w', encoding='utf-8', newline='') as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(self.world_index_data)
-
-        logger.info(f"✓ Saved objects_index.csv ({len(self.world_index_data)} frames)")
+        """Publish only committed counts, even if a later segment failed midway."""
+        if fields.get('status') == 'complete':
+            recording = self.config['recording']
+            expected = len(range(0, recording['frame_total'], recording['frame_step']))
+            if self._flush_failed or self.dataset_metadata['complete_frame_groups'] != expected:
+                raise ValueError(f'Cannot complete recording without all {expected} groups')
+        if fields.get('status') == 'partial' and not self.dataset_metadata['complete_frame_groups']:
+            fields['status'] = 'failed'
+        metadata = dict(self.dataset_metadata, **fields)
+        write_manifest(self.base_save_dir, metadata)
+        self.dataset_metadata = metadata
+        return metadata
