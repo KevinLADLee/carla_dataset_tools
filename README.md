@@ -92,6 +92,29 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 
 Check that both commands exit with code 0 and the JSON report contains `passed=true`. Use `.venv/bin/python tools/verify_recording.py --batch BATCH_DIR` for a published Town10HD batch. See the [handoff checks](docs/CAPTURE_HANDOFF.md) and [project skill](.agents/skills/carla-dataset-capture/SKILL.md).
 
+## Queue multiple capture YAMLs
+
+Submit the two self-contained files from the example above to a new directory. Each position gets its own job ID and a default budget of two attempts. The example starts a dedicated server for each attempt. To reuse one dedicated server throughout the batch, use `--host HOST --port PORT` instead of the launch option.
+
+```sh
+.venv/bin/python tools/capture_batch.py raw_data/queue01 capture.yaml short.yaml --port 3650 --launch-server
+.venv/bin/python tools/capture_batch.py raw_data/queue01 --status
+.venv/bin/python tools/capture_batch.py raw_data/queue01 --wait-lock 180
+.venv/bin/python tools/verify_recording.py raw_data/queue01 --batch
+```
+
+The third command resumes from frozen requests, rechecks completed recordings and uses only the remaining attempts for unfinished jobs. The batch is published once all jobs pass. [Recovery and acceptance tests](docs/S2_BATCH.md)
+
+To run two dedicated CARLA servers in parallel, start them on RPC ports 3670 and 3680. Each instance reserves four consecutive ports including its own Traffic Manager. Use a new output directory.
+
+```sh
+.venv/bin/python tools/capture_batch.py raw_data/pool01 capture.yaml short.yaml --ports 3670 3680 --start-interval 4
+.venv/bin/python tools/capture_batch.py raw_data/pool01 --wait-lock 180
+.venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
+```
+
+Recovery restores the original instance settings. Parallel recordings also check the live world ID, map, weather and per-frame file hashes. [Server isolation, recovery and capacity measurements](docs/S2_PARALLEL.md)
+
 ---
 
 ## Render a recording preview
@@ -128,6 +151,8 @@ Append `--export-ipm NEW_DIRECTORY` to save every master frame as a 500 × 500 R
 **[中文用户指南](docs/USER_GUIDE_CN.md)** - 完整的安装和使用指南
 
 ### For Developers
+
+[Capture architecture and Python examples](docs/ARCHITECTURE.md) cover scene hooks, sensor writers, batch scheduling and offline verification.
 
 **[Developer Guide](docs/DEVELOPER.md)** - Technical documentation for developers
 

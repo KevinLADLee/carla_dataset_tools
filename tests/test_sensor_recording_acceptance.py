@@ -85,6 +85,13 @@ class TestRecordingAcceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'imu_data.csv'):
             self.validate()
 
+    def test_rejects_duplicated_aggregate_field_before_dict_conversion(self):
+        path = self.sensor / 'imu_data.csv'
+        rows = path.read_text().splitlines()
+        path.write_text('\n'.join([rows[0] + ',compass', *(row + ',0' for row in rows[1:])]))
+        with self.assertRaisesRegex(ValueError, 'imu_data.csv.*duplicate'):
+            self.validate()
+
     def test_rejects_pose_clock_drift(self):
         self.frames[1] = (16, 1.1001)
         self.table(self.sensor / 'poses.csv', ['x', 'y', 'z', 'roll', 'pitch', 'yaw'], [0] * 6)

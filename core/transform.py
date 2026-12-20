@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 
 import carla
-import open3d as o3d
 from core.geometry import *
 
 

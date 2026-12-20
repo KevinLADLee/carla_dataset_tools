@@ -250,10 +250,9 @@ class TestConfigSecurityPathTraversal(unittest.TestCase):
         import hashlib
         import json
         from argparse import Namespace
-        from unittest.mock import patch
 
         from config.config_manager import ConfigManager, ConfigValidationError
-        from data_recorder import DataRecorder
+        from recorder.session import DataRecorder
 
         request = self._create_config_with_route(self.legit_route.name)
         request['recording']['map'] = 'Town01_Opt'
@@ -262,8 +261,7 @@ class TestConfigSecurityPathTraversal(unittest.TestCase):
         manager = ConfigManager(self.config_dir)
         expected = manager.load_config(source)
         args = Namespace(host='localhost', port=2000, output_root=self.temp_dir, launch_server='capture')
-        with patch('data_recorder.signal.signal'):
-            recorder = DataRecorder(args)
+        recorder = DataRecorder(args)
         try:
             recorder._prepare_output(expected, manager.source_bytes, 'file')
         finally:

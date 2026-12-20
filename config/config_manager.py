@@ -13,6 +13,8 @@ from typing import Dict, Any, Optional
 
 import yaml
 
+from config.sensor_catalog import MESSAGE_TYPES, SENSOR_ATTRIBUTES as BLUEPRINT_ATTRIBUTES
+
 
 class ConfigValidationError(Exception):
     """Raised when configuration validation fails"""
@@ -98,9 +100,7 @@ class ConfigManager:
     """Manages loading and validation of YAML configuration files"""
 
     # Attribute names exposed by the packaged 1.0 server (see the catalog's source).
-    SENSOR_ATTRIBUTES = json.loads(
-        Path(__file__).with_name('sensor_attributes_1_0.json').read_text(encoding='utf-8')
-    )['blueprints']
+    SENSOR_ATTRIBUTES = BLUEPRINT_ATTRIBUTES
     VALID_SENSOR_TYPES = set(SENSOR_ATTRIBUTES)
 
     # Weather presets supported by the profiles.
@@ -323,7 +323,7 @@ class ConfigManager:
                 _number(tick, path, minimum=0)
                 if tick <= delta:
                     continue
-                if sensor['type'] in ('sensor.other.v2x', 'sensor.other.v2x_custom'):
+                if sensor['type'] in MESSAGE_TYPES:
                     continue
                 # A slower sensor must be able to produce all requested saved frames.
                 steps = tick / delta

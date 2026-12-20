@@ -57,12 +57,14 @@ class ManagedRenderTests(unittest.TestCase):
                   patch.object(render_server, 'stop_process_group') as stop):
                 client.return_value.get_server_version.return_value = '1.0'
                 popen.return_value.poll.return_value = None
+                popen.return_value.pid = 9876
                 for mode, content in [('capture', render_server.VISIBILITY.read_bytes()),
                                       ('stock', b'[SystemSettings]\n')]:
                     folder = root / mode
                     folder.mkdir()
                     with render_server.launch(folder, '127.0.0.1', 3100, mode) as info:
                         self.assertEqual(info, json.loads((folder / 'render_server.json').read_text()))
+                        self.assertEqual(info['launcher_pid'], 9876)
                         self.assertEqual(info['sha256'], hashlib.sha256(content).hexdigest())
                         userdir = Path(next(v.split('=', 1)[1] for v in info['arguments'] if v.startswith('-UserDir=')))
                         self.assertEqual((userdir / 'Saved/Config/Linux/Engine.ini').read_bytes(), content)

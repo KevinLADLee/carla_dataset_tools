@@ -20,6 +20,7 @@ def main():
         if not runs:
             raise ValueError(f'No complete recordings in {args.recording}')
         for run in runs:
+            label = run.relative_to(args.recording.resolve()) if len(runs) > 1 else run.name
             catalog = sensor_catalog(run)
             actors = [args.actor] if args.actor else [
                 a for a, sensors in catalog.items()
@@ -40,9 +41,9 @@ def main():
                         reader.read(frame)
                         valid += 1
                     except (ValueError, OSError) as exc:
-                        print(f'{run.name}: {exc}', file=sys.stderr)
+                        print(f'{label}: {exc}', file=sys.stderr)
                         failed = True
-                print(f'{run.name}/{actor}: {valid}/{len(reader.clock)} frames, {len(names)} sensors')
+                print(f'{label}/{actor}: {valid}/{len(reader.clock)} frames, {len(names)} sensors')
     except (ValueError, OSError, KeyError) as exc:
         parser.exit(1, f'Label check failed: {exc}\n')
     return int(failed)

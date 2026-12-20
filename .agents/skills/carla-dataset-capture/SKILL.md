@@ -43,6 +43,21 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 .venv/bin/python data_recorder.py --config capture.yaml --output-root "$out" --port 3470 --launch-server
 ```
 
+## 多份 YAML 批量采集
+
+多份自包含请求按提交顺序运行。要复用一个专用服务，使用 `--host HOST --port PORT`。下面的示例为每次尝试单独启动和关闭本地服务。已有批次先检查 `--status`，恢复时使用原目录。首次提交后不要修改冻结的配置。
+
+```sh
+.venv/bin/python tools/capture_batch.py raw_data/queue01 first.yaml second.yaml --port 3650 --launch-server
+.venv/bin/python tools/capture_batch.py raw_data/queue01 --status
+.venv/bin/python tools/capture_batch.py raw_data/queue01 --wait-lock 180
+.venv/bin/python tools/verify_recording.py raw_data/queue01 --batch
+```
+
+核对计划、尝试次数、完整帧组数和解码数量。批次只交付 `batch_acceptance.json` 中声明的正式录制，保留失败尝试用于诊断。默认每项最多尝试两次。服务参数和重试边界见 [S2 批量采集](../../../docs/S2_BATCH.md)。
+
+用户需要并行时，给同一主机上的每个实例独立的用户目录和四个不重叠的连续端口。两台专用服务已就绪时使用 `--ports 3670 3680 --start-interval 4`，省略 `--launch-server`。调度器为每个实例使用 RPC 加 3 的 TM 端口。核对每段实例标识、世界 ID 和来源摘要，按完整任务路径区分同名段。恢复时只给原批次目录并等待在途录制释放锁。[多实例采集与容量](../../../docs/S2_PARALLEL.md)
+
 ## 核验和交付
 
 保留录制退出码。定位日志 `Recording manifest` 对应的目录。上面的独立输出根应只含一次录制。仅对可信的本地录制运行离线校验。

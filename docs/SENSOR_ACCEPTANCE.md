@@ -16,7 +16,7 @@
 | --- | --- |
 | 相机组，7 种 | 针孔 RGB、光追鱼眼 RGB、深度、语义分割、实例分割、光流、DVS。逐种列出原始通道、标定、正例、反例和物理参考。[相机验收表](SENSOR_CAMERAS.md) |
 | 点云、导航与通信组，8 种 | 旋转、语义和混合固态 LiDAR，Radar、IMU、GNSS、CAM 和自定义 V2X。逐种列出字段类型、单位、允许的空观测和场景判据。[非相机验收表](SENSOR_LIDAR_NAV_V2X.md) |
-| 采集与集成组 | 校验 YAML、运行结果和完整帧组，从归档配置遍历到实际字节。真实服务检查 13 个配置并执行四组短录制，另测混合周期、静态物理参考场景和 Town12 雨夜 200 帧样例。[全类型采集](../tests/smoke_sensor_profiles.py) · [混合采样](../tests/smoke_multirate.py) · [物理参考场景](../tests/smoke_sensor_reference.py) · [离线验收器](../tests/validate_sensor_recording.py) |
+| 采集与集成组 | 校验 YAML、运行结果和完整帧组，从归档配置遍历到实际字节。真实服务检查 13 个配置并执行四组短录制，另测混合周期、静态物理参考场景和 Town12 雨夜 200 帧样例。[全类型采集](../tests/smoke_sensor_profiles.py) · [混合采样](../tests/smoke_multirate.py) · [物理参考场景](../tests/smoke_sensor_reference.py) · [离线核验库](../core/verification/) · [集成验收脚本](../tests/validate_sensor_recording.py) |
 
 ### 通用通过条件
 

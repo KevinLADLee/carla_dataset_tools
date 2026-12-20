@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from config.config_manager import ConfigManager
 from core.optical_flow import pixel_displacements
 from core.recording_index import LabelFrames, indexed_file
-from data_recorder import DataRecorder
+from recorder.session import DataRecorder
 from tests.validate_sensor_recording import check, validate_recording
 
 
@@ -46,27 +46,22 @@ def make_config():
 class MotionFlowRecorder(DataRecorder):
     def setting_world_and_actors(self, config):
         super().setting_world_and_actors(config)
-        cameras = [self.world.get_actors().filter(blueprint)[0] for blueprint in
-                   ('sensor.camera.rgb', 'sensor.camera.optical_flow')]
+        self.cameras = [self.world.get_actors().filter(blueprint)[0] for blueprint in
+                        ('sensor.camera.rgb', 'sensor.camera.optical_flow')]
         for _ in range(16):
             self.world.tick()
         self.actor_tree.clear_sensor_queues()
-        phases = iter(PHASES)
-        x, y, z = ORIGIN
-        tick = self.actor_tree.tick_controller
+        self.x, self.y, self.z = ORIGIN
 
-        def move_cameras():
-            nonlocal x, y
-            tick()
-            _, dx, dy = next(phases)
-            x, y = x + dx, y + dy
-            pose = carla.Transform(carla.Location(x, y, z), carla.Rotation(pitch=-90))
-            commands = [carla.command.ApplyTransform(camera.id, pose) for camera in cameras]
-            responses = self.carla_client.apply_batch_sync(commands, False)
-            for response in responses:
-                check(not response.error, f'Could not move both cameras in one tick: {response.error}')
-
-        self.actor_tree.tick_controller = move_cameras
+    def before_tick(self, step):
+        _, dx, dy = PHASES[step]
+        self.x += dx
+        self.y += dy
+        pose = carla.Transform(carla.Location(self.x, self.y, self.z), carla.Rotation(pitch=-90))
+        commands = [carla.command.ApplyTransform(camera.id, pose) for camera in self.cameras]
+        responses = self.carla_client.apply_batch_sync(commands, False)
+        for response in responses:
+            check(not response.error, f'Could not move both cameras in one tick: {response.error}')
 
 
 def correspondences(previous, current):

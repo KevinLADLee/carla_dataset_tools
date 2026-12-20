@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import tempfile
 
+from core.frame_sources import SOURCE_INDEX
+
 
 @contextmanager
 def recording_lock(root):
@@ -47,6 +49,8 @@ def verify_checkpoint(root, manifest):
     if (not count and files) or (count and 'master_index.csv' not in files):
         raise ValueError(f'{root}: missing or unexpected master checkpoint')
     if count:
+        if ('capture_endpoint' in manifest) != (SOURCE_INDEX in files):
+            raise ValueError(f'{root}: missing or unexpected frame source checkpoint')
         step = manifest.get('frame_step', 1)
         last_size = state['last_segment_groups']
         if (not 1 <= last_size <= state['segment_frames']
@@ -58,8 +62,10 @@ def verify_checkpoint(root, manifest):
                 raise ValueError(f'{root}: missing checkpoint for {key}')
     for relative, spec in files.items():
         path = (root / relative).resolve()
+        known_index = (path.name in ('master_index.csv', 'sensor_index.csv', 'objects_index.csv')
+                       if relative != SOURCE_INDEX else path == root / SOURCE_INDEX)
         if (not path.is_relative_to(root) or Path(relative).is_absolute() or spec['bytes'] <= 0
-                or not path.is_file() or path.name not in ('master_index.csv', 'sensor_index.csv', 'objects_index.csv')):
+                or not path.is_file() or not known_index):
             raise ValueError(f'Invalid checkpoint path or length: {relative}')
         remaining = spec['bytes']
         digest = hashlib.sha256()
@@ -90,6 +96,7 @@ def recover_interrupted(root):
             raise ValueError(f'{root}: expected an interrupted checkpointed recording')
         verify_checkpoint(root, manifest)
         manifest.update(status='partial' if manifest['complete_frame_groups'] else 'failed',
+                        failure_type='InterruptedError',
                         failure_reason='Recorder stopped before finalization. Only the checkpoint is readable.')
         write_manifest(root, manifest)
         return manifest

@@ -3,7 +3,6 @@ import math
 import numpy
 import numpy as np
 import transforms3d as tf3d
-import open3d as o3d
 import transforms3d.euler
 
 
@@ -167,6 +166,9 @@ class BoundingBox:
         self.rotation = rotation
 
     def to_open3d(self, color=None):
+        # Dataset loading and offline verification do not require the 3D viewer.
+        import open3d as o3d
+
         center = self.location.get_vector()
         rotation = self.rotation.get_rotation_matrix()
         # CARLA extents are half lengths, Open3D expects full side lengths.

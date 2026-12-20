@@ -1,5 +1,6 @@
 """End-to-end offline CLI checks on a tiny, real PNG / PLY / GNSS recording."""
 
+from collections import Counter
 from contextlib import redirect_stdout
 import hashlib
 import io
@@ -9,6 +10,7 @@ import pickle
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -16,10 +18,12 @@ from plyfile import PlyData, PlyElement
 
 from config.config_manager import ConfigManager
 from core.geometry import Location, Rotation, Transform
+from core.recording_reader import RecordingReader
 from core.types import ObjectLabel
+from core.verification import verify_batch, verify_recording
 from recorder.index_manager import IndexManager
 from tests.test_recording_reader import table
-from tools.verify_recording import main, verify_batch
+from tools.verify_recording import main
 
 
 class VerifyRecordingTests(unittest.TestCase):
@@ -97,6 +101,85 @@ class VerifyRecordingTests(unittest.TestCase):
         self.assertEqual(report['sensor_observations'], {
             'ego_vehicle/rgb_front': 2, 'ego_vehicle/lidar_roof': 2, 'ego_vehicle/gps': 2,
         })
+
+    def add_roadside_gps(self):
+        """Reuse the same sensor name on another rig with its own clock and values."""
+        cfg = json.loads(self.archive.read_bytes())
+        gps = next(s for s in cfg['actors'][0]['sensors'] if s['name'] == 'gps')
+        cfg['actors'].append(dict(name='pole', type='infrastructure', spawn_point={}, sensors=[gps]))
+        self.request.write_text(json.dumps(cfg))
+        self.archive.write_bytes(self.request.read_bytes())
+        self.meta['config_sha256'] = hashlib.sha256(self.request.read_bytes()).hexdigest()
+        self.meta['actors']['pole'] = dict(type='infrastructure')
+        sensors = self.meta['sensors']
+        sensors['ego_vehicle/gps'] = sensors.pop('gps')
+        sensors['pole/gps'] = dict(parent='pole', type=gps['type'])
+        self.meta['sensor_observations']['pole/gps'] = 2
+        # Exercise the CSV pass independently of the checkpoint SHA-256 preflight.
+        del self.meta['index_checkpoint']
+        self.manifest.write_text(json.dumps(self.meta))
+        pole = self.root / 'pole'
+        shutil.copytree(self.rig / 'gps', pole / 'gps')
+        (pole / 'infrastructure_metadata.json').write_text(json.dumps(dict(infrastructure_name='pole')))
+        clock = [dict(frame=10, timestamp=1.), dict(frame=12, timestamp=1.1)]
+        table(self.root / 'master_index.csv', [dict(r, has_ego_vehicle=True, has_pole=True) for r in clock])
+        table(pole / 'sensor_index.csv', [dict(r, gps_file='gnss_data.csv') for r in clock])
+        table(pole / 'gps/gnss_data.csv', [dict(r, latitude=10, longitude=80, altitude=30) for r in clock])
+        return pole
+
+    def test_verify_all_actors_opens_each_index_once(self):
+        self.add_roadside_gps()
+        opened = Counter()
+        original = Path.open
+
+        def counted(path, *args, **kwargs):
+            if path.name.endswith('_index.csv') or path.name == 'gnss_data.csv':
+                opened[str(path.relative_to(self.root))] += 1
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'open', counted):
+            result = verify_recording(self.root, self.request)
+        self.assertTrue(result['passed'], result)
+        self.assertEqual(sum(result['sensor_observations'].values()), 8)
+        self.assertEqual(opened, {
+            'master_index.csv': 1, 'others.world_0/objects_index.csv': 1,
+            'ego_vehicle/sensor_index.csv': 1, 'ego_vehicle/gps/gnss_data.csv': 1,
+            'pole/sensor_index.csv': 1, 'pole/gps/gnss_data.csv': 1,
+        })
+
+    def test_multi_actor_window_includes_raw_index_rows_and_distinct_aggregate_data(self):
+        self.add_roadside_gps()
+        reader = RecordingReader(self.root)
+        (self.rig / 'rgb_front/0000000012.png').unlink()
+        group, = reader.frame_groups({'ego_vehicle': 'gps', 'pole': None}, first_frame=11, end_time=1.1)
+        self.assertEqual((group.frame, group.timestamp, group.objects[0].carla_id), (12, 1.1, 7))
+        self.assertEqual(group.master['has_pole'], 'True')
+        ego, pole = group.actors['ego_vehicle'], group.actors['pole']
+        self.assertEqual(ego.sensor_index['lidar_roof_points_count'], '1')
+        self.assertEqual(ego.vehicle_status['frame'], '12')
+        self.assertIsNone(pole.vehicle_status)
+        self.assertEqual(set(ego.observations), {'gps'})
+        self.assertEqual(ego.observations['gps'].data['latitude'], '45')
+        self.assertEqual(pole.observations['gps'].data['latitude'], '10')
+        trajectory, = reader.frame_groups({'ego_vehicle': []}, last_frame=10, world=False)
+        self.assertIsNone(trajectory.actors['ego_vehicle'].sensor_index)
+        self.assertEqual(trajectory.objects, [])
+
+    def test_wrong_clock_on_second_rig_stops_before_counting_the_group(self):
+        pole = self.add_roadside_gps()
+        index = pole / 'sensor_index.csv'
+        index.write_text(index.read_text().replace('12,1.1,', '12,1.11,'))
+        report = self.verify()
+        self.assertIn('pole/sensor_index.csv at frame 12', report['error'])
+        self.assertEqual((report['last_verified_frame'], report['verified_frame_groups']), (10, 1))
+        self.assertEqual(set(report['sensor_observations'].values()), {1})
+
+    def test_broken_calibration_names_the_rig_and_sensor(self):
+        pole = self.add_roadside_gps()
+        metadata = pole / 'gps/sensor_metadata.json'
+        for invalid in ('{', '[]'):
+            metadata.write_text(invalid)
+            self.assertIn('pole/gps/sensor_metadata.json', self.verify()['error'])
 
     def test_batch_selects_only_published_takes_and_checks_each_summary(self):
         root = self.root / 'batch'
@@ -183,6 +266,7 @@ class VerifyRecordingTests(unittest.TestCase):
 
     def test_vehicle_position_and_sensor_clock_must_agree(self):
         for path, before, after in (('vehicle_status.csv', '12,1.1,0', '12,1.1,5'),
+                                    ('vehicle_status.csv', '12,1.1,0', '12,1.1,invalid'),
                                     ('vehicle_status.csv', '12,1.1,0,0,0,0,0,0', '12,1.1,0,0,0,0,0,nan'),
                                     ('rgb_front/poses.csv', '12,1.1,0', '12,1.1,9999'),
                                     ('rgb_front/poses.csv', '12,1.1,0', '12,1.2,0')):

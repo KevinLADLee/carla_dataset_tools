@@ -2,6 +2,8 @@
 
 This guide covers architecture, configuration details, API reference, and advanced usage for developers.
 
+See [capture architecture and examples](ARCHITECTURE.md) for the session, batch and verification APIs.
+
 ## Table of Contents
 
 - [Architecture Overview](#architecture-overview)
@@ -19,6 +21,7 @@ This guide covers architecture, configuration details, API reference, and advanc
 
 ```
 carla_dataset_tools/
+├── batch/                       # BatchOptions, run_batch, batch_status
 ├── config/                      # Configuration management
 │   ├── config_manager.py        # YAML config loader and validator
 │   └── profiles/                # Pre-configured profiles
@@ -32,6 +35,7 @@ carla_dataset_tools/
 │   ├── yolo_label.py            # YOLOv5 format labeling
 │   └── kitti_object/            # KITTI utilities
 ├── recorder/                    # Core recording modules
+│   ├── session.py               # DataRecorder, RecorderOptions
 │   ├── actor_tree.py            # Actor hierarchy management
 │   ├── actor_factory.py         # Actor and sensor spawning
 │   ├── vehicle.py               # Vehicle recording with route following
@@ -47,6 +51,8 @@ carla_dataset_tools/
 │   ├── README.md                # Route system documentation
 │   └── *.yaml, *.pkl            # Route files (YAML + pickle)
 ├── core/                        # Core shared modules
+│   ├── recording_reader.py      # RecordingReader.frame_groups()
+│   ├── verification/            # verify_recording, verify_batch
 │   ├── geometry.py              # Geometric types (Vector3d, Location, Transform, etc.)
 │   ├── types.py                 # Label and object types
 │   ├── transform.py             # Coordinate transformations
@@ -85,59 +91,9 @@ class ConfigManager:
     """
 ```
 
-#### 2. ActorTree (recorder/actor_tree.py)
+#### 2. DataRecorder, ActorFactory and ActorTree
 
-Hierarchical management of actors and sensors:
-
-```python
-class ActorTree:
-    """
-    Manages actor hierarchy and data recording
-
-    Structure:
-    World
-    ├── Vehicle_1
-    │   ├── Camera_1
-    │   ├── LiDAR_1
-    │   └── ...
-    ├── Vehicle_2
-    └── Infrastructure_1
-    """
-```
-
-#### 3. ActorFactory (recorder/actor_factory.py)
-
-Spawns and configures actors and sensors:
-
-```python
-class ActorFactory:
-    """
-    Factory pattern for creating CARLA actors
-
-    Responsibilities:
-    - Spawn vehicles and infrastructure
-    - Attach sensors to parent actors
-    - Configure autopilot and traffic manager
-    """
-```
-
-#### 4. Sensor Classes (recorder/camera.py, lidar.py, radar.py)
-
-Base sensor class with specific implementations:
-
-```python
-class Sensor:
-    """Base sensor class with callback handling"""
-
-class Camera(Sensor):
-    """RGB, depth, semantic segmentation cameras"""
-
-class Lidar(Sensor):
-    """Ray-cast and semantic LiDAR"""
-
-class Radar(Sensor):
-    """Radar sensor"""
-```
+[DataRecorder](../recorder/session.py) manages simulation settings, ticks, sampling and cleanup. [ActorFactory](../recorder/actor_factory.py) resolves spawn points, road users and sensor mounts. [ActorTree](../recorder/actor_tree.py) spawns and owns these nodes and waits for every writer on sampled ticks.
 
 ---
 
@@ -420,40 +376,22 @@ except ConfigValidationError as e:
     print(f"Validation error: {e}")
 ```
 
-### ActorTree API
+### Capture and sensor APIs
+
+Use a recording session to manage the world. Override `before_tick(step)` and `on_sample(snapshot)` for custom scene logic.
 
 ```python
-from recorder.actor_tree import ActorTree
+from pathlib import Path
+from config.config_manager import ConfigManager
+from recorder.session import DataRecorder, RecorderOptions
+from core.verification import verify_recording
 
-# Initialize with world and configuration
-actor_tree = ActorTree(world, config, save_dir)
-actor_tree.init()
-
-# Tick controller (update autopilot)
-actor_tree.tick_controller()
-
-# Save data for current frame
-actor_tree.tick_data_saving(frame_id, timestamp)
-
-# Cleanup
-actor_tree.destroy()
-```
-
-### Sensor API
-
-```python
-from recorder.camera import Camera
-from recorder.lidar import Lidar
-from recorder.radar import Radar
-
-# Create sensor instance
-camera = Camera(world, sensor_config, parent_actor, save_dir)
-
-# Sensors automatically register callbacks
-# Data is saved when tick_data_saving() is called
-
-# Access sensor attributes
-sensor_transform = camera.get_transform()
+manager = ConfigManager()
+request = Path("config/profiles/fisheye_hss.yaml")
+config = manager.load_config(request)
+session = DataRecorder(RecorderOptions(port=3670, launch_server="capture"))
+session.start_record(config, source_bytes=manager.source_bytes, config_source="file")
+print(verify_recording(session.base_save_dir, request))
 ```
 
 ### Transform Utilities
@@ -804,15 +742,7 @@ world.set_weather(weather)
 
 ### Traffic Manager Configuration
 
-Configure traffic behavior:
-
-```python
-tm = client.get_trafficmanager()
-tm.set_synchronous_mode(True)
-tm.set_global_distance_to_leading_vehicle(2.5)
-tm.set_respawn_dormant_vehicles(True)
-tm.set_hybrid_physics_mode(True)  # Optimize distant vehicles
-```
+[configure_traffic_manager](../recorder/simulation.py) checks the port, configures synchronization, following distance, speed and seed, then restores asynchronous operation on exit. Managed servers use RPC + 3. An external serial server defaults to 8000.
 
 ---
 
@@ -820,48 +750,7 @@ tm.set_hybrid_physics_mode(True)  # Optimize distant vehicles
 
 ### Adding New Sensor Types
 
-1. **Create sensor class** in `recorder/`:
-
-```python
-from recorder.sensor import Sensor
-
-class MySensor(Sensor):
-    def __init__(self, world, sensor_info, parent_actor, save_dir):
-        super().__init__(world, sensor_info, parent_actor, save_dir)
-        self._init_sensor()
-
-    def _init_sensor(self):
-        blueprint = self.world.get_blueprint_library().find(self.sensor_type)
-        # Configure blueprint attributes
-        self.sensor = self.world.spawn_actor(
-            blueprint, self.transform, attach_to=self.parent_actor
-        )
-        self.sensor.listen(self._on_data)
-
-    def _on_data(self, data):
-        # Process and save sensor data
-        pass
-```
-
-2. **Register in ActorFactory** (`recorder/actor_factory.py`):
-
-```python
-from recorder.my_sensor import MySensor
-
-class ActorFactory:
-    def create_sensor_node(self, sensor_info, parent_node):
-        if sensor_type == "sensor.my.type":
-            return MySensor(self.world, sensor_info, parent_actor, save_dir)
-```
-
-3. **Update ConfigManager** validation:
-
-```python
-VALID_SENSOR_TYPES = {
-    'sensor.my.type',
-    # ... existing types
-}
-```
+Add the attributes of the CARLA 1.0 blueprint to `config/sensor_attributes_1_0.json`. Define exceptional file layouts in `config/sensor_catalog.py`. Implement `Sensor.save_to_disk_impl` or extend `TableSensor` for shared CSV recordings. Register the class in `recorder.actor_factory.SENSOR_WRITERS`. Add a decoder to `core/verification/`, run `.venv/bin/python -m unittest tests.test_architecture`, and validate controlled recordings. See [the extension guide](ARCHITECTURE.md).
 
 ### Adding New Dataset Formats
 

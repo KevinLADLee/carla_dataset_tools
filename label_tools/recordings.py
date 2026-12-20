@@ -18,6 +18,12 @@ def output_key(root):
     try:
         return root.relative_to(RAW_DATA_PATH).as_posix()
     except ValueError:
+        # External S2 batches can have identical minute-based run names.
+        # Keep the job and attempt in the default KITTI / YOLO destination.
+        if len(root.parents) >= 4 and root.parents[2].name == 'jobs':
+            batch = root.parents[3]
+            if (batch / 'batch_plan.json').is_file():
+                return (Path(batch.name) / root.relative_to(batch)).as_posix()
         return root.name
 
 

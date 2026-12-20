@@ -84,6 +84,29 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 
 离线核验输出 JSON。录制和核验均返回 0 且 `passed=true` 表示通过。检查已发布的 Town10HD 批次可用 `.venv/bin/python tools/verify_recording.py --batch 批次目录`。详见[复跑、错误定位与实测](docs/CAPTURE_HANDOFF.md)和[项目技能](.agents/skills/carla-dataset-capture/SKILL.md)。
 
+## 单实例与多实例批量采集
+
+使用上面的两份自包含 YAML 和新的输出目录。每项有独立任务编号，首次失败后默认最多重试一次。示例由录制器为每次尝试启动独占服务。若已有专用服务，可改用 `--host HOST --port PORT`，整个批次复用同一个进程。
+
+```sh
+.venv/bin/python tools/capture_batch.py raw_data/queue01 capture.yaml short.yaml --port 3650 --launch-server
+.venv/bin/python tools/capture_batch.py raw_data/queue01 --status
+.venv/bin/python tools/capture_batch.py raw_data/queue01 --wait-lock 180
+.venv/bin/python tools/verify_recording.py raw_data/queue01 --batch
+```
+
+第三条命令从原目录恢复，已完成的任务会重新核验，未完成的任务按剩余次数执行。全部通过后才发布正式批次。[任务状态、重试规则和实录验收](docs/S2_BATCH.md)
+
+如果已有两个专用服务分别监听 3670 和 3680，可并行提交，按需错开任务启动时间。
+
+```sh
+.venv/bin/python tools/capture_batch.py raw_data/pool01 capture.yaml short.yaml --ports 3670 3680 --start-interval 4
+.venv/bin/python tools/capture_batch.py raw_data/pool01 --wait-lock 180
+.venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
+```
+
+每个实例独占从 RPC 到 RPC + 3 的四个端口。重启时调度器会读取原实例设置。并行录制额外核对世界 ID、实际地图天气和逐帧文件摘要。[服务隔离、故障恢复和容量对照](docs/S2_PARALLEL.md)
+
 ---
 
 ## 生成录制回放
@@ -130,6 +153,8 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 **[User Guide (English)](docs/USER_GUIDE.md)** - Complete installation and usage guide
 
 ### 开发者文档
+
+[采集架构与 Python 接口](docs/ARCHITECTURE.md)涵盖场景控制、传感器扩展、批次调度和离线核验。
 
 **[开发者指南](docs/DEVELOPER_CN.md)** - 开发者技术文档
 

@@ -73,10 +73,11 @@ def launch(directory, host, port, mode):
                    f'-carla-rpc-port={port}', f'-UserDir={user_dir}', f'-ExecCmds={LENS_COMMANDS}']
         launch_info = dict(mode=mode, arguments=command, engine_ini='Engine.ini',
                            sha256=hashlib.sha256(source).hexdigest())
-        (directory / 'render_server.json').write_text(json.dumps(launch_info, indent=2) + '\n')
         with (directory / 'render_server.log').open('w') as log:
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
             try:
+                launch_info['launcher_pid'] = process.pid
+                (directory / 'render_server.json').write_text(json.dumps(launch_info, indent=2) + '\n')
                 deadline = time.monotonic() + 120
                 while time.monotonic() < deadline:
                     if process.poll() is not None:

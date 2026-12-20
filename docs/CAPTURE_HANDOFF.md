@@ -45,7 +45,7 @@ d=$(mktemp -d "$PWD/raw_data/handoff-XXXXXXXX")
 .venv/bin/python tools/verify_recording.py "$d/first"/record_* --config "$d/capture.yaml"
 ```
 
-正式录制和核验都应返回 0。核验器只读，输出 JSON。清单的 `status` 和 `failure_reason` 反映当时的录制结果。`passed` 和 `error` 反映本次核验。文件损坏时，即使原来录制完成也会核验失败。中断录制的 `verified_frame_groups` 和 `last_verified_frame` 只覆盖核验通过的已提交部分。每路观测计数按实际成功解码的文件或数据行统计，当前失败组中已经解码的单路观测可能比完整组多一个。完整核验需要保留仓库的 `tests/sensor_acceptance_*.py` 和 `tests/validate_sensor_recording.py`。
+正式录制和核验都应返回 0。核验器只读，输出 JSON。清单的 `status` 和 `failure_reason` 反映当时的录制结果。`passed` 和 `error` 反映本次核验。文件损坏时，即使原来录制完成也会核验失败。中断录制的 `verified_frame_groups` 和 `last_verified_frame` 只覆盖核验通过的已提交部分。每路观测计数按实际成功解码的文件或数据行统计，当前失败组中已经解码的单路观测可能比完整组多一个。[通用核验器](ARCHITECTURE.md)使用 `core/` 和 `config/`，可独立于采集服务与测试目录部署。
 
 坐标检查包括车辆姿态与世界标签、带相对外参的车载传感器与车体、具名行人轨迹和世界标签。车体与行人位置误差小于 1 mm，车载外参位置误差小于 5 mm，旋转矩阵元素误差小于 0.0001。首帧用车辆标签数量检查已生成数量的下限，静态地图车辆也可有车辆标签，不能单靠这一项识别每辆动态背景车。仅有位姿而无相对外参时仍核对时间和有限数值。路径、索引、时钟和逐帧格式核验的范围见[读取接口](RECORDING_READER.md)和[各传感器验收](SENSOR_ACCEPTANCE.md)。
 

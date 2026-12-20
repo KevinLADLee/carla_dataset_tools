@@ -24,6 +24,7 @@ from typing import Dict, Any
 from datetime import datetime
 
 from config.config_manager import with_actor_names
+from core.frame_sources import SOURCE_INDEX, frame_source
 from core.index_checkpoint import write_manifest
 
 logger = logging.getLogger(__name__)
@@ -57,6 +58,7 @@ class IndexManager:
         self.master_index_data = []  # Global frame index
         self.actor_index_data = {}   # Per-actor index data
         self.world_index_data = []   # World objects index
+        self.source_rows = []
 
         self.segment_frames = config.get('recording', {}).get('index_segment_frames', 200)
         self._previous = None
@@ -199,6 +201,13 @@ class IndexManager:
             raise ValueError(f"Frame {frame_id}: missing indexed observations {sorted(missing)}")
 
         # Finalize can run after a failure. Only publish rows for complete frames.
+        if 'capture_endpoint' in self.dataset_metadata:
+            root = Path(self.base_save_dir)
+            files = (root / parent / sensor / observation[field]
+                     for parent, actor in actors_info.items()
+                     for sensor, observation in actor.get('sensors', {}).items()
+                     for field in ('file', 'raw_file') if observation.get(field))
+            self.source_rows.append(frame_source(root, self.dataset_metadata, frame_id, timestamp, files))
         for actor_name, row in vehicle_rows.items():
             self.actor_index_data.setdefault(actor_name, []).append(row)
         self.world_index_data.extend(world_rows)
@@ -283,6 +292,8 @@ class IndexManager:
         tables = {f'{name}/sensor_index.csv': data for name, data in self.actor_index_data.items()}
         if self.world_index_data:
             tables['others.world_0/objects_index.csv'] = self.world_index_data
+        if self.source_rows:
+            tables[SOURCE_INDEX] = self.source_rows
         tables['master_index.csv'] = self.master_index_data
         checkpoint = self.dataset_metadata['index_checkpoint']
         if checkpoint['segments'] and tables.keys() != checkpoint['files'].keys():
@@ -301,6 +312,7 @@ class IndexManager:
         self.master_index_data.clear()
         self.actor_index_data.clear()
         self.world_index_data.clear()
+        self.source_rows.clear()
         self._flush_failed = False
         logger.info("Committed index segment %d through frame %d (%d groups)",
                     state['segments'], last['frame'], total)

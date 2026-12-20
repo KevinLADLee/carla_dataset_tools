@@ -110,6 +110,7 @@ class RecordingReaderTests(unittest.TestCase):
                 RecordingReader(self.root)
             reader = RecordingReader(self.root, allow_partial=True)
             self.assertEqual([f.frame for f in reader.frames('ego')], [100, 102])
+            self.assertEqual([g.actors['ego'].sensor_index['frame'] for g in reader.frame_groups()], ['100', '102'])
             with self.assertRaisesRegex(KeyError, '104'):
                 reader.read(104, 'ego')
         master = self.root / 'master_index.csv'

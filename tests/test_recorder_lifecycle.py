@@ -4,6 +4,7 @@ import signal
 import tempfile
 import unittest
 from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from unittest.mock import Mock, call, patch
 import carla
 import yaml
 
-from data_recorder import DataRecorder
+from recorder.session import DataRecorder, RecorderOptions
 from config.config_manager import ConfigManager, ConfigValidationError
 from recorder.index_manager import IndexManager
 
@@ -22,13 +23,12 @@ class RecorderLifecycleTests(unittest.TestCase):
         stack = ExitStack()
         self.addCleanup(stack.close)
         output = stack.enter_context(tempfile.TemporaryDirectory())
-        stack.enter_context(patch("data_recorder.RAW_DATA_PATH", output))
-        stack.enter_context(patch("data_recorder.signal.signal"))
-        stack.enter_context(patch("data_recorder.time.sleep"))
-        self.tree = stack.enter_context(patch("data_recorder.ActorTree")).return_value
-        self.index = stack.enter_context(patch("data_recorder.IndexManager")).return_value
+        stack.enter_context(patch("recorder.session.RAW_DATA_PATH", output))
+        stack.enter_context(patch("recorder.session.time.sleep"))
+        self.tree = stack.enter_context(patch("recorder.session.ActorTree")).return_value
+        self.index = stack.enter_context(patch("recorder.session.IndexManager")).return_value
         self.index.publish_run.side_effect = lambda **fields: dict(last_complete_frame=None, **fields)
-        self.client = stack.enter_context(patch("data_recorder.carla.Client")).return_value
+        self.client = stack.enter_context(patch("recorder.session.carla.Client")).return_value
         self.client.get_available_maps.return_value = ["Town01_Opt"]
         self.client.get_client_version.return_value = '1.0'
         self.client.get_server_version.return_value = '1.0'
@@ -42,6 +42,7 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.world.get_snapshot.return_value.frame = 42
         self.world.get_snapshot.return_value.timestamp.elapsed_seconds = 2.1
         self.tm = Mock(spec=carla.TrafficManager)
+        self.tm.get_port.return_value = 8000
         self.client.get_trafficmanager.return_value = self.tm
         self.recorder = DataRecorder(Namespace(host="localhost", port=2000))
         self.config = {
@@ -62,7 +63,11 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.client.reload_world.assert_called_once_with()
 
     def test_record_and_release_world(self):
-        self.recorder.start_record(self.config)
+        with self.assertLogs('recorder.simulation', level='INFO') as log:
+            self.recorder.start_record(self.config)
+        self.assertTrue(any('TM port: 8000' in line for line in log.output))
+        self.client.get_trafficmanager.assert_called_once_with(8000)
+        self.assertNotIn('capture_endpoint', self.index.publish_run.call_args_list[0].kwargs)
         self.tm.set_random_device_seed.assert_called_once_with(42)
         self.tree.enable_autopilot_batch.assert_called_once()
         self.index.collect_frame_info.assert_called_once_with(42, 2.1, self.tree.tick_data_saving.return_value)
@@ -70,6 +75,186 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.index.finalize.assert_called_once_with()
         self.tree.destroy.assert_called_once_with()
         self.assert_world_released()
+
+    def test_embedded_recorder_restores_signal_handlers_after_success_and_failure(self):
+        from data_recorder import DataRecorder as CliRecorder
+
+        self.assertIs(CliRecorder, DataRecorder)
+        signals = (signal.SIGINT, signal.SIGTERM)
+        original = [signal.getsignal(sig) for sig in signals]
+        recorder = DataRecorder(RecorderOptions(port=3100))
+        self.assertEqual([signal.getsignal(sig) for sig in signals], original)
+        self.tree.tick_controller.side_effect = lambda: self.assertEqual(
+            [signal.getsignal(sig) for sig in signals], [recorder._signal_handler] * 2)
+        recorder.start_record(self.config)
+        self.assertEqual([signal.getsignal(sig) for sig in signals], original)
+        self.tree.tick_data_saving.side_effect = TimeoutError('no camera')
+        with self.assertRaisesRegex(TimeoutError, 'no camera'):
+            recorder.start_record(self.config)
+        self.assertEqual([signal.getsignal(sig) for sig in signals], original)
+        self.assertEqual(self.index.publish_run.call_args.kwargs['status'], 'failed')
+
+    def test_isolated_recorder_command_preserves_runtime_options(self):
+        from data_recorder import parse_args
+
+        config = Path('path with spaces/request.yaml')
+        options = RecorderOptions(host='localhost', port=4100, tm_port=4103, batch_token='job-000002:1',
+                                  output_root=Path('takes 1'), launch_server='capture',
+                                  visibility_probes=[['rig/front', 'walker', 'car'], ['rig/left', 'walker']])
+        for requested in (RecorderOptions(), options):
+            args = parse_args(requested.command(config)[2:])
+            self.assertEqual(args.config, str(config))
+            self.assertEqual({name: getattr(args, name) for name in vars(requested)}, vars(requested))
+
+    def test_worker_thread_capture_leaves_process_signal_handlers_alone(self):
+        with ThreadPoolExecutor(max_workers=1) as pool, patch('recorder.session.signal.signal') as install:
+            pool.submit(self.recorder.start_record, self.config).result()
+        install.assert_not_called()
+        self.assert_world_released()
+
+    def test_scene_extensions_observe_tick_and_sample_boundaries(self):
+        events = []
+
+        class Scene(DataRecorder):
+            def before_tick(self, step):
+                events.append(('before', step))
+
+            def on_sample(self, snapshot):
+                events.append(('sample', snapshot.frame))
+
+        def tick(*, seconds):
+            frame = 50 + self.world.tick.call_count
+            events.append(('tick', frame))
+            self.world.get_snapshot.return_value.frame = frame
+            return frame
+
+        self.config['recording'].update(frame_total=3, frame_step=2)
+        self.world.tick.side_effect = tick
+        self.tree.tick_controller.side_effect = lambda: events.append('control')
+        self.tree.tick_data_saving.side_effect = lambda frame, stamp: events.append(('write', frame))
+        self.index.collect_frame_info.side_effect = lambda frame, stamp, actors: events.append(('index', frame))
+        Scene().start_record(self.config)
+        self.assertEqual(events, [
+            'control', ('before', 0), ('tick', 51), ('write', 51), ('sample', 51), ('index', 51),
+            'control', ('before', 1), ('tick', 52),
+            'control', ('before', 2), ('tick', 53), ('write', 53), ('sample', 53), ('index', 53),
+        ])
+
+    def test_failed_auxiliary_write_leaves_sample_out_of_index_and_closes_resources(self):
+        class BrokenScene(DataRecorder):
+            def on_sample(self, snapshot):
+                raise OSError('auxiliary write failed')
+
+        with self.assertRaisesRegex(OSError, 'auxiliary write failed'):
+            BrokenScene().start_record(self.config)
+        self.tree.tick_data_saving.assert_called_once()
+        self.index.collect_frame_info.assert_not_called()
+        self.assertEqual(self.index.publish_run.call_args.kwargs['status'], 'failed')
+        self.assert_world_released()
+
+    def batch_recorder(self):
+        self.tm.get_port.return_value = 4103
+        self.world.id = 314
+        self.world.get_snapshot.return_value.id = 314
+        self.client.load_world.return_value = self.world
+        self.world.get_map.return_value.name = 'Carla/Maps/Town01_Opt'
+        self.world.get_weather.return_value = carla.WeatherParameters.HardRainNight
+        self.config['recording']['weather'] = 'HardRainNight'
+        return DataRecorder(Namespace(host='127.0.0.1', port=4100, tm_port=4103, batch_token='job-000002:1'))
+
+    def test_batch_attempt_binds_real_episode_and_tm_before_first_sample(self):
+        recorder = self.batch_recorder()
+        calls = []
+
+        def first_sample(*args):
+            calls.extend(self.index.publish_run.call_args_list)
+            return {}
+
+        self.tree.tick_data_saving.side_effect = first_sample
+        recorder.start_record(self.config)
+        initial = calls[0].kwargs
+        self.assertEqual(initial['capture_endpoint'],
+                         dict(host='127.0.0.1', port=4100, tm_port=4103, token='job-000002:1'))
+        identity, = [c.kwargs for c in calls if 'world_id' in c.kwargs]
+        self.assertEqual((identity['world_id'], identity['actual_map'], identity['actual_weather']),
+                         (314, 'Town01_Opt', 'HardRainNight'))
+        self.assertEqual(identity['weather_parameters']['precipitation'], 100)
+        self.assertEqual(identity['weather_parameters']['sun_altitude_angle'], -90)
+        self.assertEqual(identity['actual_tm_port'], 4103)
+        self.client.get_trafficmanager.assert_called_once_with(4103)
+        self.tree.init.assert_called_once_with(self.client, 4103)
+        self.tree.enable_autopilot_batch.assert_called_once_with(self.client, 4103, self.tree.vehicle_nodes_map)
+
+    def test_batch_rejects_changed_episode_without_touching_another_world(self):
+        recorder = self.batch_recorder()
+        self.client.load_world.return_value = SimpleNamespace(id=315)
+        with self.assertRaisesRegex(RuntimeError, 'episode changed'):
+            recorder.start_record(self.config)
+        self.world.apply_settings.assert_not_called()
+        self.client.reload_world.assert_not_called()
+
+    def test_batch_rejects_same_frame_from_another_episode_before_saving(self):
+        recorder = self.batch_recorder()
+        self.world.get_snapshot.return_value.id = 315
+        with self.assertRaisesRegex(RuntimeError, 'Tick 42 belongs to episode 315, expected 314'):
+            recorder.start_record(self.config)
+        self.tree.tick_data_saving.assert_not_called()
+        self.assert_world_released()
+
+    def test_batch_skips_remote_cleanup_if_original_episode_has_gone(self):
+        recorder = self.batch_recorder()
+        self.client.get_world.side_effect = [self.world, SimpleNamespace(id=315)]
+        self.world.tick.side_effect = RuntimeError('disconnected')
+        with self.assertRaisesRegex(RuntimeError, 'disconnected'):
+            recorder.start_record(self.config)
+        self.client.stop_recorder.assert_not_called()
+        self.tree.close_writer_pool.assert_called_once()
+        self.tree.destroy.assert_not_called()
+        self.client.reload_world.assert_not_called()
+
+    def test_batch_rejects_wrong_weather_before_recording(self):
+        recorder = self.batch_recorder()
+        self.world.get_weather.return_value = carla.WeatherParameters.ClearNoon
+        with self.assertRaisesRegex(RuntimeError, 'Weather does not match'):
+            recorder.start_record(self.config)
+        self.client.start_recorder.assert_not_called()
+        self.assert_world_released()
+
+    def test_batch_rejects_wrong_map_before_recording(self):
+        recorder = self.batch_recorder()
+        self.world.get_map.return_value.name = 'Carla/Maps/Town02_Opt'
+        with self.assertRaisesRegex(RuntimeError, 'Expected map'):
+            recorder.start_record(self.config)
+        self.client.start_recorder.assert_not_called()
+        self.assert_world_released()
+
+    def test_batch_rejects_wrong_traffic_manager_without_configuring_it(self):
+        recorder = self.batch_recorder()
+        self.tm.get_port.return_value = 8000
+        with self.assertRaisesRegex(RuntimeError, 'Expected Traffic Manager'):
+            recorder.start_record(self.config)
+        self.tm.set_synchronous_mode.assert_not_called()
+        self.tree.init.assert_not_called()
+
+    def test_batch_service_loss_after_load_keeps_attempt_without_remote_cleanup(self):
+        recorder = self.batch_recorder()
+        self.client.get_server_version.side_effect = ['1.0', RuntimeError('disconnected')]
+        with patch('recorder.session.IndexManager', IndexManager), self.assertRaises(ConnectionError):
+            recorder.start_record(self.config)
+        meta = json.loads((Path(recorder.base_save_dir) / 'dataset_info.json').read_bytes())
+        self.assertEqual(meta['capture_endpoint']['token'], 'job-000002:1')
+        self.assertTrue(meta['map_loaded'])
+        self.assertEqual((meta['status'], meta['failure_type']), ('failed', 'ConnectionError'))
+        self.assertEqual(meta['complete_frame_groups'], 0)
+        self.client.reload_world.assert_not_called()
+        self.client.get_trafficmanager.assert_not_called()
+
+    def test_invalid_endpoint_options_rejected_before_client_start(self):
+        for params in (dict(batch_token=' '), dict(tm_port=0), dict(tm_port=65536),
+                       dict(tm_port=4100), dict(tm_port=4101), dict(tm_port=4102),
+                       dict(launch_server='capture', tm_port=8000)):
+            with self.subTest(params=params), self.assertRaises(ConfigValidationError):
+                DataRecorder(Namespace(host='localhost', port=4100, **params))
 
     def test_explicit_traffic_seed_is_published_and_used_even_when_zero(self):
         self.config['recording']['seed'] = 0
@@ -142,7 +327,7 @@ class RecorderLifecycleTests(unittest.TestCase):
             manager = ConfigManager()
             config = manager.load_config(config_file)
             config_file.write_text('file replaced after validation')
-            with patch('data_recorder.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'no server'):
+            with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'no server'):
                 self.recorder.start_record(config, source_bytes=manager.source_bytes, config_source='file')
         directory = Path(self.recorder.base_save_dir)
         self.assertEqual((directory / 'capture.yaml').read_bytes(), original)
@@ -157,7 +342,7 @@ class RecorderLifecycleTests(unittest.TestCase):
     def test_partial_run_and_retry_have_independent_indices_and_same_hash(self):
         self.config['recording']['frame_total'] = 2
         self.tree.tick_data_saving.side_effect = [{}, TimeoutError('front: no frame')]
-        with patch('data_recorder.IndexManager', IndexManager):
+        with patch('recorder.session.IndexManager', IndexManager):
             with self.assertRaisesRegex(TimeoutError, 'front'):
                 self.recorder.start_record(self.config)
             failed = Path(self.recorder.base_save_dir)
@@ -183,7 +368,7 @@ class RecorderLifecycleTests(unittest.TestCase):
     def test_shortfall_in_explicit_background_vehicles_fails_before_recording(self):
         self.config['other_vehicles'] = {'count': 4, 'spawn_points': [3]}
         self.tree.vehicle_counts.return_value = {'background': 4, 'configured': 0}
-        with patch('data_recorder.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'requested 5, spawned 4'):
+        with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'requested 5, spawned 4'):
             self.recorder.start_record(self.config, source_bytes=yaml.safe_dump(self.config).encode(),
                                        config_source='file')
         self.client.start_recorder.assert_not_called()
@@ -205,9 +390,10 @@ class RecorderLifecycleTests(unittest.TestCase):
                 released.append(True)
 
         recorder = DataRecorder(Namespace(host='127.0.0.1', port=3100, launch_server='capture'))
+        self.tm.get_port.return_value = 3103
         self.assertIsNone(recorder.carla_client)
         self.tree.tick_data_saving.side_effect = RuntimeError('simulated sensor failure')
-        with patch('data_recorder.launch', launch), self.assertRaisesRegex(RuntimeError, 'simulated sensor failure'):
+        with patch('recorder.session.launch', launch), self.assertRaisesRegex(RuntimeError, 'simulated sensor failure'):
             recorder.start_record(self.config)
         self.client.get_trafficmanager.assert_called_once_with(3103)
         self.index.publish_run.assert_any_call(renderer=info)
@@ -219,7 +405,7 @@ class RecorderLifecycleTests(unittest.TestCase):
             return {}
 
         self.tree.tick_data_saving.side_effect = stop_after_write
-        with patch('data_recorder.IndexManager', IndexManager), self.assertRaisesRegex(InterruptedError, 'SIGTERM'):
+        with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(InterruptedError, 'SIGTERM'):
             self.recorder.start_record(self.config)
         manifest = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
         self.assertEqual((manifest['status'], manifest['complete_frame_groups'], manifest['last_complete_frame']),
@@ -246,7 +432,7 @@ class RecorderLifecycleTests(unittest.TestCase):
             seen.append(json.loads(manifest.read_bytes()))
 
         self.tree.close_writer_pool.side_effect = check_disk_before_cleanup
-        with patch('data_recorder.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'timed out'):
+        with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'timed out'):
             self.recorder.start_record(self.config)
         self.assertEqual(len(seen), 1)
         self.assertEqual((seen[0]['status'], seen[0]['last_complete_frame']), ('partial', 42))

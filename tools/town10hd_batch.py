@@ -4,6 +4,7 @@ import argparse
 import csv
 import fcntl
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -13,7 +14,6 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 import yaml
@@ -21,17 +21,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.config_manager import ConfigManager
-import itertools
 from config.reappearance import add_targets, probe_groups
+from core.batch_plan import atomic_json
+from recorder.options import RecorderOptions
 
 DEFAULT_PLAN = ROOT / "config/batches/town10hd.yaml"
-
-
-def atomic_json(path, value):
-    with TemporaryDirectory(dir=path.parent) as temp:
-        staged = Path(temp) / path.name
-        staged.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-        staged.replace(path)
 
 
 def compile_plan(plan):
@@ -105,26 +99,10 @@ def capture(folder, source, digest, host, port, renderer=None, probes=None):
     config = folder / "input.yaml"
     config.write_bytes(source)
     log = folder / f"capture_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}.log"
+    options = RecorderOptions(host=host, port=port, output_root=folder,
+                              launch_server=renderer["mode"] if renderer else None, visibility_probes=probes)
     with log.open("xb") as stream:
-        process = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "data_recorder.py"),
-                "--config",
-                str(config),
-                "--host",
-                host,
-                "--port",
-                str(port),
-                "--output-root",
-                str(folder),
-                *(["--launch-server", renderer["mode"]] if renderer else []),
-                *(value for group in probes or () for value in ["--visibility-probes", *group]),
-            ],
-            stdout=stream,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        process = subprocess.run(options.command(config), stdout=stream, stderr=subprocess.STDOUT, check=False)
     run = complete_run(folder, digest, skip_rejected=True, renderer=renderer, probes=probes)
     if process.returncode or run is None:
         raise RuntimeError(f"Capture failed. See {log}")

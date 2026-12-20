@@ -14,7 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.config_manager import ConfigManager
-from data_recorder import DataRecorder
+from recorder.session import DataRecorder
 from tests.yolo_light_phases import FOUR_STATE_HOLD, FOUR_STATE_PHASES, FOUR_STATE_WEATHER, LIGHT_IDS
 
 
@@ -52,13 +52,13 @@ class TrafficLightRecording(DataRecorder):
             raise RuntimeError(f'Town02_Opt must contain OpenDRIVE lights {LIGHT_IDS}')
         self.world.freeze_all_traffic_lights(True)
         self._cleanup.callback(self.world.freeze_all_traffic_lights, False)
-        phases = FOUR_STATE_PHASES if self.four_state else (('Red', 'Green'), ('Green', 'Red'))
-        hold = FOUR_STATE_HOLD if self.four_state else FRAMES_PER_PHASE
+        self.phases = FOUR_STATE_PHASES if self.four_state else (('Red', 'Green'), ('Green', 'Red'))
+        self.hold = FOUR_STATE_HOLD if self.four_state else FRAMES_PER_PHASE
         if self.four_state:
             altitude = self.world.get_weather().sun_altitude_angle
             path = Path(self.base_save_dir) / 'light_scene.json'
             path.write_text(json.dumps({'weather': self.four_state, 'sun_altitude_angle': altitude}, indent=2) + '\n')
-        for actor, state in zip(actors, phases[0]):
+        for actor, state in zip(actors, self.phases[0]):
             actor.set_state(carla.TrafficLightState.names[state])
         for _ in range(15):
             self.world.tick()
@@ -79,30 +79,21 @@ class TrafficLightRecording(DataRecorder):
             centers.append((width / 2 + focal * right / depth, height / 2 - focal * up / depth))
 
         state_file = self._cleanup.enter_context((Path(self.base_save_dir) / 'light_states.csv').open('w', newline=''))
-        writer = csv.writer(state_file)
-        writer.writerow(['frame', 'timestamp', 'actor_id', 'opendrive_id', 'state', 'center_u', 'center_v'])
-        controller = self.actor_tree.tick_controller
-        save = self.actor_tree.tick_data_saving
-        recorded = 0
+        self.writer = csv.writer(state_file)
+        self.writer.writerow(['frame', 'timestamp', 'actor_id', 'opendrive_id', 'state', 'center_u', 'center_v'])
+        self.lights, self.centers = actors, centers
 
-        def before_tick():
-            controller()
-            if recorded and recorded % hold == 0:
-                phase = recorded // hold
-                for actor, old, new in zip(actors, phases[phase - 1], phases[phase]):
-                    if old != new:
-                        actor.set_state(carla.TrafficLightState.names[new])
+    def before_tick(self, step):
+        if step and step % self.hold == 0:
+            phase = step // self.hold
+            for actor, old, new in zip(self.lights, self.phases[phase - 1], self.phases[phase]):
+                if old != new:
+                    actor.set_state(carla.TrafficLightState.names[new])
 
-        def save_frame(frame, timestamp):
-            nonlocal recorded
-            result = save(frame, timestamp)
-            for actor, (u, v) in zip(actors, centers):
-                writer.writerow([frame, timestamp, actor.id, actor.get_opendrive_id(), str(actor.get_state()), u, v])
-            recorded += 1
-            return result
-
-        self.actor_tree.tick_controller = before_tick
-        self.actor_tree.tick_data_saving = save_frame
+    def on_sample(self, snapshot):
+        for actor, (u, v) in zip(self.lights, self.centers):
+            self.writer.writerow([snapshot.frame, snapshot.timestamp.elapsed_seconds, actor.id,
+                                  actor.get_opendrive_id(), str(actor.get_state()), u, v])
 
 
 if __name__ == '__main__':

@@ -9,6 +9,8 @@ from pathlib import Path
 
 import carla
 
+from config.sensor_catalog import SUMMARY_TABLES
+
 from core.csv_utils import safe_append_to_csv
 from recorder.sensor import Sensor
 
@@ -94,7 +96,7 @@ class V2XReceiver(Sensor):
 
 
 class V2XSensor(V2XReceiver):
-    summary_file = 'v2x_summary.csv'
+    summary_file = SUMMARY_TABLES['sensor.other.v2x']
 
     @staticmethod
     def _decode_message(item):
@@ -118,7 +120,7 @@ class V2XSensor(V2XReceiver):
             'data_format': {
                 'file_extension': 'json',
                 'structure': 'CAM messages per frame',
-                'summary_file': 'v2x_summary.csv'
+                'summary_file': self.summary_file
             },
             'message_format': {
                 'header': ['Protocol Version', 'Message ID', 'Station ID'],
@@ -141,7 +143,7 @@ class V2XSensor(V2XReceiver):
 
 
 class CustomV2XSensor(V2XReceiver):
-    summary_file = 'v2x_custom_summary.csv'
+    summary_file = SUMMARY_TABLES['sensor.other.v2x_custom']
 
     @staticmethod
     def _decode_message(item):
@@ -178,7 +180,7 @@ class CustomV2XSensor(V2XReceiver):
             'data_format': {
                 'file_extension': 'json',
                 'structure': 'Custom V2X messages per frame',
-                'summary_file': 'v2x_custom_summary.csv'
+                'summary_file': self.summary_file
             },
             'message_format': {
                 'header': {

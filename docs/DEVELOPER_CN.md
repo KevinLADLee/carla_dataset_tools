@@ -2,6 +2,8 @@
 
 本指南涵盖架构、配置详情、API 参考和开发者高级用法。
 
+[采集架构与扩展指南](ARCHITECTURE.md)包含可运行的 Python 采集示例、批次恢复与核验接口。
+
 ## 目录
 
 - [架构概述](#架构概述)
@@ -19,6 +21,7 @@
 
 ```
 carla_dataset_tools/
+├── batch/                       # BatchOptions, run_batch, batch_status
 ├── config/                      # 配置管理
 │   ├── config_manager.py        # YAML 配置加载器和验证器
 │   └── profiles/                # 预配置文件
@@ -32,6 +35,7 @@ carla_dataset_tools/
 │   ├── yolo_label.py            # YOLOv5 格式标注
 │   └── kitti_object/            # KITTI 工具
 ├── recorder/                    # 核心录制模块
+│   ├── session.py               # DataRecorder, RecorderOptions
 │   ├── actor_tree.py            # Actor 层级管理
 │   ├── actor_factory.py         # Actor 和传感器生成
 │   ├── vehicle.py               # 车辆录制,带路线跟随
@@ -47,6 +51,8 @@ carla_dataset_tools/
 │   ├── README.md                # 路线系统文档
 │   └── *.yaml, *.pkl            # 路线文件 (YAML + pickle)
 ├── core/                        # 核心共享模块
+│   ├── recording_reader.py      # RecordingReader.frame_groups()
+│   ├── verification/            # verify_recording, verify_batch
 │   ├── geometry.py              # 几何类型 (Vector3d, Location, Transform 等)
 │   ├── types.py                 # 标签和对象类型
 │   ├── transform.py             # 坐标转换
@@ -85,59 +91,9 @@ class ConfigManager:
     """
 ```
 
-#### 2. ActorTree (recorder/actor_tree.py)
+#### 2. DataRecorder、ActorFactory 和 ActorTree
 
-Actor 和传感器的层级管理:
-
-```python
-class ActorTree:
-    """
-    管理 actor 层级和数据录制
-
-    结构:
-    World
-    ├── Vehicle_1
-    │   ├── Camera_1
-    │   ├── LiDAR_1
-    │   └── ...
-    ├── Vehicle_2
-    └── Infrastructure_1
-    """
-```
-
-#### 3. ActorFactory (recorder/actor_factory.py)
-
-生成和配置 actor 和传感器:
-
-```python
-class ActorFactory:
-    """
-    创建 CARLA actor 的工厂模式
-
-    职责:
-    - 生成车辆和基础设施
-    - 将传感器附加到父 actor
-    - 配置自动驾驶和交通管理器
-    """
-```
-
-#### 4. 传感器类 (recorder/camera.py, lidar.py, radar.py)
-
-基础传感器类及具体实现:
-
-```python
-class Sensor:
-    """带回调处理的基础传感器类"""
-
-class Camera(Sensor):
-    """RGB、深度、语义分割相机"""
-
-class Lidar(Sensor):
-    """光线投射和语义激光雷达"""
-
-class Radar(Sensor):
-    """雷达传感器"""
-```
+[录制会话](../recorder/session.py)负责仿真设置、同步推进、采样和清理。[ActorFactory](../recorder/actor_factory.py)解析地图出生点、车辆、路侧单元和挂载参数。[ActorTree](../recorder/actor_tree.py)批量生成并管理节点，在每个采样步等待所有写入器完成。
 
 ---
 
@@ -420,40 +376,22 @@ except ConfigValidationError as e:
     print(f"验证错误: {e}")
 ```
 
-### ActorTree API
+### 录制与传感器 API
+
+从会话入口加载配置并管理世界。自定义场景可覆写 `before_tick(step)` 和 `on_sample(snapshot)`。
 
 ```python
-from recorder.actor_tree import ActorTree
+from pathlib import Path
+from config.config_manager import ConfigManager
+from recorder.session import DataRecorder, RecorderOptions
+from core.verification import verify_recording
 
-# 使用世界和配置初始化
-actor_tree = ActorTree(world, config, save_dir)
-actor_tree.init()
-
-# 刷新控制器 (更新自动驾驶)
-actor_tree.tick_controller()
-
-# 保存当前帧的数据
-actor_tree.tick_data_saving(frame_id, timestamp)
-
-# 清理
-actor_tree.destroy()
-```
-
-### 传感器 API
-
-```python
-from recorder.camera import Camera
-from recorder.lidar import Lidar
-from recorder.radar import Radar
-
-# 创建传感器实例
-camera = Camera(world, sensor_config, parent_actor, save_dir)
-
-# 传感器自动注册回调
-# 当调用 tick_data_saving() 时保存数据
-
-# 访问传感器属性
-sensor_transform = camera.get_transform()
+manager = ConfigManager()
+request = Path("config/profiles/fisheye_hss.yaml")
+config = manager.load_config(request)
+session = DataRecorder(RecorderOptions(port=3670, launch_server="capture"))
+session.start_record(config, source_bytes=manager.source_bytes, config_source="file")
+print(verify_recording(session.base_save_dir, request))
 ```
 
 ### 变换工具
@@ -655,15 +593,7 @@ world.set_weather(weather)
 
 ### 交通管理器配置
 
-配置交通行为:
-
-```python
-tm = client.get_trafficmanager()
-tm.set_synchronous_mode(True)
-tm.set_global_distance_to_leading_vehicle(2.5)
-tm.set_respawn_dormant_vehicles(True)
-tm.set_hybrid_physics_mode(True)  # 优化远处车辆
-```
+[configure_traffic_manager](../recorder/simulation.py) 校验端口，设置同步模式、跟车距离、速度和随机种子，并登记清理动作。自管服务使用 RPC 端口加 3，外部单实例默认使用 8000。
 
 ---
 
@@ -671,48 +601,7 @@ tm.set_hybrid_physics_mode(True)  # 优化远处车辆
 
 ### 添加新的传感器类型
 
-1. **在 `recorder/` 中创建传感器类:**
-
-```python
-from recorder.sensor import Sensor
-
-class MySensor(Sensor):
-    def __init__(self, world, sensor_info, parent_actor, save_dir):
-        super().__init__(world, sensor_info, parent_actor, save_dir)
-        self._init_sensor()
-
-    def _init_sensor(self):
-        blueprint = self.world.get_blueprint_library().find(self.sensor_type)
-        # 配置蓝图属性
-        self.sensor = self.world.spawn_actor(
-            blueprint, self.transform, attach_to=self.parent_actor
-        )
-        self.sensor.listen(self._on_data)
-
-    def _on_data(self, data):
-        # 处理并保存传感器数据
-        pass
-```
-
-2. **在 ActorFactory 中注册** (`recorder/actor_factory.py`):
-
-```python
-from recorder.my_sensor import MySensor
-
-class ActorFactory:
-    def create_sensor_node(self, sensor_info, parent_node):
-        if sensor_type == "sensor.my.type":
-            return MySensor(self.world, sensor_info, parent_actor, save_dir)
-```
-
-3. **更新 ConfigManager** 验证:
-
-```python
-VALID_SENSOR_TYPES = {
-    'sensor.my.type',
-    # ... 现有类型
-}
-```
+按[新增传感器流程](ARCHITECTURE.md#新增传感器)注册蓝图属性、写入器和离线解码。使用 `SENSOR_WRITERS` 将蓝图 ID 映射到写入器类，统一由 `ActorTree` 批量挂载。共享 CSV 参考 `recorder/gnss.py`。
 
 ### 添加新的数据集格式
 

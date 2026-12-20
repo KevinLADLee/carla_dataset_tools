@@ -12,22 +12,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from config.config_manager import ConfigManager, ConfigValidationError
+from config.sensor_catalog import AGGREGATE_TABLES
 from core.index_checkpoint import verify_checkpoint
-from tests.sensor_acceptance_cameras import CAMERA_TYPES, validate_camera
-from tests.sensor_acceptance_nonvisual import NONVISUAL_TYPES, validate_nonvisual
-
-AGGREGATE_TABLES = {'sensor.other.imu': 'imu_data.csv', 'sensor.other.gnss': 'gnss_data.csv',
-                    'sensor.other.v2x': 'v2x_summary.csv', 'sensor.other.v2x_custom': 'v2x_custom_summary.csv'}
+from core.verification import CAMERA_TYPES, NONVISUAL_TYPES, validate_observation
+from core.verification.checks import check, compare_attribute
 
 
 def csv_rows(path):
     with path.open(encoding='utf-8', newline='') as stream:
-        return list(csv.DictReader(stream))
-
-
-def check(condition, message):
-    if not condition:
-        raise ValueError(message)
+        reader = csv.DictReader(stream)
+        header = reader.fieldnames or ()
+        check(len(header) == len(set(header)), f'{path}: duplicate CSV header fields')
+        return list(reader)
 
 
 def frame_keys(rows, path):
@@ -46,14 +42,6 @@ def aligned_rows(path, frames, times):
     for frame, expected, actual in zip(frames, times, actual_times):
         check(abs(actual - expected) <= 1e-6, f'{path}: frame {frame}, timestamp {actual} != {expected}')
     return rows
-
-
-def compare_attribute(expected, actual):
-    if isinstance(expected, bool):
-        return str(actual).lower() == str(expected).lower()
-    if isinstance(expected, (int, float)):
-        return math.isclose(float(actual), expected, rel_tol=1e-5, abs_tol=1e-6)
-    return str(actual) == str(expected)
 
 
 def validate_recording(directory, config):
@@ -127,8 +115,9 @@ def validate_recording(directory, config):
             check((entry['parent'], entry['type']) == (parent, kind), f'{folder}: manifest identity mismatch')
             matched.add(key)
             poses = aligned_rows(folder / 'poses.csv', frames, times)
+            aggregates = None
             if kind in AGGREGATE_TABLES:
-                aligned_rows(folder / AGGREGATE_TABLES[kind], frames, times)
+                aggregates = aligned_rows(folder / AGGREGATE_TABLES[kind], frames, times)
             metadata = json.loads((folder / 'sensor_metadata.json').read_text())
             check(metadata['sensor_type'] == kind and metadata['sensor_id'] == name
                   and metadata.get('parent_actor', parent) == parent, f'{folder}: metadata identity mismatch')
@@ -137,8 +126,7 @@ def validate_recording(directory, config):
             for attr, requested in explicit.items():
                 check(attr in attrs and compare_attribute(requested, attrs[attr]),
                       f'{folder}: blueprint {attr} expected {requested!r}, got {attrs.get(attr)!r}')
-            validate = validate_camera if kind in CAMERA_TYPES else validate_nonvisual
-            for row, pose in zip(index, poses, strict=True):
+            for i, (row, pose) in enumerate(zip(index, poses, strict=True)):
                 frame = int(row['frame'])
                 try:
                     check(all(math.isfinite(float(pose[k])) for k in ('x', 'y', 'z', 'roll', 'pitch', 'yaw')),
@@ -152,7 +140,8 @@ def validate_recording(directory, config):
                               f'invalid indexed file {relative}')
                         if path.stem.isdecimal():
                             check(int(path.stem) == frame, f'indexed file {relative} belongs to another frame')
-                    validate(kind, folder, row, name)
+                    validate_observation(kind, folder, row, name,
+                                         aggregate=aggregates[i] if aggregates is not None else None)
                 except Exception as exc:
                     raise ValueError(f'{parent}/{name} ({kind}), frame {frame}: {exc}') from exc
                 counts[kind] += 1

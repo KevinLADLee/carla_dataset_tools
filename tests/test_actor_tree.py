@@ -4,7 +4,6 @@ Unit tests for ActorTree thread pool management
 Tests fix for Issue #1: Thread Pool Resource Leak
 """
 import sys
-import os
 from pathlib import Path
 
 # Add project root to Python path
@@ -12,9 +11,7 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 import unittest
-import time
-from unittest.mock import Mock, MagicMock, patch
-from multiprocessing.dummy import Pool as ThreadPool
+from unittest.mock import Mock, patch
 from multiprocessing.pool import ThreadPool as ThreadPoolClass
 
 
@@ -38,6 +35,7 @@ class TestActorTreeThreadPool(unittest.TestCase):
 
         # Create ActorTree instance
         actor_tree = ActorTree(self.mock_world, self.mock_config, '/tmp/test')
+        self.addCleanup(actor_tree.close_writer_pool)
 
         # Verify thread pool exists
         self.assertTrue(hasattr(actor_tree, 'thread_pool'))
@@ -49,6 +47,7 @@ class TestActorTreeThreadPool(unittest.TestCase):
         from recorder.actor_tree import ActorTree
 
         actor_tree = ActorTree(self.mock_world, self.mock_config, '/tmp/test')
+        self.addCleanup(actor_tree.close_writer_pool)
 
         # Get reference to thread pool
         thread_pool_id_before = id(actor_tree.thread_pool)
@@ -80,8 +79,8 @@ class TestActorTreeThreadPool(unittest.TestCase):
         actor_tree = ActorTree(self.mock_world, self.mock_config, '/tmp/test')
 
         # Mock the thread pool methods
-        actor_tree.thread_pool.close = Mock()
-        actor_tree.thread_pool.join = Mock()
+        actor_tree.thread_pool.close = Mock(wraps=actor_tree.thread_pool.close)
+        actor_tree.thread_pool.join = Mock(wraps=actor_tree.thread_pool.join)
 
         # Mock root.destroy
         actor_tree.root.destroy = Mock()
@@ -102,6 +101,7 @@ class TestActorTreeThreadPool(unittest.TestCase):
         actor_tree = ActorTree(self.mock_world, self.mock_config, '/tmp/test')
 
         # Remove thread pool to simulate edge case
+        actor_tree.close_writer_pool()
         delattr(actor_tree, 'thread_pool')
 
         # Mock root.destroy
@@ -164,6 +164,7 @@ class TestActorTreeDataSaving(unittest.TestCase):
 
         mock_world = Mock()
         actor_tree = ActorTree(mock_world, None, '/tmp/test')
+        self.addCleanup(actor_tree.close_writer_pool)
 
         # Mock node
         mock_node = Mock()
