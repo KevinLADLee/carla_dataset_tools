@@ -1,0 +1,109 @@
+# One synchronized second of all supported CARLA 1.0 sensor types.
+recording: {map: Town02_Opt, weather: ClearNoon, seed: 42, frame_total: 20, frame_step: 1}
+world_settings:
+  synchronous_mode: true
+  fixed_delta_seconds: 0.05
+  substepping: true
+  max_substep_delta_time: 0.01
+  max_substeps: 10
+
+sensor_templates:
+  camera: &camera
+    spawn_point: {x: 1.6, z: 1.7}
+    image_size_x: 640
+    image_size_y: 480
+    fov: 90.0
+    sensor_tick: 0.0
+  spinning: &spinning
+    spawn_point: {z: 2.4}
+    channels: 32
+    range: 80.0
+    points_per_second: 320000
+    rotation_frequency: 20.0
+    upper_fov: 10.0
+    lower_fov: -30.0
+  radio: &radio
+    spawn_point: {z: 2.0}
+    filter_distance: 500.0
+    transmit_power: 30.0
+    receiver_sensitivity: -99.0
+    use_etsi_fading: false
+    custom_fading_stddev: 0.0
+  cam: &cam
+    <<: *radio
+    name: cam
+    type: sensor.other.v2x
+    channel_id: smoke-cam
+    fixed_rate: true
+    gen_cam_min: 0.1
+    gen_cam_max: 0.2
+  custom: &custom
+    <<: *radio
+    name: custom
+    type: sensor.other.v2x_custom
+    channel_id: smoke-custom
+
+actors:
+  - name: ego
+    type: vehicle.tesla.model3
+    spawn_point: 60
+    sensors:
+      - {<<: *camera, name: rgb, type: sensor.camera.rgb}
+      - {<<: *camera, name: depth, type: sensor.camera.depth}
+      - {<<: *camera, name: semantic, type: sensor.camera.semantic_segmentation}
+      - {<<: *camera, name: instance, type: sensor.camera.instance_segmentation}
+      - {<<: *camera, name: flow, type: sensor.camera.optical_flow}
+      - <<: *camera
+        name: dvs
+        type: sensor.camera.dvs
+        positive_threshold: 0.1
+        negative_threshold: 0.1
+        refractory_period_ns: 1000000
+        use_log: true
+      - name: fisheye
+        type: sensor.camera.rt_lens
+        spawn_point: {x: 1.6, z: 1.7}
+        image_size_x: 640
+        image_size_y: 480
+        samples_per_pixel: 64
+        enable_denoiser: true
+        post_process_profile: AutomotiveHDR
+        camera_model: kannala_brandt
+        fx: 0.33
+        fy: 0.44
+        cx: 0.5
+        cy: 0.5
+        distortion_coeffs: "0.083092,0.011121,0.008587,0.000854"
+      - {<<: *spinning, name: lidar, type: sensor.lidar.ray_cast}
+      - {<<: *spinning, name: lidar_semantic, type: sensor.lidar.ray_cast_semantic}
+      - name: hss
+        type: sensor.lidar.hss_lidar
+        spawn_point: {z: 2.4}
+        channels: 128
+        range: 100.0
+        rotation_frequency: 20.0
+        horizontal_fov: 120.0
+        horizontal_resolution: 0.1
+        upper_fov: 12.9
+        lower_fov: -12.5
+      - name: radar
+        type: sensor.other.radar
+        spawn_point: {x: 2.5, z: 1.0}
+        horizontal_fov: 40.0
+        vertical_fov: 30.0
+        range: 100.0
+        points_per_second: 3000
+      - {name: imu, type: sensor.other.imu, spawn_point: {z: 1.0}}
+      - {name: gnss, type: sensor.other.gnss, spawn_point: {z: 2.0}}
+      - *cam
+      - *custom
+  - name: peer
+    type: vehicle.mini.cooper
+    spawn_point: 76
+    sensors: [*cam, *custom]
+  - name: rsu
+    type: infrastructure
+    # The YAML uses right-handed coordinates. CARLA world y is +180 m.
+    spawn_point: {x: 90.0, y: -180.0, z: 5.0}
+    sensors: [*custom]
+other_vehicles: {count: 0, spawn_points: []}

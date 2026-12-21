@@ -1,10 +1,12 @@
+"""Record a CARLA 1.0 episode from a YAML file or a named profile."""
 import argparse
 import logging
 from pathlib import Path
 
+from config.capture import RecorderOptions
 from config.config_manager import ConfigManager, ConfigValidationError
 from core.logger import configure_global_logging, get_logger
-from recorder.session import DataRecorder, RecorderOptions
+from recorder.session import DataRecorder
 
 
 def parse_args(argv=None):
@@ -21,9 +23,6 @@ def parse_args(argv=None):
     parser.add_argument('--verbose', action='store_true', help='Enable verbose (DEBUG) logging')
     parser.add_argument('--log-file', help='Path to log file (optional)')
     parser.add_argument('--output-root', type=Path, help='Parent directory for a new recording')
-    parser.add_argument('--visibility-probes', nargs='+', action='append', metavar='NAME',
-                        help='Record first-hit physics rays per frame. Supply a rig/instance_camera and '
-                             'one or more named cars or pedestrians. Repeat for another camera.')
     parser.add_argument('--launch-server', choices=('capture', 'stock'), nargs='?', const='capture',
                         help='Start a local dedicated Epic server with the capture visibility settings (default) '
                              'or stock occlusion settings for an A/B comparison. Uses CARLA_ROOT.')
@@ -39,7 +38,7 @@ def main(argv=None):
         manager = ConfigManager()
         if args.config:
             logger.info("Loading configuration from: %s", args.config)
-            config = manager.load_config(args.config)
+            request = manager.load_request(args.config)
         else:
             logger.info("Loading configuration profile: %s", args.profile)
             profiles = manager.list_profiles()
@@ -47,10 +46,10 @@ def main(argv=None):
                 logger.error("Profile '%s' not found", args.profile)
                 logger.info("Available profiles: %s", ', '.join(profiles))
                 return 1
-            config = manager.load_profile(args.profile)
-        plan = config['recording']
+            request = manager.load_request(profile=args.profile)
+        plan = request.config['recording']
         logger.info("Map: %s, frames: %s, frame step: %s, actors: %s",
-                    plan['map'], plan['frame_total'], plan['frame_step'], len(config['actors']))
+                    plan['map'], plan['frame_total'], plan['frame_step'], len(request.config['actors']))
     except FileNotFoundError as exc:
         logger.error("Configuration file not found: %s", exc)
         return 1
@@ -62,9 +61,7 @@ def main(argv=None):
         return 1
 
     try:
-        recorder = DataRecorder(args)
-        recorder.start_record(config, source_bytes=manager.source_bytes,
-                              config_source='file' if args.config else 'profile')
+        DataRecorder(RecorderOptions.from_args(args)).record(request)
     except Exception as exc:
         logger.exception("Fatal error in data recorder: %s", exc)
         return 1

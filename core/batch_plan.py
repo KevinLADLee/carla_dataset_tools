@@ -54,14 +54,14 @@ class _StandaloneConfig(ConfigManager):
         )
 
 
-def _job(index, path, source):
+def _job(index, path, source, *, published_hash=None):
     if not path.is_file():
         raise ValueError(f'{path}: capture YAML must be a regular file')
-    manager = _StandaloneConfig()
     try:
-        config = manager.load_config(path)
+        request = _StandaloneConfig().load_request(path, expected_hash=published_hash)
     except ConfigValidationError as exc:
         raise ValueError(f'{path}: {exc}') from exc
+    config = request.config
     recording = config['recording']
     steps = recording['frame_total']
     job_id = f'job-{index:06d}'
@@ -69,12 +69,12 @@ def _job(index, path, source):
         'job_id': job_id,
         'source': source,
         'config': f'jobs/{job_id}/capture.yaml',
-        'config_sha256': hashlib.sha256(manager.source_bytes).hexdigest(),
+        'config_sha256': request.sha256,
         'frames': 1 + (steps - 1) // recording['frame_step'],
         'simulation_seconds': steps * config['world_settings']['fixed_delta_seconds'],
         'map': recording['map'],
         'weather': recording.get('weather'),
-    }, manager.source_bytes
+    }, request.source_bytes
 
 
 def _digest(plan):
@@ -114,7 +114,7 @@ def _validate_header(plan):
             raise ValueError(f'{name}: invalid batch job or config path')
 
 
-def _snapshots(root, plan, archives=None):
+def _snapshots(root, plan, archives=None, *, published=False):
     """Write missing snapshots only before publication. Never repair committed data."""
     for index, job in enumerate(plan['jobs'], 1):
         path = root / job['config']
@@ -136,16 +136,16 @@ def _snapshots(root, plan, archives=None):
             if hashlib.sha256(data).hexdigest() != digest:
                 raise ValueError(f'{path}: initialization hash mismatch')
             _atomic_bytes(path, data)
-        expected, _ = _job(index, path, job['source'])
+        expected, _ = _job(index, path, job['source'], published_hash=job['config_sha256'] if published else None)
         if _digest(expected) != _digest(job):
             raise ValueError(f'{path}: frozen configuration hash or metadata mismatch')
 
 
-def read_plan(root: Path) -> dict:
-    """Check the committed plan and all snapshots without consulting original paths."""
+def read_plan(root: Path, *, published=False) -> dict:
+    """Allow archived request fields only for offline reading of published takes."""
     plan = json.loads(_regular_path(root / _PLAN).read_bytes())
     _validate_header(plan)
-    _snapshots(root, plan)
+    _snapshots(root, plan, published=published)
     return plan
 
 

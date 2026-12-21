@@ -1,14 +1,16 @@
 """Prepare CARLA 1.0 spawn commands and construct nodes for their responses."""
 
+from dataclasses import dataclass
 from enum import Enum
 import logging
 import random
 
 import carla
 
-from config.config_manager import ConfigManager, traffic_seed
+from config.config_manager import ConfigManager
+from config.traffic import Population, vehicle_population
 from core.geometry import Location, Rotation, Transform
-from core.transform import transform_to_carla_transform
+from recorder.carla_transform import transform_to_carla_transform
 from recorder.camera import (
     DepthCamera, InstanceSegmentationCamera, OpticalFlowCamera, RayTracedLensCamera,
     RgbCamera, SemanticSegmentationCamera,
@@ -91,6 +93,15 @@ def create_spawn_point(x=0., y=0., z=0., roll=0., pitch=0., yaw=0.):
     return transform_to_carla_transform(Transform(Location(x, y, z), Rotation(roll=roll, pitch=pitch, yaw=yaw)))
 
 
+@dataclass(frozen=True, slots=True)
+class SpawnPlan:
+    """One map-resolved request, including its ordered collision alternatives."""
+    commands: tuple[dict, ...]
+    origin: carla.Location | None
+    vehicles: Population
+    background_reserve: tuple[tuple[int, carla.Transform], ...]
+
+
 class ActorFactory:
     def __init__(self, world: carla.World, base_save_dir=None):
         self._uid_count = 0
@@ -104,7 +115,7 @@ class ActorFactory:
         self._uid_count += 1
         return uid
 
-    def prepare_spawn_commands(self, config):
+    def prepare_spawn_commands(self, config) -> SpawnPlan:
         """Resolve a named capture config against the map before spawning any actors."""
         background = config.get('other_vehicles', {})
         references = [(f'actors[{i}].spawn_point', actor['spawn_point'])
@@ -124,10 +135,15 @@ class ActorFactory:
                 commands.append(self.create_infrastructure_spawn_command(actor))
             else:
                 raise ValueError(f"Unsupported actor type: {actor['type']}")
-        if background:
+        origin = carla.Location(commands[0]['transform'].location) if commands else None
+        vehicles = vehicle_population(config)
+        reserve = ()
+        if vehicles.requested:
             reserved = [cmd['transform'] for cmd in commands if cmd['type'] == 'vehicle']
-            commands.extend(self.create_other_vehicle_spawn_commands(background, reserved, seed=traffic_seed(config)))
-        return commands
+            traffic, reserve = self._sample_background(
+                vehicles, background.get('spawn_points', ()), reserved, origin, random.Random(vehicles.seed))
+            commands.extend(traffic)
+        return SpawnPlan(tuple(commands), origin, vehicles, reserve)
 
     def _rig_command(self, actor_info, kind):
         """Vehicles and virtual rigs share pose conversion and relative sensor mounts."""
@@ -197,32 +213,49 @@ class ActorFactory:
             'sensor_info': sensor_info,
         }
 
-    def create_other_vehicle_spawn_commands(self, other_vehicles_info, reserved_transforms=(), seed=None):
-        """Keep the sequence of random draws stable across fixed and sampled traffic."""
+    def create_other_vehicle_spawn_commands(self, other_vehicles_info, reserved_transforms=(), seed=None, *, origin=None):
+        """Prepare a standalone command list without retaining any sampling state."""
+        vehicles = vehicle_population({'other_vehicles': other_vehicles_info})
         rng = random if seed is None else random.Random(seed)
+        commands, _ = self._sample_background(
+            vehicles, other_vehicles_info.get('spawn_points', ()), reserved_transforms, origin, rng)
+        return commands
+
+    def _sample_background(self, vehicles, fixed, reserved_transforms, origin, rng):
+        """Draw fixed models before shuffling. Use the remaining order for retries."""
         blueprints = self.blueprint_lib.filter('vehicle.*')
 
-        def command(transform):
-            return dict(type='other_vehicle', blueprint=rng.choice(blueprints),
-                        transform=transform, use_autopilot=True)
+        def command(index, sampled):
+            return dict(type='other_vehicle', blueprint=rng.choice(blueprints), spawn_index=index,
+                        transform=self.spawn_points[index], use_autopilot=True, random=sampled)
 
-        commands = [command(self.spawn_points[i]) for i in other_vehicles_info.get('spawn_points', [])]
-        count = other_vehicles_info.get('count', 0)
+        commands = [command(i, False) for i in fixed]
+        count = vehicles.count
         if not count:
-            return commands
+            return commands, ()
+
+        if vehicles.radius_m is not None and origin is None:
+            raise ValueError('other_vehicles.radius_m requires a capture actor as origin')
 
         def position(transform):
-            return transform.location.x, transform.location.y, transform.location.z
+            point = transform.location
+            return point.x, point.y, point.z
 
         occupied = {position(t) for t in reserved_transforms}
         occupied.update(position(cmd['transform']) for cmd in commands)
-        available = [t for t in self.spawn_points if position(t) not in occupied]
+        available = []
+        for i, point in enumerate(self.spawn_points):
+            x, y, z = position(point)
+            if (x, y, z) in occupied or not vehicles.contains(x, y, origin):
+                continue
+            available.append(i)
+            occupied.add((x, y, z))
         if count > len(available):
             logger.warning("Requested %d other_vehicles, limiting to %d available spawn points.",
                            count, len(available))
         rng.shuffle(available)
-        commands.extend(command(t) for t in available[:count])
-        return commands
+        commands.extend(command(i, True) for i in available[:count])
+        return commands, tuple((i, self.spawn_points[i]) for i in available[count:])
 
     def create_world_node(self):
         world = WorldActor(uid=self.generate_uid(), carla_world=self.world, base_save_dir=self.base_save_dir)

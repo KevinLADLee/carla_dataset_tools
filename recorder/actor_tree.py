@@ -8,6 +8,8 @@ import carla
 
 from config.config_manager import with_actor_names
 from config.sensor_catalog import MESSAGE_TYPES
+from config.traffic import vehicle_population
+from recorder.carla_transform import carla_location_to_location
 from param import FRAME_TIMEOUT_SECONDS
 from recorder.actor_factory import ActorFactory, Node, NodeType
 
@@ -24,8 +26,10 @@ class ActorTree:
         self.root = Node(None)
         self.node_list = []
         self.thread_pool = ThreadPool(processes=4)
+        self.spawn_plan = None
         self.spawn_commands = []
         self.vehicle_nodes_map = {}
+        self.background_attempts = 0
         self.sensors = []
 
     def vehicle_counts(self):
@@ -34,6 +38,31 @@ class ActorTree:
             'configured': sum(node.get_node_type() == NodeType.VEHICLE for node in self.node_list),
             'background': sum(node.get_node_type() == NodeType.OTHER_VEHICLE for node in self.node_list),
         }
+
+    @property
+    def spawn_origin(self):
+        """Return a copy of the first configured rig's native CARLA location."""
+        if self.spawn_plan is None or self.spawn_plan.origin is None:
+            return None
+        return carla.Location(self.spawn_plan.origin)
+
+    def background_roster(self):
+        """Archive spawn poses before vehicle stabilization or autonomous motion."""
+        def start(cmd):
+            return carla_location_to_location(cmd['transform'].location).to_dict()
+
+        actors = []
+        for index, node in self.vehicle_nodes_map.items():
+            cmd = self.spawn_commands[index]
+            if cmd['type'] == 'other_vehicle':
+                actor = node.get_actor().carla_actor
+                actors.append(dict(actor_id=actor.id, blueprint=actor.type_id, start=start(cmd),
+                                   spawn_index=cmd['spawn_index'], random=cmd['random']))
+        anchor = self.spawn_origin
+        origin = carla_location_to_location(anchor).to_dict() if anchor is not None else None
+        vehicles = self.spawn_plan.vehicles if self.spawn_plan else vehicle_population(self.config or {})
+        return dict(seed=vehicles.seed, origin=origin, radius_m=vehicles.radius_m,
+                    attempts=self.background_attempts, actors=actors)
 
     def begin_sensor_warmup(self, delta, settle_ticks):
         """Use the actual spawned attributes for both warm-up and alignment."""
@@ -78,24 +107,29 @@ class ActorTree:
         """Spawn parents before sensors. The caller enables autopilot after stabilization."""
         self.prepare_spawn_commands()
         actor_responses = self.spawn_actors_batch(client, tm_port)
-        self.vehicle_nodes_map = self.build_actor_nodes(actor_responses)
+        self.build_actor_nodes(actor_responses)
         sensor_responses = self.spawn_sensors_batch(client, self.vehicle_nodes_map)
         self.build_sensor_nodes(sensor_responses, self.vehicle_nodes_map)
 
     def prepare_spawn_commands(self):
         """Reserve UID 0 for the world and preflight the full plan before the first RPC batch."""
         self.root = self.actor_factory.create_world_node()
-        self.spawn_commands = self.actor_factory.prepare_spawn_commands(self.config)
+        self.spawn_plan = self.actor_factory.prepare_spawn_commands(self.config)
+        # Keep the original plan intact when a collision changes a live command.
+        self.spawn_commands = list(self.spawn_plan.commands)
         logger.info("Prepared %d spawn commands", len(self.spawn_commands))
 
     def spawn_actors_batch(self, client, tm_port):
         """Map real-vehicle batch responses back to plan indices, skipping virtual rigs."""
         batch = []
         indices = []
+        self.background_attempts = 0
         for index, cmd in enumerate(self.spawn_commands):
             if cmd['type'] in ('vehicle', 'other_vehicle'):
                 indices.append((index, len(batch)))
                 batch.append(carla.command.SpawnActor(cmd['blueprint'], cmd['transform']))
+                if cmd['type'] == 'other_vehicle':
+                    self.background_attempts += 1
 
         # This tick also occurs for a roadside-only capture.
         responses = client.apply_batch_sync(batch, True)
@@ -108,14 +142,19 @@ class ActorTree:
     def build_actor_nodes(self, spawn_result):
         """Track every successful sibling for cleanup before reporting spawn failures."""
         responses = spawn_result['all_responses']
-        nodes = {}
+        # Publish each success immediately so a failed sibling cannot hide it from the roster.
+        nodes = self.vehicle_nodes_map
         failed = []
+        retry = []
         for index, batch_index in spawn_result['vehicle_cmd_indices']:
             response = responses[batch_index]
             cmd = self.spawn_commands[index]
             if response.error:
                 if cmd['type'] == 'vehicle':
                     failed.append(f"{cmd['vehicle_name'] or cmd['blueprint'].id}: {response.error}")
+                elif cmd.get('random'):
+                    retry.append(index)
+                    logger.warning('Retrying background spawn at map index %d: %s', cmd['spawn_index'], response.error)
                 else:
                     logger.warning("Skipping background vehicle at batch index %d: %s", batch_index, response.error)
                 continue
@@ -125,6 +164,22 @@ class ActorTree:
 
         if failed:
             raise RuntimeError("Failed to spawn configured vehicle(s): " + ", ".join(failed))
+
+        # Each fallback index is used at most once. Direct spawn returns the actor without ticking.
+        reserve = iter(self.spawn_plan.background_reserve)
+        for index in retry:
+            cmd = self.spawn_commands[index]
+            for point, transform in reserve:
+                self.background_attempts += 1
+                actor = self.world.try_spawn_actor(cmd['blueprint'], transform)
+                if actor is not None:
+                    cmd = dict(cmd, transform=transform, spawn_index=point)
+                    self.spawn_commands[index] = cmd
+                    nodes[index] = self.actor_factory.create_actor_node(cmd, actor)
+                    self._attach(self.root, nodes[index])
+                    break
+            else:
+                logger.warning('No unused background spawn point remains for command %d', index)
 
         # Preserve UID and sensor batch order: vehicles first, then roadside units.
         for index, cmd in enumerate(self.spawn_commands):
@@ -175,22 +230,12 @@ class ActorTree:
         self.node_list.append(self.root)
         logger.info("Actor tree complete: %d total nodes", len(self.node_list))
 
-    def enable_autopilot_batch(self, client, tm_port, vehicle_nodes_map):
-        """
-        Batch enable autopilot for spawned vehicles
-
-        This method should be called by data_recorder after stabilization ticks.
-
-        Args:
-            client: carla.Client instance
-            tm_port: Traffic Manager port
-            vehicle_nodes_map: Map of {cmd_index: vehicle_node} from build_actor_nodes
-
-        Returns:
-            int: Number of vehicles with autopilot enabled successfully
-        """
+    def enable_autopilot_batch(self, client, tm_port, vehicle_nodes_map=None):
+        """Enable autopilot after stabilization for this tree or an explicit subset."""
         from carla import command
 
+        if vehicle_nodes_map is None:
+            vehicle_nodes_map = self.vehicle_nodes_map
         logger.info("Batch enabling autopilot for vehicles...")
 
         autopilot_batch = []
@@ -215,6 +260,8 @@ class ActorTree:
 
         logger.info(f"Enabling autopilot for {len(autopilot_batch)} vehicles...")
         responses = client.apply_batch_sync(autopilot_batch, True)
+        if len(responses) != len(autopilot_batch):
+            raise RuntimeError(f"Expected {len(autopilot_batch)} autopilot responses, got {len(responses)}")
 
         # Check results
         success_count = sum(1 for r in responses if not r.error)
@@ -225,7 +272,7 @@ class ActorTree:
             if response.error:
                 vehicle_name, actor_id, actor_type = autopilot_info[i]
                 message = f"Failed to enable autopilot for {vehicle_name} (ID {actor_id}): {response.error}"
-                if actor_type == 'vehicle':
+                if actor_type == 'vehicle' or (self.config and self.config.get('other_vehicles')):
                     raise RuntimeError(message)
                 logger.warning(message)
 

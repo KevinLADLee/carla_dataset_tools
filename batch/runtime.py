@@ -9,9 +9,9 @@ from pathlib import Path
 import socket
 import time
 
+from config.capture import RecorderOptions
 from core.batch_plan import initial_reservation
 from core.frame_sources import validate_instances
-from recorder.options import RecorderOptions
 from .state import read_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,10 +70,10 @@ def resolve(options, state, pool):
                      server=dict(host=first['host'], port=first['port'], launch_server=pool['launch_server']))
     saved = state.get('server', {})
     previous = state.get('instances')
-    host = options.host if options.host is not None else saved.get('host', '127.0.0.1')
+    host = options.host if options.host is not None else saved.get('host', RecorderOptions.host)
     if not isinstance(host, str) or not host.strip():
         raise ValueError('Expected a nonempty CARLA host')
-    port = options.port if options.port is not None else saved.get('port', 2000)
+    port = options.port if options.port is not None else saved.get('port', RecorderOptions.port)
     launch = options.launch_server if options.launch_server is not None else saved.get('launch_server')
     if type(port) is not int or not 1 <= port <= 65532 or launch not in (None, 'capture', 'stock'):
         raise ValueError('Invalid RPC port or render mode')
@@ -114,7 +114,7 @@ def _endpoints(runtime):
     endpoints = {(host, p) for port in ports for p in range(port, port + 3)}
     # Traffic Manager listens on the recorder machine even for a remote server.
     for port in ports:
-        tm = port + 3 if runtime.instances or server.launch_server else 8000
+        tm = port + 3 if runtime.instances else server.traffic_manager_port
         endpoints.update(((host, tm), ('127.0.0.1', tm)))
     return sorted(endpoints)
 

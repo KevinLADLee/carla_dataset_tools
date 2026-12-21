@@ -21,7 +21,7 @@ Limitations:
 import json
 import logging
 import carla
-from core.transform import carla_transform_to_transform, transform_to_carla_transform
+from recorder.carla_transform import carla_transform_to_transform, transform_to_carla_transform
 from core.geometry import Transform
 from recorder.actor import PseudoActor
 

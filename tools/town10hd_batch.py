@@ -4,7 +4,6 @@ import argparse
 import csv
 import fcntl
 import hashlib
-import itertools
 import json
 import math
 import os
@@ -20,12 +19,15 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from config.capture import RecorderOptions
 from config.config_manager import ConfigManager
-from config.reappearance import add_targets, probe_groups
 from core.batch_plan import atomic_json
-from recorder.options import RecorderOptions
+from core.publication import PUBLICATION_NAME, read_publication
+from tools.quality.town10hd import comparison_scene, probe_groups
+from tools.quality.reappearance import audit_stream_clocks
 
 DEFAULT_PLAN = ROOT / "config/batches/town10hd.yaml"
+QA = ROOT / "tools/occlusion_qa.py"
 
 
 def compile_plan(plan):
@@ -48,22 +50,21 @@ def compile_plan(plan):
         goal, checkpoint = segment["destination_xyz"], segment["checkpoint_xy_m"]
         if len(goal) != 3 or len(checkpoint) != 2 or not all(math.isfinite(x) for x in [*goal, *checkpoint]):
             raise ValueError("Expected finite destination XYZ and checkpoint XY")
-        config = manager.load_config(ROOT / "config/profiles/pedestrian_occlusion.yaml")
+        config = (comparison_scene() if plan.get("reappearance")
+                  else manager.load_config(ROOT / "config/profiles/pedestrian_occlusion.yaml"))
         config["recording"].update(seed=segment["seed"], frame_total=20 * plan["duration_seconds"])
         config["pedestrians"]["seed"] = segment["seed"]
         ego = next(a for a in config["actors"] if a["name"] == "ego_vehicle")
         start = ego["spawn_point"]
         ego["route"] = {
             "mode": "strict",
-            "speed_kmh": ego.pop("tm_speed_kmh"),
+            "speed_kmh": ego["route"]["speed_kmh"] if "route" in ego else ego.pop("tm_speed_kmh"),
             "waypoints": [
                 {"x": start["x"], "y": -start["y"], "z": start["z"]},
                 {"x": checkpoint[0], "y": -checkpoint[1], "z": 0.6},
                 dict(zip("xyz", goal, strict=True)),
             ],
         }
-        if plan.get("reappearance"):
-            add_targets(config)
         source = yaml.safe_dump(config, sort_keys=False).encode()
         result.append((segment, source, hashlib.sha256(source).hexdigest()))
     return result
@@ -99,76 +100,39 @@ def capture(folder, source, digest, host, port, renderer=None, probes=None):
     config = folder / "input.yaml"
     config.write_bytes(source)
     log = folder / f"capture_{datetime.now(timezone.utc):%Y%m%d_%H%M%S_%f}.log"
-    options = RecorderOptions(host=host, port=port, output_root=folder,
-                              launch_server=renderer["mode"] if renderer else None, visibility_probes=probes)
+    if probes:
+        command = [sys.executable, str(QA), "record", "--config", str(config), "--output-root", str(folder),
+                   "--host", host, "--port", str(port), "--launch-server", renderer["mode"]]
+        for group in probes:
+            command.extend(["--visibility-probes", *group])
+    else:
+        options = RecorderOptions(host=host, port=port, output_root=folder,
+                                  launch_server=renderer["mode"] if renderer else None)
+        command = options.command(config)
     with log.open("xb") as stream:
-        process = subprocess.run(options.command(config), stdout=stream, stderr=subprocess.STDOUT, check=False)
+        process = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=False)
     run = complete_run(folder, digest, skip_rejected=True, renderer=renderer, probes=probes)
     if process.returncode or run is None:
         raise RuntimeError(f"Capture failed. See {log}")
     return run
 
 
-def audit_stream_clocks(run):
-    with (run / "master_index.csv").open(newline="") as stream:
-        master = {int(row["frame"]): float(row["timestamp"]) for row in csv.DictReader(stream)}
-    summary = {}
-    config = ConfigManager().load_recording(run)
-    ego = next(actor for actor in config["actors"] if actor["name"] == "ego_vehicle")
-    for sensor in ego["sensors"]:
-        name = sensor["name"]
-        path = run / ego["name"] / name / "poses.csv"
-        with path.open(newline="") as stream:
-            rows = list(csv.DictReader(stream))
-        frames = [int(row["frame"]) for row in rows]
-        unique = set(frames)
-        offsets = [
-            abs(float(row["timestamp"]) - master[frame])
-            for row, frame in zip(rows, frames)
-            if frame in master
-        ]
-        stats = {
-            "samples": len(rows),
-            "missing": len(master.keys() - unique),
-            "duplicates": len(frames) - len(unique),
-            "unexpected": len(unique - master.keys()),
-            "out_of_order": sum(b < a for a, b in itertools.pairwise(frames)),
-            "max_clock_offset_s": max(offsets) if offsets else None,
-        }
-        if (
-            any(stats[key] for key in ("missing", "duplicates", "unexpected", "out_of_order"))
-            or not offsets
-            or not all(math.isfinite(d) and d <= 1e-6 for d in offsets)
-        ):
-            raise ValueError(f"{name} failed the per-stream clock check: {stats}")
-        summary[name] = stats
-    return summary
-
-
 def audit(run, segment, duration, digest, probes=None):
     log = run.parent / "acceptance.log"
     env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OPENCV_FOR_THREADS_NUM="2")
-    with log.open("w") as stream:
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / "tests/validate_occlusion_recording.py"), str(run)],
-            stdout=stream,
-            stderr=subprocess.STDOUT,
-            check=False,
-            env=env,
-        )
     expected = 20 * duration
+    command = [sys.executable, str(QA), "audit", str(run), "--expected-frames", str(expected)]
+    if not probes:
+        command.append("--tracks-only")
+    with log.open("w") as stream:
+        proc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, env=env)
+    if proc.returncode:
+        raise RuntimeError(f"Full recording audit failed. See {log}")
     visibility = {}
     if probes:
         metadata = json.loads((run / "dataset_info.json").read_text())
         if metadata["visibility_probes"] != probes or metadata["renderer"]["mode"] != "capture":
             raise ValueError(f"{segment['name']} has different capture settings or probe groups")
-        probe_log = run.parent / "reappearance.log"
-        with probe_log.open("w") as stream:
-            checked = subprocess.run([sys.executable, str(ROOT / "tests/validate_render_reappearance.py"),
-                                      "audit", str(run), "--expected-frames", str(expected)],
-                                     stdout=stream, stderr=subprocess.STDOUT, env=env)
-        if checked.returncode:
-            raise RuntimeError(f"Instance reappearance audit failed. See {probe_log}")
         verified = json.loads((run / "reappearance.json").read_text())
         if verified["config_sha256"] != digest or not verified["both_types"] or verified["misses"]:
             raise ValueError(f"{segment['name']} failed the first-frame identity criteria")
@@ -178,8 +142,6 @@ def audit(run, segment, duration, digest, probes=None):
                       "unbound_targets": verified["unbound_targets"], "geometry_counts": verified["geometry_counts"],
                       "reappearances": [e for e in verified["events"] if e["complete_hidden_ticks"] >= 3],
                       "renderer_sha256": metadata["renderer"]["sha256"]}
-    if proc.returncode:
-        raise RuntimeError(f"Full recording audit failed. See {log}")
     report = json.loads((run / "occlusion_acceptance.json").read_text())
     counts = {
         "sensor.camera.rt_lens": 6 * expected,
@@ -259,7 +221,7 @@ def execute(output, plan, stage, host, port, launch_server=False):
         raise ValueError("Existing batch uses different inputs. Choose a new output directory")
     if not frozen.exists():
         atomic_json(frozen, definition)
-    result_path = output / "batch_acceptance.json"
+    result_path = output / PUBLICATION_NAME
     if stage in ("all", "capture", "audit"):
         if stage in ("all", "audit"):
             atomic_json(result_path, {"status": "running", "segments": []})
@@ -291,7 +253,7 @@ def execute(output, plan, stage, host, port, launch_server=False):
     if stage in ("all", "reel"):
         from tools._batch_reel import render_reel
 
-        result = json.loads(result_path.read_text())
+        result = read_publication(output)
         if (
             result["status"] != "passed"
             or {s["name"]: s["config_sha256"] for s in result["segments"]} != definition["config_sha256"]
@@ -323,8 +285,8 @@ def main():
                 plan["reappearance"] = True
             execute(output, plan, args.stage, args.host, args.port, args.launch_server or plan.get("reappearance"))
         except Exception as exc:
-            result_path = output / "batch_acceptance.json"
-            if result_path.exists() and json.loads(result_path.read_text()).get("status") == "running":
+            result_path = output / PUBLICATION_NAME
+            if result_path.exists() and read_publication(output).get("status") == "running":
                 atomic_json(result_path, {"status": "failed", "error": str(exc)})
             raise
 

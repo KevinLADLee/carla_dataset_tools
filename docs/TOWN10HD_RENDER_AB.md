@@ -2,7 +2,7 @@
 
 ## 录制前的验收标准
 
-1. 两次均经正式录制入口启动独占的 CARLA 1.0 服务，使用相同的 Town10HD_Opt YAML、随机种子、路线、天气、Epic 画质、阻塞鱼眼回读和 64 次采样。对照使用引擎原有遮挡设置，实验组用独立用户目录加载已验证的三项修正。每次保存启动参数和渲染设置的原文与哈希供追溯。
+1. 两次均经独立质检工具复用正式录制会话，启动独占的 CARLA 1.0 服务，使用相同的 Town10HD_Opt YAML、随机种子、路线、天气、Epic 画质、阻塞鱼眼回读和 64 次采样。对照使用引擎原有遮挡设置，实验组用独立用户目录加载已验证的三项修正。每次保存启动参数和渲染设置的原文与哈希供追溯。
 2. 每段 480 个连续世界帧，固定步长 0.05 秒。自车移动至少 10 米，至少一台背景车移动 5 米，两名行人使用官方控制器过街。逐帧解码六路鱼眼、六路共机位实例相机、HSS，复核世界对象、车辆状态及行人轨迹。每路应有 480 条，缺帧、重复帧、错配均为零，测量与主时钟最大误差 ≤1 微秒。
 3. 每段至少有一个车辆和一个行人再现事件。在同一实例机位用动态 actor 的世界位姿和独立视线采样确定可见、连续遮挡至少三帧、再次可见的次序。逐帧保存独立参考、原始实例码与像素数，报告首次重新命中目标的帧和图中同一实例首次出现的帧。参考射线针对目标内部的预定采样点；视场外和几何不能确定的帧另计。图像边缘可能早于有限数量的参考射线露出。
 4. 仅用遮挡前的独立几何对应建立 actor 与实例码的关联。修正组在几何已确认可见的再现首帧必须已画出同一实例，禁止用之后的帧补配。两轮按相对帧、目标和机位对照，分别报告失败和成功；默认组出现零延迟也按实报告。交换再现后的实例码或错开单路时间戳，验收应能检出。
@@ -19,7 +19,7 @@ py=.venv/bin/python
 "$py" tests/validate_render_reappearance.py scene "$audit/scene.yaml"
 targets=(parked_target crossing_01 crossing_02 return_01 return_02 traffic_sedan traffic_suv)
 for mode in stock capture; do
-    "$py" data_recorder.py --config "$audit/scene.yaml" --output-root "$audit/$mode" \
+    "$py" tools/occlusion_qa.py record --config "$audit/scene.yaml" --output-root "$audit/$mode" \
         --port 3108 --launch-server "$mode" \
         --visibility-probes ego_vehicle/instance_front_left "${targets[@]}" \
         --visibility-probes ego_vehicle/instance_front "${targets[@]}"

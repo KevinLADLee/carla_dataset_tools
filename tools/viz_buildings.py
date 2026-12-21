@@ -10,7 +10,7 @@ import sys
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from core.transform import carla_bbox_to_bbox
+from recorder.carla_transform import carla_bbox_to_bbox
 
 def main():
     argparser = argparse.ArgumentParser(description=__doc__)

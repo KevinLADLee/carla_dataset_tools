@@ -17,83 +17,17 @@
 
 ## 架构概述
 
-### 项目结构
+生产代码按数据的生命周期划分。新增能力时先确定谁持有状态，再选入口。
 
-```
-carla_dataset_tools/
-├── batch/                       # BatchOptions, run_batch, batch_status
-├── config/                      # 配置管理
-│   ├── config_manager.py        # YAML 配置加载器和验证器
-│   └── profiles/                # 预配置文件
-│       ├── default.yaml         # 默认配置
-│       ├── kitti.yaml           # KITTI 数据集风格
-│       ├── argoverse.yaml       # Argoverse 数据集风格
-│       ├── simple.yaml          # 简单测试配置
-│       └── route_example.yaml   # 路线配置示例
-├── label_tools/                 # 标注脚本
-│   ├── kitti_objects_label.py   # KITTI 格式标注
-│   ├── yolo_label.py            # YOLOv5 格式标注
-│   └── kitti_object/            # KITTI 工具
-├── recorder/                    # 核心录制模块
-│   ├── session.py               # DataRecorder, RecorderOptions
-│   ├── actor_tree.py            # Actor 层级管理
-│   ├── actor_factory.py         # Actor 和传感器生成
-│   ├── vehicle.py               # 车辆录制,带路线跟随
-│   ├── sensor.py                # 基础传感器类
-│   ├── camera.py                # 相机传感器
-│   ├── lidar.py                 # 激光雷达传感器
-│   ├── radar.py                 # 雷达传感器
-│   └── agents/                  # 自动驾驶和导航代理
-│       ├── navigation/          # 导航组件
-│       │   └── global_route_planner.py  # 拓扑感知路径规划
-│       └── ...
-├── routes/                      # 车辆路线定义
-│   ├── README.md                # 路线系统文档
-│   └── *.yaml, *.pkl            # 路线文件 (YAML + pickle)
-├── core/                        # 核心共享模块
-│   ├── recording_reader.py      # RecordingReader.frame_groups()
-│   ├── verification/            # verify_recording, verify_batch
-│   ├── geometry.py              # 几何类型 (Vector3d, Location, Transform 等)
-│   ├── types.py                 # 标签和对象类型
-│   ├── transform.py             # 坐标转换
-│   ├── converters.py            # 数据格式转换器
-│   └── logger.py                # 统一日志系统
-├── tools/                       # CLI 工具脚本
-│   ├── viz_lidar.py             # 点云可视化
-│   ├── viz_map.py               # 地图可视化
-│   ├── viz_actor_tree.py        # Actor树可视化（录制前）
-│   ├── editor_route.py          # 交互式路线创建工具
-│   ├── data_generate_imageset.py # 数据集文件列表生成
-│   ├── config_convert.py        # JSON 到 YAML 转换器
-│   ├── config_list.py           # 列出可用配置文件
-│   ├── config_validate.py       # 配置验证工具
-│   └── debug_info.py            # 调试信息显示
-├── data_recorder.py             # 主录制脚本
-└── param.py                     # 全局参数
-```
+| 入口 | 职责 |
+| --- | --- |
+| [config](../config/capture.py) | `ConfigManager.load_request` 解析 YAML 并保留原始字节，`RecorderOptions` 保存进程运行参数。 |
+| [recorder](../recorder/session.py) | `DataRecorder.record` 独占世界时钟并管理资源，`IndexManager` 提交完整帧组。 |
+| [batch](../batch/) | `run_batch` 协调录制子进程，`batch_status` 查看进度。 |
+| [core](../core/) | `discover_recordings` 按发布清单选段，`RecordingReader` 联合读取，`verify_recording` 与 `verify_batch` 离线核验。 |
+| [tools](../tools/) 和 [label_tools](../label_tools/) | 配置命令、专项质检、预览和标注。离线工具可在没有 CARLA 绑定的机器上处理可信归档。 |
 
-### 核心组件
-
-#### 1. ConfigManager (config/config_manager.py)
-
-集中式配置管理和验证:
-
-```python
-class ConfigManager:
-    """
-    管理 YAML 配置加载和验证
-
-    特性:
-    - 基于配置文件的配置
-    - CARLA 1.0 API 验证
-    - 地图和天气预设验证
-    - 安全性: 10MB 文件大小限制
-    """
-```
-
-#### 2. DataRecorder、ActorFactory 和 ActorTree
-
-[录制会话](../recorder/session.py)负责仿真设置、同步推进、采样和清理。[ActorFactory](../recorder/actor_factory.py)解析地图出生点、车辆、路侧单元和挂载参数。[ActorTree](../recorder/actor_tree.py)批量生成并管理节点，在每个采样步等待所有写入器完成。
+详见[数据流、依赖和扩展位置](ARCHITECTURE.md)及[实录回归](ARCHITECTURE_REGRESSION.md)。
 
 ---
 
@@ -128,7 +62,7 @@ world_settings:
   max_substep_delta_time: 0.01
   max_substeps: 16
 
-# 交通灯时间
+# 可选。省略此段时保留地图配时。增加 record_states: true 可按采样帧保存灯态。
 traffic_lights:
   red_time: 2.0
   green_time: 2.0
@@ -383,22 +317,22 @@ except ConfigValidationError as e:
 ```python
 from pathlib import Path
 from config.config_manager import ConfigManager
-from recorder.session import DataRecorder, RecorderOptions
+from config.capture import RecorderOptions
+from recorder.session import DataRecorder
 from core.verification import verify_recording
 
-manager = ConfigManager()
-request = Path("config/profiles/fisheye_hss.yaml")
-config = manager.load_config(request)
+source = Path("config/profiles/fisheye_hss.yaml")
+request = ConfigManager().load_request(source)
 session = DataRecorder(RecorderOptions(port=3670, launch_server="capture"))
-session.start_record(config, source_bytes=manager.source_bytes, config_source="file")
-print(verify_recording(session.base_save_dir, request))
+directory = session.record(request)
+print(verify_recording(directory, source))
 ```
 
 ### 变换工具
 
 ```python
-from core.transform import Transform, Location, Rotation
-from core.transform import transform_to_carla_transform
+from core.geometry import Transform, Location, Rotation
+from recorder.carla_transform import transform_to_carla_transform
 
 # 创建变换
 transform = Transform(

@@ -1,12 +1,7 @@
-"""
-CARLA Dataset Tools - Core Module
+"""Shared, simulator-independent recording formats and offline processing.
 
-This module contains core shared components used across the project:
-- geometry: Geometric types (Vector3d, Location, Rotation, Transform, BoundingBox)
-- types: Label and object types
-- transform: Coordinate transformation utilities
-- converters: Data format converters
-- logger: Unified logging system
+Use core.publication to select takes, core.recording_reader to align frames
+and core.verification to validate archived data. Simulator adapters live in recorder.
 """
 
 from .geometry import Vector3d, Location, Rotation, Transform, BoundingBox

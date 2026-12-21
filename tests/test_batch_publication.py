@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from core.batch_plan import open_plan
+from core.publication import build_publication, published_runs, read_publication
 from core.recording_index import discover_recordings
 from label_tools.recordings import output_key
 from tests import test_verify_recording
@@ -46,6 +47,27 @@ class BatchPublicationTests(unittest.TestCase):
         publication = dict(format='capture-batch-v1', plan_sha256=self.plan['plan_sha256'],
                            status='passed', total_frames=4, segments=self.segments)
         self.manifest.write_text(json.dumps(publication | changes))
+
+    def test_publication_round_trip_uses_plan_order_without_the_live_ledger(self):
+        accepted = {s['job_id']: s for s in reversed(self.segments)}
+        publication = build_publication(self.root, self.plan, accepted)
+        self.assertEqual(publication['segments'], self.segments)
+        self.assertFalse(self.manifest.exists())
+        self.assertEqual(discover_recordings(self.root), [])
+        self.manifest.write_text(json.dumps(publication))
+        (self.root / 'batch_state.json').write_text('incomplete scheduler state')
+        self.assertEqual(published_runs(self.root, read_publication(self.root)), self.runs)
+        self.assertEqual(discover_recordings(self.root), self.runs)
+        self.assertTrue(verify_batch(self.root)['passed'])
+
+    def test_builder_rejects_missing_extra_or_misassigned_takes_before_publication(self):
+        first, second = self.segments
+        a, b = first['job_id'], second['job_id']
+        for accepted in ({a: first}, {a: first, b: second, 'other': first}, {a: second, b: first},
+                         {a: first, b: first}, {a: first | dict(attempt=1), b: second}):
+            with self.subTest(accepted=accepted), self.assertRaises(ValueError):
+                build_publication(self.root, self.plan, accepted)
+        self.assertFalse(self.manifest.exists())
 
     def test_unpublished_attempts_hidden_at_every_level(self):
         for status in (None, 'running', 'failed', 'partial'):
@@ -86,6 +108,15 @@ class BatchPublicationTests(unittest.TestCase):
         self.assertFalse(report['passed'], report)
         with self.assertRaises((ValueError, OSError)):
             discover_recordings(self.base)
+
+    def test_discovery_and_replay_require_a_local_finite_publication(self):
+        self.publish(unused=float('nan'))
+        self.assert_rejected()
+        self.publish()
+        elsewhere = self.base / 'other.json'
+        self.manifest.rename(elsewhere)
+        self.manifest.symlink_to(elsewhere)
+        self.assert_rejected()
 
     def test_swapped_missing_extra_segments_and_plan_identity(self):
         first, second = self.segments

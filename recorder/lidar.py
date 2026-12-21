@@ -7,8 +7,8 @@ import transforms3d
 from plyfile import PlyData, PlyElement
 
 from recorder.sensor import Sensor
-from core.geometry import Rotation
-from core.transform import Transform, carla_transform_to_transform
+from core.geometry import Rotation, Transform
+from recorder.carla_transform import carla_transform_to_transform
 
 
 class Lidar(Sensor):

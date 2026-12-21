@@ -176,10 +176,8 @@ class RecordingReader:
             raise ValueError(f'{self.root}: expected CARLA 1.0 client and server')
         if 'index_checkpoint' in meta:
             verify_checkpoint(self.root, meta)
-        self.config = ConfigManager().load_recording(self.root)
+        self.config = ConfigManager().load_recording(self.root, manifest=meta)
         plan = self.config['recording']
-        if meta.get('config_source') == 'profile' and 'recording.map' in meta.get('config_overrides', {}):
-            plan['map'] = meta['config_overrides']['recording.map']
         self.step = plan['frame_step']
         self.interval = self.step * self.config['world_settings']['fixed_delta_seconds']
         expected = len(range(0, plan['frame_total'], self.step))

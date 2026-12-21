@@ -1,6 +1,14 @@
 #!/usr/bin/python3
+import math
+
 import carla
-from core.transform import *
+
+from core.geometry import Location, Transform, Vector3d
+from recorder.carla_transform import (
+    carla_transform_to_transform,
+    carla_vec3d_to_vec3d,
+    transform_to_carla_transform,
+)
 
 
 class PseudoActor(object):

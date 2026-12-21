@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from config.config_manager import ConfigManager, ConfigValidationError
+from config.traffic import pedestrian_population, vehicle_population
 
 
 def main():
@@ -83,8 +84,21 @@ def main():
         print(f"  Number of actors: {len(config['actors'])}")
 
         if 'other_vehicles' in config:
-            ov = config['other_vehicles']
-            print(f"  Requested background vehicles: {ov.get('count', 0) + len(ov.get('spawn_points', []))}")
+            vehicles = vehicle_population(config)
+            print(f"  Requested background vehicles: {vehicles.requested}")
+            print(f"  Traffic Manager seed: {vehicles.seed}")
+        if 'pedestrians' in config:
+            people = pedestrian_population(config)
+            print(f"  Pedestrian crossings: {people.fixed_count}")
+            print(f"  Random pedestrians: {people.count}, seed: {people.seed}")
+        for key in ('other_vehicles', 'pedestrians'):
+            if 'radius_m' in config.get(key, {}):
+                print(f"  {key} spawn radius: {config[key]['radius_m']} m around {config['actors'][0]['name']}")
+        lights = config.get('traffic_lights', {})
+        timing = 'map defaults'
+        if 'red_time' in lights:
+            timing = f"red {lights['red_time']}s, green {lights['green_time']}s, yellow {lights['yellow_time']}s"
+        print(f"  Traffic lights: {timing}, record states: {lights.get('record_states', False)}")
 
         # Show sensor count
         total_sensors = sum(len(actor.get('sensors', [])) for actor in config['actors'])

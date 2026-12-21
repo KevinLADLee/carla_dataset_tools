@@ -3,7 +3,8 @@
 from pathlib import Path
 
 from core.geometry import Transform, Location, Rotation
-from core.recording_index import discover_recordings, sensor_catalog
+from core.publication import discover_recordings
+from core.recording_index import sensor_catalog
 from param import RAW_DATA_PATH
 
 

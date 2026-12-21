@@ -7,18 +7,15 @@ import hashlib
 import json
 import math
 import os
-import re
 from pathlib import Path
 from typing import Dict, Any, Optional
 
 import yaml
 
+from config.capture import CaptureRequest
 from config.sensor_catalog import MESSAGE_TYPES, SENSOR_ATTRIBUTES as BLUEPRINT_ATTRIBUTES
-
-
-class ConfigValidationError(Exception):
-    """Raised when configuration validation fails"""
-    pass
+from config.traffic import pedestrian_population, validate_pedestrians, validate_traffic, vehicle_population, walker_name
+from config.validation import ConfigValidationError, check_fields, check_name, check_seed, number
 
 
 class _CaptureLoader(yaml.SafeLoader):
@@ -40,38 +37,18 @@ class _CaptureLoader(yaml.SafeLoader):
         return node
 
 
-def _check_fields(value, allowed, path):
-    if not isinstance(value, dict):
-        raise ConfigValidationError(f"{path} must be a mapping")
-    for key in value:
-        if key not in allowed:
-            raise ConfigValidationError(f"Unknown configuration field {path}.{key}")
-
-
-def _number(value, path, *, minimum=None, integer=False):
-    if type(value) not in (int, float) or not math.isfinite(value):
-        raise ConfigValidationError(f"{path} must be a finite number")
-    if integer and not isinstance(value, int):
-        raise ConfigValidationError(f"{path} must be an integer")
-    if minimum is not None and value < minimum:
-        raise ConfigValidationError(f"{path} must be >= {minimum}")
-
-
-def _check_name(value, path):
-    if (not isinstance(value, str) or not value.strip() or value in ('.', '..')
-            or any(c in value for c in ('/', '\\', '\x00'))):
-        raise ConfigValidationError(f"{path} must be a non-empty directory name")
-
-
 def _check_pose(value, path):
-    _check_fields(value, {'x', 'y', 'z', 'roll', 'pitch', 'yaw'}, path)
+    check_fields(value, {'x', 'y', 'z', 'roll', 'pitch', 'yaw'}, path)
     for key, coord in value.items():
-        _number(coord, f"{path}.{key}")
+        number(coord, f"{path}.{key}")
 
 
 def traffic_seed(config):
-    """Use one repeatable seed for both the background spawn plan and Traffic Manager."""
-    return config.get('recording', {}).get('seed', 42)
+    return vehicle_population(config).seed
+
+
+def pedestrian_seed(config):
+    return pedestrian_population(config).seed
 
 
 def with_actor_names(config):
@@ -84,7 +61,7 @@ def with_actor_names(config):
     for position, actor in enumerate(actors, 1):
         if 'name' not in actor:
             prefix = 'others.infrastructure' if actor['type'].startswith('infrastructure') else actor['type']
-            _check_name(prefix, f'actors[{position - 1}].type')
+            check_name(prefix, f'actors[{position - 1}].type')
             suffix = position
             name = f"{prefix}_{suffix}"
             while name in reserved:
@@ -94,6 +71,14 @@ def with_actor_names(config):
             actor = dict(actor, name=name)
         resolved.append(actor)
     return dict(config, actors=resolved)
+
+
+def reject_scene_probes(config):
+    """Reject obsolete fields for new YAML and in-memory capture requests."""
+    if isinstance(config, dict) and 'occlusion' in config:
+        raise ConfigValidationError(
+            "Remove 'occlusion' from the capture YAML. For visibility checks use tools/occlusion_qa.py record."
+        )
 
 
 class ConfigManager:
@@ -121,7 +106,6 @@ class ConfigManager:
         'recording': ['frame_total', 'frame_step', 'map'],
         'world_settings': ['synchronous_mode', 'fixed_delta_seconds',
                           'substepping', 'max_substep_delta_time', 'max_substeps'],
-        'traffic_lights': ['red_time', 'green_time', 'yellow_time'],
         'actors': [],  # List, will be validated separately
     }
 
@@ -146,56 +130,51 @@ class ConfigManager:
         self.config = None
         self.source_bytes = None
 
+    def load_request(self, path=None, *, profile=None, expected_hash=None) -> CaptureRequest:
+        """Resolve exactly one input. Only named profiles consult CARLA_MAP.
+
+        A published batch can supply its frozen digest to read an archived YAML.
+        """
+        if (path is None) == (profile is None):
+            raise ValueError('Specify either a configuration path or a profile')
+        if profile is not None:
+            if expected_hash is not None:
+                raise ValueError('Only archived files may supply a configuration hash')
+            path = self.profiles_dir / f"{profile}.yaml"
+            override = os.environ.get('CARLA_MAP')
+            if override is not None:
+                print(f"Config override: map = {override} (from CARLA_MAP env)")
+            return self._load_file(path, config_source='profile', map_override=override)
+        return self._load_file(Path(path), expected_hash=expected_hash)
+
     def load_profile(self, profile_name: str) -> Dict[str, Any]:
-        """
-        Load a configuration profile by name
-
-        Args:
-            profile_name: Name of the profile (without .yaml extension)
-
-        Returns:
-            Configuration dictionary
-
-        Raises:
-            FileNotFoundError: If profile doesn't exist
-            ConfigValidationError: If configuration is invalid
-        """
-        profile_path = self.profiles_dir / f"{profile_name}.yaml"
-        return self._load_file(profile_path, apply_env=True)
+        """Load effective settings for a named profile, including environment overrides."""
+        return self.load_request(profile=profile_name).config
 
     def load_config(self, config_path: str) -> Dict[str, Any]:
-        """
-        Load configuration from a YAML file
+        """Load effective settings for an explicit YAML file."""
+        return self.load_request(config_path).config
 
-        Args:
-            config_path: Path to YAML configuration file
-
-        Returns:
-            Configuration dictionary
-
-        Raises:
-            FileNotFoundError: If config file doesn't exist
-            ConfigValidationError: If configuration is invalid
-        """
-        return self._load_file(Path(config_path), apply_env=False)
-
-    def load_recording(self, directory):
-        """Read a take without depending on the current contents of routes/."""
+    def load_recording(self, directory, *, manifest=None):
+        """Resolve archived settings against the reader's manifest snapshot, never the live environment."""
         self.config = None
         self.source_bytes = None
         root = Path(directory)
-        manifest = json.loads((root / 'dataset_info.json').read_text())
-        if 'resolved_config_file' not in manifest and 'resolved_config_sha256' not in manifest:
-            return self._load_file(root / 'capture.yaml', apply_env=False, expected_hash=manifest.get('config_sha256'))
-        resolved = root / 'capture.resolved.yaml'
-        if manifest.get('resolved_config_file') != resolved.name:
-            raise ConfigValidationError(f'{root}: unexpected resolved configuration filename')
-        digest = manifest.get('resolved_config_sha256')
-        if not digest:
-            raise ConfigValidationError(f'{resolved}: missing configuration hash')
-        return self._load_file(resolved, apply_env=False, expected_hash=digest)
+        if manifest is None:
+            manifest = json.loads((root / 'dataset_info.json').read_text())
+        path, digest = root / 'capture.yaml', manifest.get('config_sha256')
+        if 'resolved_config_file' in manifest or 'resolved_config_sha256' in manifest:
+            path = root / 'capture.resolved.yaml'
+            if manifest.get('resolved_config_file') != path.name:
+                raise ConfigValidationError(f'{root}: unexpected resolved configuration filename')
+            digest = manifest.get('resolved_config_sha256')
+            if not digest:
+                raise ConfigValidationError(f'{path}: missing configuration hash')
+        source = manifest.get('config_source', 'file')
+        override = manifest.get('config_overrides', {}).get('recording.map') if source == 'profile' else None
+        return self._load_file(path, config_source=source, map_override=override, expected_hash=digest).config
 
-    def _load_file(self, config_path, *, apply_env, expected_hash=None):
+    def _load_file(self, config_path, *, config_source='file', map_override=None, expected_hash=None):
         self.config = None
         self.source_bytes = None
         with config_path.open('rb') as stream:
@@ -210,37 +189,18 @@ class ConfigManager:
             raise ConfigValidationError(f"Failed to parse YAML configuration {config_path}: {exc}") from exc
         if not isinstance(config, dict):
             raise ConfigValidationError(f"{config_path} must contain a configuration mapping")
-        if apply_env and isinstance(config.get('recording'), dict):
-            self._apply_env_overrides(config)
-        self._validate_config(config, str(config_path))
+        if map_override is not None and isinstance(config.get('recording'), dict):
+            config['recording']['map'] = map_override
+        # Only archived takes and published batch snapshots supply a verified digest.
+        # Retain earlier probe requests for offline comparison against their manifests.
+        scene = config
+        if expected_hash is not None and 'occlusion' in config:
+            scene = config.copy()
+            del scene['occlusion']
+        self._validate_config(scene, str(config_path))
         self.config = with_actor_names(config)
         self.source_bytes = source
-        return self.config
-
-    def _apply_env_overrides(self, config: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Apply environment variable overrides to configuration
-
-        Environment variables:
-            CARLA_HOST: Override host
-            CARLA_PORT: Override port
-            CARLA_MAP: Override map name
-
-        Args:
-            config: Configuration dictionary
-
-        Returns:
-            Configuration with overrides applied
-        """
-        # Host and port are handled at runtime level, not in config file
-        # But we can override map if needed
-        if 'CARLA_MAP' in os.environ:
-            if 'recording' not in config:
-                config['recording'] = {}
-            config['recording']['map'] = os.environ['CARLA_MAP']
-            print(f"Config override: map = {os.environ['CARLA_MAP']} (from CARLA_MAP env)")
-
-        return config
+        return CaptureRequest(self.config, source, config_source, map_override)
 
     def _validate_config(self, config: Dict[str, Any], config_path: str):
         """
@@ -253,12 +213,12 @@ class ConfigManager:
         Raises:
             ConfigValidationError: If validation fails
         """
-        _check_fields(config, self.REQUIRED_KEYS.keys() | {'spectator', 'sensor_templates', 'other_vehicles', 'pedestrians'},
-                      config_path)
+        reject_scene_probes(config)
+        optional = {'spectator', 'sensor_templates', 'other_vehicles', 'pedestrians', 'traffic_lights'}
+        check_fields(config, self.REQUIRED_KEYS.keys() | optional, config_path)
         optional_fields = {
             'recording': {'weather', 'seed', 'index_segment_frames'},
             'world_settings': {'vehicle_stabilization'},
-            'traffic_lights': set(),
         }
         # Check top-level required sections
         for section, required_keys in self.REQUIRED_KEYS.items():
@@ -269,7 +229,7 @@ class ConfigManager:
 
             # Check required keys in section
             if required_keys:
-                _check_fields(config[section], set(required_keys) | optional_fields[section], section)
+                check_fields(config[section], set(required_keys) | optional_fields[section], section)
                 for key in required_keys:
                     if key not in config[section]:
                         raise ConfigValidationError(
@@ -278,10 +238,7 @@ class ConfigManager:
 
         # Validate recording settings
         if 'seed' in config['recording']:
-            seed = config['recording']['seed']
-            _number(seed, 'recording.seed', minimum=0, integer=True)
-            if seed > 2147483647:
-                raise ConfigValidationError('recording.seed exceeds signed int32')
+            check_seed(config['recording']['seed'], 'recording.seed')
         self._validate_recording_settings(config['recording'], config_path)
 
         # Validate world settings
@@ -292,23 +249,8 @@ class ConfigManager:
             for key in ('x', 'y', 'z'):
                 if key not in config['spectator']:
                     raise ConfigValidationError(f'spectator.{key} is required')
-        traffic = config['traffic_lights']
-        for key, seconds in traffic.items():
-            _number(seconds, f'traffic_lights.{key}', minimum=0)
-        if 'other_vehicles' in config:
-            traffic = config['other_vehicles']
-            _check_fields(traffic, {'count', 'spawn_points'}, 'other_vehicles')
-            _number(traffic.get('count', 0), 'other_vehicles.count', minimum=0, integer=True)
-            points = traffic.get('spawn_points', [])
-            if not isinstance(points, list):
-                raise ConfigValidationError('other_vehicles.spawn_points must be a list of map indices')
-            for i, point in enumerate(points):
-                _number(point, f'other_vehicles.spawn_points[{i}]', integer=True, minimum=0)
-
-        if 'pedestrians' in config:
-            self._validate_pedestrians(config['pedestrians'], config['world_settings'])
-        # Validate actors
         self._validate_actors(config['actors'], config_path, config['recording']['map'])
+        validate_traffic(with_actor_names(config))
         self._validate_sampling(config)
 
     @staticmethod
@@ -320,7 +262,7 @@ class ConfigManager:
             for j, sensor in enumerate(actor.get('sensors', [])):
                 tick = sensor.get('sensor_tick', 0)
                 path = f'actors[{i}].sensors[{j}].sensor_tick'
-                _number(tick, path, minimum=0)
+                number(tick, path, minimum=0)
                 if tick <= delta:
                     continue
                 if sensor['type'] in MESSAGE_TYPES:
@@ -335,8 +277,8 @@ class ConfigManager:
     def _validate_recording_settings(self, recording: Dict[str, Any], config_path: str):
         """Validate recording section"""
         for key in ('frame_total', 'frame_step'):
-            _number(recording[key], f'recording.{key}', integer=True, minimum=1)
-        _number(recording.get('index_segment_frames', 200), 'recording.index_segment_frames',
+            number(recording[key], f'recording.{key}', integer=True, minimum=1)
+        number(recording.get('index_segment_frames', 200), 'recording.index_segment_frames',
                 integer=True, minimum=1)
         map_name = recording['map']
         # Installed content packs determine map availability at connection time.
@@ -359,16 +301,16 @@ class ConfigManager:
                 raise ConfigValidationError(f'world_settings.{key} must be a boolean')
         if not world_settings['synchronous_mode']:
             raise ConfigValidationError('world_settings.synchronous_mode must be true for synchronized recording')
-        _number(world_settings['fixed_delta_seconds'], 'world_settings.fixed_delta_seconds')
+        number(world_settings['fixed_delta_seconds'], 'world_settings.fixed_delta_seconds')
         if not 0 < world_settings['fixed_delta_seconds'] <= 0.1:
             raise ConfigValidationError('world_settings.fixed_delta_seconds must be in (0, 0.1] seconds')
-        _number(world_settings['max_substep_delta_time'], 'world_settings.max_substep_delta_time', minimum=0)
-        _number(world_settings['max_substeps'], 'world_settings.max_substeps', integer=True, minimum=0)
+        number(world_settings['max_substep_delta_time'], 'world_settings.max_substep_delta_time', minimum=0)
+        number(world_settings['max_substeps'], 'world_settings.max_substeps', integer=True, minimum=0)
         if 'vehicle_stabilization' in world_settings:
             path = 'world_settings.vehicle_stabilization'
             stabilization = world_settings['vehicle_stabilization']
-            _check_fields(stabilization, {'init_tick_num'}, path)
-            _number(stabilization.get('init_tick_num', 5), path + '.init_tick_num', integer=True, minimum=0)
+            check_fields(stabilization, {'init_tick_num'}, path)
+            number(stabilization.get('init_tick_num', 5), path + '.init_tick_num', integer=True, minimum=0)
 
         # Validate substepping parameters
         if world_settings['substepping']:
@@ -390,41 +332,7 @@ class ConfigManager:
                     f"max_substep_delta_time * max_substeps ({max_allowed}) in {config_path}"
                 )
 
-    @staticmethod
-    def _validate_pedestrians(spec, settings):
-        _check_fields(spec, {'seed', 'cross_factor', 'crossings'}, 'pedestrians')
-        if not settings['synchronous_mode']:
-            raise ConfigValidationError('pedestrians requires synchronous_mode')
-        _number(spec.get('seed'), 'pedestrians.seed', minimum=0, integer=True)
-        if spec['seed'] > 2147483647:
-            raise ConfigValidationError('pedestrians.seed exceeds signed int32')
-        _number(spec.get('cross_factor'), 'pedestrians.cross_factor', minimum=0)
-        if spec['cross_factor'] > 1:
-            raise ConfigValidationError('pedestrians.cross_factor must be <= 1')
-        if not isinstance(spec.get('crossings'), list) or not spec['crossings']:
-            raise ConfigValidationError('pedestrians.crossings must be a non-empty list')
-        names = set()
-        for i, crossing in enumerate(spec['crossings']):
-            path = f'pedestrians.crossings[{i}]'
-            _check_fields(crossing, {'name', 'blueprint', 'start', 'goal', 'speed_mps'}, path)
-            name = crossing.get('name')
-            _check_name(name, path + '.name')
-            if name in names:
-                raise ConfigValidationError(f'{path}.name duplicates {name}')
-            names.add(name)
-            bp = crossing.get('blueprint')
-            if not isinstance(bp, str) or not re.fullmatch(r'walker\.pedestrian\.[0-9]+', bp):
-                raise ConfigValidationError(f'{path}.blueprint must identify one walker.pedestrian blueprint')
-            for key in ('start', 'goal'):
-                point = crossing.get(key)
-                _check_fields(point, set('xyz'), path + '.' + key)
-                for k in 'xyz':
-                    _number(point.get(k), f'{path}.{key}.{k}')
-            if all(crossing['start'][k] == crossing['goal'][k] for k in 'xy'):
-                raise ConfigValidationError(f'{path} needs distinct XY endpoints')
-            _number(crossing.get('speed_mps'), path + '.speed_mps', minimum=0)
-            if crossing['speed_mps'] == 0:
-                raise ConfigValidationError(f'{path}.speed_mps must be positive')
+    _validate_pedestrians = staticmethod(validate_pedestrians)
 
     def _validate_actors(self, actors: list, config_path: str, map_name=None):
         """Validate actors configuration"""
@@ -436,15 +344,15 @@ class ConfigManager:
         names = set()
         for i, actor in enumerate(actors):
             path = f'actors[{i}]'
-            _check_fields(actor, {'type', 'name', 'role', 'spawn_point', 'sensors', 'route', 'parked', 'tm_speed_kmh'}, path)
+            check_fields(actor, {'type', 'name', 'role', 'spawn_point', 'sensors', 'route', 'parked', 'tm_speed_kmh'}, path)
             if 'spawn_point' in actor:
                 if isinstance(actor['spawn_point'], dict):
                     _check_pose(actor['spawn_point'], path + '.spawn_point')
                 else:
-                    _number(actor['spawn_point'], path + '.spawn_point', minimum=0, integer=True)
+                    number(actor['spawn_point'], path + '.spawn_point', minimum=0, integer=True)
             actor_type = actor.get('type')
             if 'tm_speed_kmh' in actor:
-                _number(actor['tm_speed_kmh'], path + '.tm_speed_kmh', minimum=0)
+                number(actor['tm_speed_kmh'], path + '.tm_speed_kmh', minimum=0)
                 if not str(actor_type).startswith('vehicle.') or 'route' in actor or actor.get('parked'):
                     raise ConfigValidationError(f'{path}.tm_speed_kmh requires a Traffic Manager vehicle')
             if 'parked' in actor and (type(actor['parked']) is not bool or
@@ -455,7 +363,7 @@ class ConfigManager:
                 raise ConfigValidationError(f"{path}.type must be a vehicle blueprint or infrastructure")
             if 'name' in actor:
                 name = actor['name']
-                _check_name(name, path + '.name')
+                check_name(name, path + '.name')
                 if name in names:
                     raise ConfigValidationError(f"{path}.name duplicates actor {name!r}")
                 names.add(name)
@@ -497,12 +405,12 @@ class ConfigManager:
     def resolve_route(self, route, path='route', map_name=None):
         """Return the validated inline route, with actor options overriding editor file defaults."""
         options = {'mode', 'loop', 'speed_kmh', 'waypoints'}
-        _check_fields(route, options | {'from_file'}, path)
+        check_fields(route, options | {'from_file'}, path)
         if 'from_file' in route:
             if 'waypoints' in route:
                 raise ConfigValidationError(f'{path} cannot combine from_file and waypoints')
             data = self._load_route_file(route['from_file'], path)
-            _check_fields(data, options | {'map', 'metadata'}, f"{path} ({route['from_file']})")
+            check_fields(data, options | {'map', 'metadata'}, f"{path} ({route['from_file']})")
             defaults = {k: v for k, v in data.items() if k in options}
             if route.get('mode') == 'disabled':
                 defaults.pop('speed_kmh', None)
@@ -518,7 +426,7 @@ class ConfigManager:
         if mode not in ('strict', 'disabled'):
             raise ConfigValidationError(f'{path}.mode must be strict or disabled')
         if 'speed_kmh' in route:
-            _number(route['speed_kmh'], f'{path}.speed_kmh', minimum=0)
+            number(route['speed_kmh'], f'{path}.speed_kmh', minimum=0)
             if mode != 'strict':
                 raise ConfigValidationError(f'{path}.speed_kmh requires strict waypoint following')
         if 'loop' in route and not isinstance(route['loop'], bool):
@@ -529,9 +437,9 @@ class ConfigManager:
                 raise ConfigValidationError(f'{path}.waypoints requires at least 2 waypoints')
             for i, waypoint in enumerate(waypoints):
                 waypoint_path = f'{path}.waypoints[{i}]'
-                _check_fields(waypoint, set('xyz'), waypoint_path)
+                check_fields(waypoint, set('xyz'), waypoint_path)
                 for axis in 'xyz':
-                    _number(waypoint.get(axis), f'{waypoint_path}.{axis}')
+                    number(waypoint.get(axis), f'{waypoint_path}.{axis}')
         return route
 
     def _validate_sensors(self, sensors: list, actor_index: int, config_path: str):
@@ -569,7 +477,7 @@ class ConfigManager:
                 )
 
             name = sensor['name']
-            _check_name(name, path + '.name')
+            check_name(name, path + '.name')
             if name in names:
                 raise ConfigValidationError(f'{path}.name duplicates {name!r} in actors[{actor_index}]')
             names.add(name)
@@ -589,7 +497,7 @@ class ConfigManager:
                 sensor.update(attributes)
 
             fields = set(self.SENSOR_ATTRIBUTES[sensor_type]) | {'type', 'name', 'spawn_point'}
-            _check_fields(sensor, fields, path)
+            check_fields(sensor, fields, path)
 
     def list_profiles(self) -> list:
         """

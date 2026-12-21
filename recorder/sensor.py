@@ -13,7 +13,8 @@ from param import FRAME_TIMEOUT_SECONDS
 
 from recorder.actor import Actor
 from core.csv_utils import safe_append_to_csv
-from core.transform import Transform, carla_transform_to_transform
+from core.geometry import Transform
+from recorder.carla_transform import carla_transform_to_transform
 
 # Get logger instance
 logger = logging.getLogger(__name__)

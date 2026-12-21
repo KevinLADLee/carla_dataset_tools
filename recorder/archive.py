@@ -2,13 +2,13 @@
 import hashlib
 from itertools import count
 import logging
-import os
 from pathlib import Path
 import subprocess
 import time
 
 import yaml
 
+from config.capture import CaptureRequest
 from param import ROOT_PATH
 
 
@@ -25,18 +25,17 @@ def reserve_directory(root):
         return directory
 
 
-def archive_request(directory, config, source_bytes, config_source):
+def archive_request(directory, request: CaptureRequest):
     """Preserve exact validated YAML and freeze externally referenced waypoints."""
-    if source_bytes is None:
-        source_bytes = yaml.safe_dump(config, sort_keys=False).encode('utf-8')
-    (directory / 'capture.yaml').write_bytes(source_bytes)
-    fields = dict(config_file='capture.yaml', config_sha256=hashlib.sha256(source_bytes).hexdigest(),
-                  config_source=config_source, config_overrides={})
-    if config_source == 'profile' and 'CARLA_MAP' in os.environ:
-        fields['config_overrides']['recording.map'] = config['recording']['map']
+    config = request.config
+    (directory / 'capture.yaml').write_bytes(request.source_bytes)
+    fields = dict(config_file='capture.yaml', config_sha256=request.sha256,
+                  config_source=request.config_source, config_overrides={})
+    if request.map_override is not None:
+        fields['config_overrides']['recording.map'] = request.map_override
     if any('route' in actor for actor in config.get('actors', [])):
-        request = yaml.safe_load(source_bytes)
-        if any('from_file' in actor.get('route', {}) for actor in request['actors']):
+        original = yaml.safe_load(request.source_bytes)
+        if any('from_file' in actor.get('route', {}) for actor in original['actors']):
             resolved = yaml.safe_dump(config, sort_keys=False).encode('utf-8')
             (directory / 'capture.resolved.yaml').write_bytes(resolved)
             fields.update(resolved_config_file='capture.resolved.yaml',

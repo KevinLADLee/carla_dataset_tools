@@ -1,7 +1,6 @@
 """Validate every configured sensor against the actual files of a synchronous recording."""
 import argparse
 from collections import Counter
-import csv
 import hashlib
 import json
 import math
@@ -16,32 +15,7 @@ from config.sensor_catalog import AGGREGATE_TABLES
 from core.index_checkpoint import verify_checkpoint
 from core.verification import CAMERA_TYPES, NONVISUAL_TYPES, validate_observation
 from core.verification.checks import check, compare_attribute
-
-
-def csv_rows(path):
-    with path.open(encoding='utf-8', newline='') as stream:
-        reader = csv.DictReader(stream)
-        header = reader.fieldnames or ()
-        check(len(header) == len(set(header)), f'{path}: duplicate CSV header fields')
-        return list(reader)
-
-
-def frame_keys(rows, path):
-    frames, times = [], []
-    for row in rows:
-        frames.append(int(row['frame']))
-        times.append(float(row['timestamp']))
-    check(all(math.isfinite(value) for value in times), f'{path}: non-finite timestamp')
-    return frames, times
-
-
-def aligned_rows(path, frames, times):
-    rows = csv_rows(path)
-    actual_frames, actual_times = frame_keys(rows, path)
-    check(frames == actual_frames, f'{path}: expected the same ordered frames as master_index.csv')
-    for frame, expected, actual in zip(frames, times, actual_times):
-        check(abs(actual - expected) <= 1e-6, f'{path}: frame {frame}, timestamp {actual} != {expected}')
-    return rows
+from tools.quality.tables import aligned_rows, csv_rows, frame_keys
 
 
 def validate_recording(directory, config):

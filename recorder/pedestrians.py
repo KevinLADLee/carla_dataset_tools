@@ -1,23 +1,30 @@
-"""Explicit pedestrian crossings. All motion and observations use the recorder's tick."""
+"""Fixed crossings and roaming walkers share one controller lifecycle and clock."""
 import csv
 import math
 from pathlib import Path
 
 import carla
 
-from core.transform import carla_transform_to_transform
+from config.traffic import DEFAULT_CROSS_FACTOR, pedestrian_population, walker_name
+from recorder.carla_transform import carla_location_to_location, carla_transform_to_transform
 from param import FRAME_TIMEOUT_SECONDS
+from recorder.walker_sampling import WalkerSampler
 
 
 def location(point):
     return carla.Location(x=point['x'], y=-point['y'], z=point['z'])
 
 
+def _xyz(point):
+    return carla_location_to_location(point).to_dict()
+
+
 class Crossings:
-    def __init__(self, world, spec, directory, cleanup, *, actor_cleanup=None):
+    def __init__(self, world, spec, directory, cleanup, *, actor_cleanup=None, population=None):
         self.world = world
         self.map = world.get_map()
-        self.spec = spec
+        self.population = population or pedestrian_population({'pedestrians': spec})
+        self.cross_factor = spec.get('cross_factor', DEFAULT_CROSS_FACTOR)
         self.directory = Path(directory)
         self.cleanup = cleanup
         self.actor_cleanup = actor_cleanup if actor_cleanup is not None else cleanup
@@ -32,27 +39,61 @@ class Crossings:
                 polygon = []
             else:
                 polygon.append(xy)
-        self.metadata = {'requested': len(spec['crossings']), 'actors': {}, 'map_crosswalks_xy': polygons,
+        self.fixed = spec.get('crossings', [])
+        self.metadata = {'requested': self.population.requested, 'actors': {}, 'map_crosswalks_xy': polygons,
                          'trajectory_file': 'pedestrian_tracks.csv'}
 
-    def spawn(self):
-        self.world.set_pedestrians_seed(self.spec['seed'])
-        self.world.set_pedestrians_cross_factor(self.spec['cross_factor'])
+    @property
+    def actors(self):
+        return {plan['name']: walker for plan, walker, _ in self.walkers}
+
+    def _attach(self, plan, walker, controller_bp):
+        self.actor_cleanup.callback(walker.destroy)
+        controller = self.world.spawn_actor(controller_bp, carla.Transform(), attach_to=walker)
+        self.actor_cleanup.callback(controller.destroy)
+        self.walkers.append((plan, walker, controller))
+        info = dict(actor_id=walker.id, controller_id=controller.id, blueprint=walker.type_id)
+        if self.population.count:
+            info.update(start=plan['start'], goal=plan['goal'], speed_mps=plan['speed_mps'])
+            self.metadata['spawned'] = len(self.walkers)
+        self.metadata['actors'][plan['name']] = info
+
+    def _spawn_random(self, lib, controller_bp, origin):
+        self.sampler = WalkerSampler(self.world, self.map, self.population)
+        self.metadata['sampling'] = self.sampler.source
+        spawned = 0
+        for start, goal, bp in self.sampler.candidates(lib, origin):
+            speeds = bp.get_attribute('speed').recommended_values if bp.has_attribute('speed') else []
+            speed = float(speeds[1]) if len(speeds) > 1 else 1.4
+            self.metadata['attempts'] += 1
+            walker = self.world.try_spawn_actor(bp, carla.Transform(start))
+            if walker is not None:
+                plan = dict(name=walker_name(spawned), start=_xyz(start), goal=_xyz(goal), speed_mps=speed, roam=True)
+                self._attach(plan, walker, controller_bp)
+                spawned += 1
+                if spawned == self.population.count:
+                    return
+        raise RuntimeError(f'pedestrians: requested {self.population.count} random walkers, spawned {spawned} '
+                           f'within radius_m={self.population.radius_m} after {self.metadata["attempts"]} spawn attempts')
+
+    def spawn(self, *, origin=None):
+        if self.population.count:
+            self.metadata.update(seed=self.population.seed, origin=_xyz(origin) if origin is not None else None,
+                                 radius_m=self.population.radius_m, attempts=0, spawned=0)
+        self.world.set_pedestrians_seed(self.population.seed)
+        self.world.set_pedestrians_cross_factor(self.cross_factor)
         lib = self.world.get_blueprint_library()
         controller_bp = lib.find('controller.ai.walker')
-        for crossing in self.spec['crossings']:
+        for crossing in self.fixed:
             name = crossing['name']
             try:
                 bp = lib.find(crossing['blueprint'])
                 walker = self.world.spawn_actor(bp, carla.Transform(location(crossing['start'])))
-                self.actor_cleanup.callback(walker.destroy)
-                controller = self.world.spawn_actor(controller_bp, carla.Transform(), attach_to=walker)
-                self.actor_cleanup.callback(controller.destroy)
+                self._attach(crossing, walker, controller_bp)
             except (RuntimeError, IndexError) as exc:
                 raise RuntimeError(f'Failed to spawn pedestrian {name}: {exc}') from exc
-            self.walkers.append((crossing, walker, controller))
-            self.metadata['actors'][name] = {'actor_id': walker.id, 'controller_id': controller.id,
-                                             'blueprint': walker.type_id}
+        if self.population.count:
+            self._spawn_random(lib, controller_bp, origin)
         self.world.tick(seconds=FRAME_TIMEOUT_SECONDS)
         for crossing, walker, controller in self.walkers:
             controller.start()
@@ -73,8 +114,11 @@ class Crossings:
             transform = actor.get_transform()
             pose = carla_transform_to_transform(transform).to_dict()
             goal = crossing['goal']
-            if walker.id not in self.arrived and math.hypot(pose['x']-goal['x'], pose['y']-goal['y']) <= .5:
-                # The native controller chooses another random destination upon arrival.
+            distance = math.hypot(pose['x']-goal['x'], pose['y']-goal['y'])
+            if crossing.get('roam') and distance <= 1.:
+                crossing['goal'] = _xyz(self.sampler.destination(transform.location))
+                controller.go_to_location(location(crossing['goal']))
+            elif not crossing.get('roam') and walker.id not in self.arrived and distance <= .5:
                 controller.set_max_speed(0.)
                 self.arrived.add(walker.id)
             if save:

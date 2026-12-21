@@ -2,26 +2,14 @@
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
-import json
 from pathlib import Path
 
-from core.frame_sources import SOURCE_FIELDS
-from core.recording_index import CAPTURE_BATCH_FORMAT, published_runs
-from .checks import check, invalid_constant
+from core.publication import (
+    CAPTURE_BATCH_FORMAT, checked_summary, published_runs, read_publication,
+    segment_summary as segment_summary,
+)
+from .checks import check
 from .recording import verify_recording
-
-
-def segment_summary(result):
-    """Summarize a verified recording for publication and independent replay."""
-    decoded = Counter()
-    for key, count in result['sensor_observations'].items():
-        decoded[result['sensor_types'][key]] += count
-    summary = dict(config_sha256=result['config_sha256'], frames=result['verified_frame_groups'],
-                   first_frame=result['first_complete_frame'], last_frame=result['last_verified_frame'],
-                   seed=result['seed'], decoded=dict(decoded))
-    if 'capture_endpoint' in result:
-        summary.update({key: result[key] for key in (*SOURCE_FIELDS, 'frame_sources_sha256')})
-    return summary
 
 
 def verify_batch(directory, workers=1):
@@ -30,7 +18,7 @@ def verify_batch(directory, workers=1):
     report = dict(batch=str(root), passed=False, error=None, segments=[], verified_frame_groups=0,
                   decoded=Counter())
     try:
-        publication = json.loads((root / 'batch_acceptance.json').read_bytes(), parse_constant=invalid_constant)
+        publication = read_publication(root)
         runs = published_runs(root, publication)
         job_batch = publication.get('format') == CAPTURE_BATCH_FORMAT
         if job_batch:
@@ -49,16 +37,10 @@ def verify_batch(directory, workers=1):
                 report['segments'].append(result)
                 if not result['passed']:
                     continue
-                actual = segment_summary(result)
-                mismatch = [field for field, value in actual.items() if spec.get(field) != value]
-                if 'capture_endpoint' in spec and 'capture_endpoint' not in actual:
-                    mismatch.append('capture_endpoint')
-                if job_batch and result['run_id'] != Path(result['recording']).name:
-                    mismatch.append('run_id')
-                if job_batch and result['config_source'] != 'file':
-                    mismatch.append('config_source')
-                if mismatch:
-                    result.update(passed=False, error=f"Batch mismatch in {', '.join(mismatch)}")
+                try:
+                    actual = checked_summary(spec, result, job_batch=job_batch)
+                except ValueError as exc:
+                    result.update(passed=False, error=str(exc))
                     continue
                 report['verified_frame_groups'] += actual['frames']
                 if 'instances' in report:

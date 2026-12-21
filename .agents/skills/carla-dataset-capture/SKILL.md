@@ -28,7 +28,8 @@ description: Generate, edit, run or repeat a CARLA 1.0 Dataset Tools capture YAM
 [默认模板](../../../config/examples/capture.yaml) 为 Town12、HardRainNight、1 辆 Tesla Model 3、5 辆背景车、20 Hz 录制 10 秒。前视 RGB 为 800 × 600、90°、位置 (2, 0, 1.5) m，车顶旋转 LiDAR 为 32 线、50 m、320000 点/秒、20 Hz、位置 (0, 0, 2.5) m。按用户要求替换字段，明确哪些值沿用模板。
 
 - `--map`、`--weather` 对应 `recording.map` 和 `recording.weather`。地图须按可用服务的实际名称填写。用 `--background` 指定总数，包含 `other_vehicles.spawn_points` 中的固定车辆，其余写入 `other_vehicles.count`。
-- `--seed` 写入 `recording.seed`，控制背景车抽样与 Traffic Manager，默认 42。行人控制使用独立的 `pedestrians.seed`。对没有固定背景车种子的早期录制，不承诺还原原有交通分布。
+- `--seed` 写入 `recording.seed`，默认 42。`other_vehicles.seed` 独立覆盖背景车抽样和 Traffic Manager 的种子，`pedestrians.seed` 独立覆盖行人抽样和控制器的种子。更换录制种子时核对是否有局部覆盖。对没有固定背景车种子的早期录制，不承诺还原原有交通分布。
+- 基础交通流可参考 [town10hd_population.yaml](../../../config/examples/town10hd_population.yaml)。两类的 `count` 都是额外随机数量，可与固定的 `spawn_points` 和 `crossings` 相加。`radius_m` 仅约束相对首个主体出生点的随机生成半径，省略时允许全图。核对 `background_traffic`、`pedestrians` 和逐帧轨迹。没有地图人行道时的导航随机采样不保证复现。
 - 秒数除以 `world_settings.fixed_delta_seconds` 得到整数 `recording.frame_total`。步长为 0.05 秒时，10 秒为 200 步。`recording.frame_step` 控制保存间隔，组数为 `ceil(frame_total / frame_step)`。仿真时间独立于渲染耗时。
 - 其他机位从 `config/profiles/` 选配。举例，六路鱼眼与 HSS 可从 `pedestrian_occlusion.yaml` 另存。修改新文件的 `actors[].sensors[]`，保留适配的镜头参数。调整频率时检查物理子步、传感器 `sensor_tick` 和 LiDAR 转速。用 `config_validate.py` 重新校验最终文件。只询问无法同时满足的条件。不要悄悄舍入时长或更换传感器模型。
 

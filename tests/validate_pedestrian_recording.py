@@ -10,37 +10,15 @@ from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
-from transforms3d.euler import euler2mat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config.config_manager import ConfigManager
 from tests.validate_sensor_recording import aligned_rows, validate_recording
 from core.instances import instance_ids
 from core.types import WorldLabels
+from core.verification.checks import check
 from tools.preview_recording import Recording, Stream, inside
-
-
-def pose(row):
-    r = euler2mat(*np.deg2rad([float(row[k]) for k in ('roll', 'pitch', 'yaw')]))
-    return r, np.array([float(row[k]) for k in 'xyz'])
-
-
-def project(rays, info):
-    k = np.array([[info['fx'], 0, info['cx']-.5], [0, info['fy'], info['cy']-.5], [0, 0, 1.]])
-    # projectPoints reflects rays in the rear hemisphere, so reject them explicitly.
-    angles = np.arctan2(np.hypot(rays[:, 0], rays[:, 1]), rays[:, 2])
-    limit = min(85., info['fov']/2, info['theta_max_deg'] or 85.)
-    uv, _ = cv2.fisheye.projectPoints(np.ascontiguousarray(rays.reshape(-1, 1, 3)), np.zeros(3), np.zeros(3),
-                                      k, np.asarray(info['distortion_coeffs']))
-    uv = uv.reshape(-1, 2)
-    valid = ((angles < np.deg2rad(limit)) & (uv[:, 0] >= 0) & (uv[:, 0] < info['width'])
-             & (uv[:, 1] >= 0) & (uv[:, 1] < info['height']))
-    return uv, valid
-
-
-def check(condition, message):
-    if not condition:
-        raise ValueError(message)
+from tools.quality.trajectory import pose, project
 
 
 def analyze(root, name):

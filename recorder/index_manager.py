@@ -25,7 +25,7 @@ from datetime import datetime
 
 from config.config_manager import with_actor_names
 from core.frame_sources import SOURCE_INDEX, frame_source
-from core.index_checkpoint import write_manifest
+from core.index_checkpoint import interrupted_status, write_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -330,8 +330,9 @@ class IndexManager:
             expected = len(range(0, recording['frame_total'], recording['frame_step']))
             if self._flush_failed or self.dataset_metadata['complete_frame_groups'] != expected:
                 raise ValueError(f'Cannot complete recording without all {expected} groups')
-        if fields.get('status') == 'partial' and not self.dataset_metadata['complete_frame_groups']:
-            fields['status'] = 'failed'
+        if fields.get('status') in ('partial', 'failed'):
+            # A failed session may have committed a readable prefix before the error.
+            fields['status'] = interrupted_status(self.dataset_metadata)
         metadata = dict(self.dataset_metadata, **fields)
         write_manifest(self.base_save_dir, metadata)
         self.dataset_metadata = metadata

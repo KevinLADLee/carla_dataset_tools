@@ -1,4 +1,5 @@
 """Cross-layer contracts for the capture library and offline deployment."""
+import ast
 import csv
 import json
 from pathlib import Path
@@ -22,6 +23,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ArchitectureTests(unittest.TestCase):
+    def test_dependency_direction_including_function_local_imports(self):
+        allowed = {
+            'config': set(),
+            'core': {'config'},
+            'recorder': {'config', 'core', 'carla', 'param'},
+            'batch': {'config', 'core'},
+            'label_tools': {'config', 'core', 'param'},
+        }
+        boundaries = set(allowed) | {'tools', 'tests', 'carla', 'param', 'data_recorder', 'data_label'}
+        violations = []
+        for package, dependencies in allowed.items():
+            forbidden = boundaries - dependencies - {package}
+            for path in (ROOT / package).rglob('*.py'):
+                for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+                    if isinstance(node, ast.Import):
+                        modules = [item.name for item in node.names]
+                    elif isinstance(node, ast.ImportFrom) and not node.level:
+                        modules = [node.module]
+                    else:
+                        continue
+                    for module in modules:
+                        if module.split('.')[0] in forbidden:
+                            violations.append(f'{path.relative_to(ROOT)}:{node.lineno} imports {module}')
+        self.assertEqual(violations, [])
+
     def test_every_supported_blueprint_has_one_writer_layout_and_decoder(self):
         kinds = ConfigManager.VALID_SENSOR_TYPES
         self.assertEqual(kinds, SENSOR_WRITERS.keys())
@@ -93,8 +119,10 @@ sys.path.insert(0, sys.argv[1])
 for module in ('tools', 'tests', 'data_recorder', 'open3d'):
     sys.modules[module] = None
 from batch import BatchOptions, batch_status, run_batch
-assert 'carla' not in sys.modules
+from config.capture import RecorderOptions as SharedOptions
+assert 'recorder' not in sys.modules and 'carla' not in sys.modules
 from recorder.session import DataRecorder, RecorderOptions
+assert RecorderOptions is SharedOptions
 """
         result = subprocess.run([sys.executable, '-I', '-c', script, ROOT],
                                 capture_output=True, text=True, timeout=20)

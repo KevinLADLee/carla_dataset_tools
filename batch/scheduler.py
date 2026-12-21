@@ -11,8 +11,8 @@ import time
 
 from core.batch_plan import atomic_json, attempt_path, finish_initialization, open_plan
 from core.frame_sources import batch_token
-from core.recording_index import CAPTURE_BATCH_FORMAT
-from core.verification import segment_summary, verify_recording
+from core.publication import PUBLICATION_NAME, accepted_segment, build_publication, read_publication
+from core.verification import verify_recording
 from .dispatch import DispatchQueue
 from .runtime import ROOT, BatchOptions, exclusive
 from .state import final_manifest, job_status, load_state, now, read_json, recording, retryable, unstarted
@@ -34,7 +34,7 @@ class Scheduler:
         self.state = load_state(root, plan)
         if runtime.instances:
             self.state['instances'] = runtime.instances
-        self.publication = root / 'batch_acceptance.json'
+        self.publication = root / PUBLICATION_NAME
         self.stop_signal = None
         self.segments = {}
 
@@ -50,16 +50,7 @@ class Scheduler:
 
     def check_run(self, spec, attempt, path):
         result = verify_recording(path, self.root / spec['config'])
-        if not result['passed']:
-            raise ValueError(f"{path}: {result['error']}")
-        summary = segment_summary(result)
-        if (result['run_id'] != path.name or result['config_source'] != 'file' or result['failure_reason'] is not None
-                or result.get('capture_endpoint') != attempt.get('capture_endpoint')
-                or summary['config_sha256'] != spec['config_sha256']
-                or summary['frames'] != spec['frames']):
-            raise ValueError(f'{path}: recording does not match frozen plan')
-        return dict(job_id=spec['job_id'], attempt=attempt['attempt'],
-                    recording=str(path.relative_to(self.root)), **summary)
+        return accepted_segment(self.root, path, spec, attempt, result)
 
     def finish(self, spec, job, *, recovered=False):
         """The commit marker on disk settles an attempt even if wait() never returned."""
@@ -228,13 +219,9 @@ class Scheduler:
         if len(self.segments) != len(self.plan['jobs']):
             self.save('failed', 'One or more jobs failed')
             return 1
-        segments = [self.segments[item['job_id']] for item in self.plan['jobs']]
-        result = dict(format=CAPTURE_BATCH_FORMAT, plan_sha256=self.plan['plan_sha256'], status='passed',
-                      total_frames=sum(s['frames'] for s in segments), segments=segments)
-        if self.runtime.instances:
-            result['instances'] = self.runtime.instances
+        result = build_publication(self.root, self.plan, self.segments)
         if self.publication.exists():
-            if read_json(self.publication) != result:
+            if read_publication(self.root) != result:
                 raise ValueError('Published batch differs from verified recordings')
         else:
             atomic_json(self.publication, result)

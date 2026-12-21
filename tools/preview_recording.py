@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 from core.instances import instance_ids
-from core.recording_index import at_frame, committed_limit, discover_recordings, indexed, inside, table
+from core.publication import discover_recordings
+from core.recording_index import at_frame, committed_limit, indexed, inside, table
 
 if __package__:
     from . import _preview_layout as layout

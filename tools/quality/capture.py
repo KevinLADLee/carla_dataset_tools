@@ -5,24 +5,40 @@ from pathlib import Path
 import carla
 import numpy as np
 
+from recorder.session import DataRecorder
+
+
+class QualityRecorder(DataRecorder):
+    """Attach physical evidence at the existing sample barrier, without driving a second clock."""
+
+    def __init__(self, options, groups):
+        super().__init__(options)
+        self.groups = groups
+
+    def setting_world_and_actors(self, config):
+        super().setting_world_and_actors(config)
+        walkers = self.flow.crossings.actors if self.flow.crossings else {}
+        self.reference = VisibilityReference(self.actor_tree, walkers, self.groups, self.base_save_dir, self._cleanup)
+        self.index_manager.publish_run(visibility_reference='visibility_rays.jsonl', visibility_probes=self.groups)
+
+    def on_sample(self, snapshot):
+        self.reference.observe(snapshot)
+
 
 class VisibilityReference:
-    def __init__(self, tree, crossings, groups, directory, cleanup):
+    def __init__(self, tree, walkers, groups, directory, cleanup):
         actors = [n.get_actor() for n in tree.node_list]
         cameras = {f'{a.parent.name}/{a.name}': a for a in actors if a is not None
                    and a.get_type_id() == 'sensor.camera.instance_segmentation'}
         targets = {a.name: a.carla_actor for a in actors if a is not None and a.get_type_id().startswith('vehicle.')}
-        if crossings:
-            targets.update({plan['name']: walker for plan, walker, _ in crossings.walkers})
+        targets.update(walkers)
         self.world = tree.world
         self.views = {}
         self.targets = {}
         for group in groups:
-            if len(group) < 2 or group[0] not in cameras:
-                raise ValueError('--visibility-probes requires a rig/instance_camera and named targets')
             name, *names = group
-            if name in self.views or len(set(names)) != len(names):
-                raise ValueError('Duplicate visibility probe camera or target')
+            if name not in cameras:
+                raise ValueError(f'Missing live instance camera {name!r}')
             camera = cameras[name]
             self.views[name] = camera.carla_actor.id, camera.get_camera_info(), names
             for target in names:
@@ -73,8 +89,8 @@ class VisibilityReference:
                             result['rays'].append([u, v, int(hit.label), box.contains(p, actor_pose), p.x, p.y, p.z])
                         else:
                             result['rays'].append([u, v, None, False, None, None, None])
-        current_frame = self.world.get_snapshot().frame
-        if current_frame != snapshot.frame:
-            raise RuntimeError(f'World advanced from {snapshot.frame} to {current_frame} while sampling visibility')
+        current = self.world.get_snapshot()
+        if current.frame != snapshot.frame or current.id != snapshot.id:
+            raise RuntimeError(f'World changed from frame {snapshot.frame} to {current.frame} while sampling visibility')
         self.stream.write(json.dumps(dict(frame=snapshot.frame, timestamp=snapshot.timestamp.elapsed_seconds,
                                           cameras=rows), separators=(',', ':'), allow_nan=False) + '\n')

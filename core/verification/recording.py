@@ -7,14 +7,16 @@ from pathlib import Path
 
 import numpy as np
 
-from config.config_manager import traffic_seed
+from config.traffic import vehicle_population
 from core.frame_sources import SOURCE_INDEX, check_source, frame_source, source_summary
 from core.geometry import Rotation
 from core.recording_index import inside
 from core.recording_reader import RecordingReader, index_rows
 from .cameras import CAMERA_TYPES, validate_camera
-from .checks import check, compare_attribute, invalid_constant
+from .checks import check, check_visibility_rays, compare_attribute, invalid_constant
 from .nonvisual import validate_nonvisual
+from .population import is_actor_id, population_ids
+from .visibility import recorded_probes
 
 
 def _sha256(path):
@@ -76,8 +78,7 @@ def _verify_plan(run, report):
             report['sensor_observations'][key] = 0
     check(len(vehicle_ids) == len(set(vehicle_ids.values())), 'Duplicate vehicle ID')
     check(len(report['sensor_types']) == len(meta['sensors']), 'Unexpected sensors')
-    background = config.get('other_vehicles', {})
-    requested = background.get('count', 0) + len(background.get('spawn_points', []))
+    requested = vehicle_population(config).requested
     for field, expected in [('vehicles', len(vehicle_ids)), ('background_vehicles', requested)]:
         counts = meta[field]
         check(all(type(counts[k]) is int and counts[k] == expected for k in ('requested', 'spawned')),
@@ -104,24 +105,19 @@ def _decode(frame, parent, rig, actor, report):
         report['sensor_observations'][key] += 1
 
 
-def _pedestrians(run, stack):
-    plan = run.config.get('pedestrians')
-    if not plan:
-        check(not run.manifest.get('pedestrians'), 'Unexpected pedestrians in manifest')
-        return {}, None
-    expected = {c['name']: c['blueprint'] for c in plan['crossings']}
-    meta = run.manifest.get('pedestrians', {})
-    actors = meta.get('actors', {})
-    check(meta.get('requested') == len(expected) and meta.get('trajectory_file') == 'pedestrian_tracks.csv'
-          and {name: actor['blueprint'] for name, actor in actors.items()} == expected,
-          'Pedestrian manifest differs from request')
-    ids = {name: actor['actor_id'] for name, actor in actors.items()}
-    check(len(set(ids.values())) == len(ids), 'Duplicate pedestrian actor ID')
-    return ids, index_rows(stack, inside(run.root, meta['trajectory_file']))
+def _world_actors(group, expected):
+    """Check each roster ID exactly once even when static labels inflate the count."""
+    objects = {}
+    for obj in group.objects:
+        kind = expected.get(obj.carla_id)
+        if kind is not None:
+            check(type(obj.carla_id) is int and obj.label_type == kind and obj.carla_id not in objects,
+                  f'Duplicate or invalid {kind} ID {obj.carla_id} at frame {group.frame}')
+            objects[obj.carla_id] = obj
+    return objects
 
 
-def _check_tracks(ids, tracks, group):
-    people = {o.carla_id: o for o in group.objects if o.label_type == 'pedestrian'}
+def _check_tracks(ids, tracks, group, people):
     remaining = set(ids)
     for _ in ids:
         row = next(tracks, None)
@@ -133,6 +129,82 @@ def _check_tracks(ids, tracks, group):
         check(int(row['frame']) == group.frame and int(row['actor_id']) == actor_id and actor_id in people
               and abs(float(row['timestamp']) - group.timestamp) <= 1e-6, f'{label}: {name} ID or clock mismatch')
         _world_pose(row, people[actor_id], f'{label}: {name}')
+
+
+def _lights(run, stack, report):
+    spec = run.config.get('traffic_lights', {})
+    if not spec.get('record_states'):
+        check('traffic_lights' not in run.manifest, 'Unexpected traffic lights in manifest')
+        return None, None
+    meta = run.manifest.get('traffic_lights', {})
+    actors = meta.get('actors')
+    check(meta.get('file') == 'traffic_light_states.csv' and actors, 'Missing traffic light roster')
+    for key, info in actors.items():
+        check(key.isascii() and key.isdecimal() and not key.startswith('0')
+              and isinstance(info.get('opendrive_id'), str), f'Invalid traffic light identity: {key}')
+        for field in ('red_time', 'green_time', 'yellow_time'):
+            value = info.get(field)
+            check(type(value) in (int, float) and math.isfinite(value) and value >= 0
+                  and (field not in spec or compare_attribute(spec[field], value)),
+                  f'Traffic light {key}: unexpected {field}={value}')
+    rows = index_rows(stack, inside(run.root, meta['file']))
+    check(rows.fieldnames == ['frame', 'timestamp', 'actor_id', 'state'], 'Invalid traffic light state header')
+    report.update(traffic_light_observations=0, traffic_light_changes=0)
+    return dict.fromkeys(sorted(actors, key=int)), rows
+
+
+def _check_lights(previous, rows, group, report):
+    for actor_id, old in previous.items():
+        row = next(rows, None)
+        label = f'Traffic light {actor_id} at frame {group.frame}'
+        check(row and None not in row and None not in row.values() and row['actor_id'] == actor_id
+              and row['frame'] == str(group.frame) and abs(float(row['timestamp']) - group.timestamp) <= 1e-6,
+              f'{label}: missing or misaligned state')
+        state = row['state']
+        check(state in {'Red', 'Yellow', 'Green', 'Off', 'Unknown'}, f'{label}: invalid state {state!r}')
+        report['traffic_light_changes'] += int(old is not None and old != state)
+        report['traffic_light_observations'] += 1
+        previous[actor_id] = state
+
+
+def _visibility(run, stack, ids, report):
+    meta = run.manifest
+    groups = recorded_probes(run.config, meta)
+    if not groups:
+        check(not (run.root / 'visibility_rays.jsonl').is_file(), 'Unlisted visibility reference in recording')
+        return None, None
+    types = {actor['name']: actor['type'] for actor in run.config['actors']}
+    types.update({p['name']: p['blueprint'] for p in run.config.get('pedestrians', {}).get('crossings', [])})
+    targets = {}
+    for camera, *names in groups:
+        info = run.calibration(*camera.split('/'))['camera_info']
+        targets[camera] = info, {name: (ids[name], types[name]) for name in names}
+    report['visibility_observations'] = 0
+    # Decode only committed lines. An interrupted write can leave a torn UTF-8 suffix.
+    return targets, stack.enter_context(inside(run.root, meta['visibility_reference']).open('rb'))
+
+
+def _check_visibility(targets, lines, group, report):
+    label = f'Visibility at frame {group.frame}'
+    line = next(lines, None)
+    check(line, f'{label}: missing sample')
+    try:
+        sample = json.loads(line, parse_constant=invalid_constant)
+    except ValueError as exc:
+        raise ValueError(f'{label}: malformed JSON ({exc})') from exc
+    check(type(sample.get('frame')) is int and sample['frame'] == group.frame
+          and type(sample.get('timestamp')) in (int, float) and abs(sample['timestamp'] - group.timestamp) <= 1e-6,
+          f'{label}: clock mismatch')
+    cameras = sample['cameras']
+    check(cameras.keys() == targets.keys(), f'{label}: camera mismatch')
+    for camera, (info, expected) in targets.items():
+        observed = cameras[camera]
+        check(observed.keys() == expected.keys(), f'{label}: {camera} target mismatch')
+        for name, identity in expected.items():
+            item = observed[name]
+            check((item.get('actor_id'), item.get('type')) == identity, f'{label}: {camera} invalid target {name}')
+            check_visibility_rays(item.get('rays'), info['width'], info['height'], f'{label}: {camera}/{name}')
+        report['visibility_observations'] += len(expected)
 
 
 def _check_vehicle(parent, actor, frame, obj, mounts):
@@ -157,11 +229,25 @@ def _scan(run, report, vehicle_ids, mounts):
         if 'capture_endpoint' in run.manifest:
             sources = index_rows(stack, inside(run.root, SOURCE_INDEX))
             report.update(source_frame_groups=0, source_files_verified=0)
-        ids, tracks = _pedestrians(run, stack)
+        background, ids = population_ids(run.config, run.manifest, vehicle_ids)
+        roster = dict.fromkeys([*vehicle_ids.values(), *background], 'vehicle')
+        roster.update(dict.fromkeys(ids.values(), 'pedestrian'))
+        if background:
+            report['background_vehicle_ids'] = background
         report['pedestrian_ids'] = ids
+        if run.config.get('pedestrians', {}).get('count'):
+            report['pedestrians'] = {k: run.manifest['pedestrians'][k] for k in ('requested', 'spawned', 'seed')}
+        tracks = None
+        if ids:
+            tracks = index_rows(stack, inside(run.root, 'pedestrian_tracks.csv'))
+        else:
+            check(not (run.root / 'pedestrian_tracks.csv').exists(), 'Unlisted pedestrian tracks')
+        previous, lights = _lights(run, stack, report)
+        targets, rays = _visibility(run, stack, vehicle_ids | ids, report)
         groups = stack.enter_context(closing(run.frame_groups()))
         for group in groups:
             frame = group.frame
+            objects = _world_actors(group, roster)
             if sources is not None:
                 files = [path for actor in group.actors.values() for obs in actor.observations.values()
                          for path in (obs.path, obs.raw_path) if path is not None]
@@ -170,24 +256,33 @@ def _scan(run, report, vehicle_ids, mounts):
                 report['source_frame_groups'] += 1
                 report['source_files_verified'] += len(json.loads(expected['sensor_sha256']))
             if tracks is not None:
-                _check_tracks(ids, tracks, group)
-            vehicles = {o.carla_id: o for o in group.objects if o.label_type == 'vehicle'}
-            if frame == run.first_frame:
-                # Static map vehicles may also have labels, so this is a lower bound.
+                _check_tracks(ids, tracks, group, objects)
+            if lights is not None:
+                _check_lights(previous, lights, group, report)
+            if rays is not None:
+                _check_visibility(targets, rays, group, report)
+            for actor_id in background:
+                obj = objects.get(actor_id)
+                check(obj is not None and all(math.isfinite(v) for v in obj.transform.to_dict().values()),
+                      f'Background vehicle {actor_id}: missing or invalid world pose at frame {frame}')
+            if frame == run.first_frame and not background:
+                # An older take has no per-vehicle roster. Static labels make this only a lower bound.
                 minimum = len(vehicle_ids) + run.manifest['background_vehicles']['spawned']
+                vehicles = {o.carla_id for o in group.objects if o.label_type == 'vehicle' and is_actor_id(o.carla_id)}
                 check(len(vehicles) >= minimum, f'World has fewer than {minimum} vehicles at frame {frame}')
             for parent, actor in group.actors.items():
                 check(group.master.get(f'has_{parent}') == 'True',
                       f'{parent}: missing from master index at frame {frame}')
                 if parent in vehicle_ids:
-                    _check_vehicle(parent, actor, frame, vehicles.get(vehicle_ids[parent]), mounts)
+                    _check_vehicle(parent, actor, frame, objects.get(vehicle_ids[parent]), mounts)
                 _decode(frame, parent, run.root / parent, actor, report)
             report['verified_frame_groups'] += 1
             report['last_verified_frame'] = frame
-        if tracks is not None and run.manifest['status'] == 'complete':
-            check(next(tracks, None) is None, 'Unexpected pedestrian records after final frame')
-        if sources is not None and run.manifest['status'] == 'complete':
-            check(next(sources, None) is None, 'Unexpected source records after final frame')
+        if run.manifest['status'] == 'complete':
+            for name, stream in [('pedestrian', tracks), ('source', sources), ('traffic light', lights),
+                                 ('visibility', rays)]:
+                if stream is not None:
+                    check(next(stream, None) is None, f'Unexpected {name} records after final frame')
     check(report['verified_frame_groups'] == run.count, 'Incorrect number of decoded groups')
     check(report['sensor_observations'] == run.manifest['sensor_observations'],
           'Decoded observation counts differ from manifest')
@@ -220,8 +315,8 @@ def verify_recording(directory, config=None):
         report.update(source_summary(meta))
         report['first_complete_frame'] = run.first_frame
         report['seed'] = meta.get('traffic_seed', run.config['recording'].get('seed'))
-        if 'traffic_seed' in meta:
-            check(type(meta['traffic_seed']) is int and meta['traffic_seed'] == traffic_seed(run.config),
+        if 'traffic_seed' in meta or 'background_traffic' in meta or 'seed' in run.config.get('other_vehicles', {}):
+            check(type(meta.get('traffic_seed')) is int and meta['traffic_seed'] == vehicle_population(run.config).seed,
                   'Recorded traffic seed differs from request')
         if report['seed'] is None and meta['background_vehicles']['requested']:
             report['warnings'].append('No fixed background vehicle seed in this recording')

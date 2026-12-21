@@ -8,7 +8,7 @@ import carla
 from recorder.actor import PseudoActor
 from core.geometry import Transform
 from core.types import ObjectLabel
-from core.transform import carla_bbox_to_bbox, carla_transform_to_transform
+from recorder.carla_transform import carla_bbox_to_bbox, carla_transform_to_transform
 
 # Get logger instance
 logger = logging.getLogger(__name__)

@@ -12,6 +12,7 @@ import carla
 import yaml
 
 from config.config_manager import ConfigManager, ConfigValidationError, with_actor_names
+from recorder.archive import archive_request
 from recorder.actor_factory import ActorFactory
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
@@ -24,6 +25,39 @@ class CaptureConfigTests(unittest.TestCase):
     def setUp(self):
         self.manager = ConfigManager()
         self.config = self.manager.load_config(EXAMPLE)
+
+    def test_request_keeps_source_and_effective_profile_across_loads(self):
+        with tempfile.TemporaryDirectory() as output:
+            root = Path(output)
+            profiles = root / 'profiles'
+            profiles.mkdir()
+            path = profiles / 'demo.yaml'
+            original = b'# request A\r\n' + EXAMPLE.read_bytes()
+            path.write_bytes(original)
+            manager = ConfigManager(root)
+            with patch.dict(os.environ, CARLA_MAP='Town01_Opt'):
+                first = manager.load_request(profile='demo')
+            path.write_bytes(b'# request B\n' + EXAMPLE.read_bytes())
+            second = manager.load_request(path)
+            with patch.dict(os.environ, {}, clear=True):
+                fields = archive_request(root, first)
+            self.assertEqual(first.config['recording']['map'], 'Town01_Opt')
+            self.assertEqual((root / 'capture.yaml').read_bytes(), original)
+            self.assertEqual(fields['config_sha256'], hashlib.sha256(original).hexdigest())
+            self.assertEqual(fields['config_source'], 'profile')
+            self.assertEqual(fields['config_overrides'], {'recording.map': 'Town01_Opt'})
+            self.assertEqual(second.config['recording']['map'], 'Town12')
+            self.assertNotEqual(first.sha256, second.sha256)
+            (root / 'dataset_info.json').write_text(json.dumps(fields))
+            with patch.dict(os.environ, CARLA_MAP='Town02_Opt'):
+                self.assertEqual(manager.load_recording(root), first.config)
+                self.assertEqual(archive_request(root, second)['config_overrides'], {})
+
+    def test_request_requires_one_unambiguous_source(self):
+        with self.assertRaisesRegex(ValueError, 'either'):
+            self.manager.load_request()
+        with self.assertRaisesRegex(ValueError, 'either'):
+            self.manager.load_request(EXAMPLE, profile='simple')
 
     def test_explicit_file_preserves_contents_and_map_while_profile_honors_override(self):
         with patch.dict(os.environ, {'CARLA_MAP': 'Town01_Opt'}):

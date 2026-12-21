@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from recorder import render_server
-from recorder.visibility_reference import VisibilityReference
+from tools.quality.capture import VisibilityReference
 from tests.validate_render_reappearance import add_camera_votes, bind_frame, transitions
 from tools.town10hd_batch import capture, complete_run
 

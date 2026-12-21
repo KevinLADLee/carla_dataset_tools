@@ -7,13 +7,29 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from config.config_manager import ConfigManager
-from config.reappearance import probe_groups
+from tools.quality.town10hd import probe_groups
 from tools._batch_reel import select_clips
 from tools._reappearance_reel import select_returns
 from tools.town10hd_batch import DEFAULT_PLAN, compile_plan, complete_run
 
 
 class TownBatchTests(unittest.TestCase):
+    def test_flow_yaml_preserves_westbound_baseline_and_existing_batch_hashes(self):
+        flow = ConfigManager().load_config('config/examples/town10hd_flow.yaml')
+        self.assertNotIn('occlusion', flow)
+        plan = yaml.safe_load(DEFAULT_PLAN.read_bytes())
+        corrected = compile_plan(dict(plan, reappearance=True))
+        # Frozen plans compare digests, including YAML key order.
+        self.assertEqual([digest for _, _, digest in corrected], [
+            '212bee3054f9d65ac08d5cb061071e372a93f91905227a4a599691ba10a85caa',
+            '6a656bae63721205abde3d198aa99df7159c0ff2a1a02efa480976f58be17db7',
+            '8dc1cfb546e5478554dbd3d4a6c357b5b4fd88ce49d7285423de29b2cd57df08',
+        ])
+        west = yaml.safe_load(corrected[0][1])
+        self.assertEqual(probe_groups(flow), probe_groups(west))
+        self.assertEqual(west['actors'], flow['actors'])
+        self.assertEqual(west['pedestrians']['crossings'], flow['pedestrians']['crossings'])
+
     def test_corrected_plan_preserves_routes_and_pins_all_views_and_targets(self):
         plan = yaml.safe_load(DEFAULT_PLAN.read_bytes())
         original = compile_plan(plan)

@@ -1,28 +1,50 @@
 # CARLA 1.0 采集架构
 
-## 重构前确定的验收标准
+项目以一段可独立核验的原始录制为基本单位。单次采集和批量作业使用相同的录制器。选择入口时，先区分要修改的是**采集请求、仿真时钟、作业调度，还是数据读取**。
 
-以本地提交 `3b03949` 为行为基线。保留 CLI 参数、退出码、YAML、数据文件、检查点和批次发布格式。无需转换历史 CARLA 1.0 实录。本次不调整仿真、渲染或重试参数。
+```mermaid
+flowchart LR
+    Y["YAML / profile"] --> C["config · 解析请求"]
+    C --> R["recorder · 单世界录制"]
+    C --> B["batch · 冻结计划与派发"]
+    B -->|每次尝试独立进程| R
+    R --> D["record_* · 数据与检查点"]
+    D --> V["core.verification · 离线核验"]
+    V -->|批次逐项通过| P["batch_acceptance.json"]
+    D -->|独立录制| I["core · 按帧读取"]
+    P -->|选出正式段| I
+    I --> T["专项质检 / 预览 / 标注"]
+```
 
-| 范围 | 通过条件 |
+## 谁负责什么
+
+| 关注点 | 首先读这里 | 持有的状态与职责 |
+| --- | --- | --- |
+| 录什么 | [ConfigManager.load_request](../config/config_manager.py) 和 [CaptureRequest](../config/capture.py) | 一次加载得到原始 YAML、有效配置、来源和地图覆盖。只对具名 profile 应用 `CARLA_MAP`。路线展开与匿名主体命名在这里完成。 |
+| 在哪里运行 | [RecorderOptions](../config/capture.py) 和 [批次运行参数](../batch/runtime.py) | 主机、端口、渲染模式、尝试标识和输出目录与场景 YAML 分开。批次锁住资源，用 `options.command(path)` 启动独立录制进程。 |
+| 谁推进世界 | [DataRecorder.record](../recorder/session.py) | 一次会话管理服务、世界与资源释放。[ActorTree](../recorder/actor_tree.py) 持有主体和传感器，[TrafficFlow](../recorder/traffic_flow.py) 组合交通行为，共用会话快照。 |
+| 哪些帧可读 | [IndexManager](../recorder/index_manager.py) 和 [检查点](../core/index_checkpoint.py) | 传感器与辅助写入全部成功后才收集帧组。索引按段刷盘，最后原子替换 `dataset_info.json`，公布可读前缀。 |
+| 哪些作业可重试 | [Scheduler](../batch/scheduler.py) | 负责派发、重试、重启对账和最终提交。计划定义任务身份，调度状态记录每次尝试，任务按计划顺序发布。 |
+| 哪些录制可交付 | [发布清单](../core/publication.py)、[离线核验](../core/verification/) 和 [RecordingReader](../core/recording_reader.py) | `discover_recordings` 选段，`verify_recording` 或 `verify_batch` 解码核验，`frame_groups` 对齐多主体数据。目录发现只检查清单和索引等信息，不能代替逐帧核验。 |
+
+## 三个关键约束
+
+**一个世界只有一个采集时钟。** 非实时采集固定仿真步长。每个采样步等待所有必需回调和写入完成，渲染变慢只增加墙钟耗时。以世界帧号和仿真时间戳联合对齐，缺帧直接失败。过街、背景交通和信号灯使用[基础交通流](TRAFFIC_FLOW.md)，遮挡自然产生。独立射线证据只由[专项质检](OCCLUSION_QA.md)显式开启。
+
+**采集完成、核验通过和批次发布各有凭据。** 排查故障时按下表查找数据归属。
+
+| 文件 | 能回答的问题 |
 | --- | --- |
-| 依赖方向 | 采集、调度和核验可从 Python 导入。正式模块不导入测试或命令行入口。仅部署运行代码即可核验实录，无需测试目录、CARLA 服务或加载 CARLA 绑定。 |
-| 传感器与索引 | 15 种配置蓝图均有对应写入器、读取规则和核验器。增加或遗漏类型时有自动检查。核验多主体时每份主索引和传感器索引只流式解析一次，保留独立的检查点哈希预校验与已提交前缀语义。 |
-| 采集 | 车辆、路侧单元和传感器共用正式批量生成流程。保留非实时同步、渲染等待、资源清理及失败清单。用 CARLA 1.0 实录两轮 RGB 和 LiDAR，额外覆盖鱼眼与 HSS、多主体 V2X。逐帧校验帧号、时间戳和解码数量。 |
-| 调度 | 串行、并行复用计划、状态转移、重试、检查点恢复和发布。覆盖断服、占锁、限次、暂停、重启去重、错误来源与损坏数据拒绝发布。用真实双实例跑短队列，重复执行不新增尝试。 |
-| 历史与回归 | 现有 305 项单元测试与新增用例通过。对原串行和并行各 100 项实录重做全量离线核验，JSON 与基线逐字段一致。记录实测范围和待办。 |
+| `capture.yaml`、可选的 `capture.resolved.yaml` | 当时读取了什么请求，外部路线展开成什么内容。有效地图覆盖记录在录制清单中。 |
+| `dataset_info.json` | 哪些帧组已经提交。发生异常时有已提交组记为 `partial`，否则为 `failed`。清理完成且满足计划帧数后才能写 `complete`。离线核验另看报告的 `passed`。 |
+| `batch_plan.json`、`batch_state.json` | S2 计划固定作业顺序、输入摘要和尝试上限，状态文件跟踪进度。恢复时核对已有尝试的清单和数据。重复提交同一 YAML 可以是两个不同作业。 |
+| `batch_acceptance.json` | S2 每个作业只选择一个验收通过的尝试。下游按清单发现正式段，保留其他尝试供诊断。Town10HD 专项批次保留原有格式。 |
+
+发现和核验批次时，`batch_acceptance.json` 必须是本地普通文件。软链接以及包含 `NaN` 或 `Infinity` 常量的发布清单都会被拒绝。
+
+**依赖从入口指向共享代码。** `config` 独立解析请求，`core` 只依赖配置与离线库。`batch` 和 `recorder` 分别依赖这两层，通过进程参数和文件协作。标注和离线质检直接读取归档，两者均无需加载视频预览或模拟器。CLI 负责参数、日志和退出码。[依赖测试](../tests/test_architecture.py)检查导入方向、独立部署与传感器写读一致性。
 
 ## 从哪里扩展
-
-| 需要做什么 | 入口 | 谁负责保证一致性 |
-| --- | --- | --- |
-| 加载 YAML、校验采样和传感器属性 | [ConfigManager](../config/config_manager.py) 和 [传感器目录](../config/sensor_catalog.py) | 路线展开、匿名主体命名与原始字节保存在同一次加载结果中 |
-| 接入场景、控制世界 | [DataRecorder](../recorder/session.py)、[仿真设置](../recorder/simulation.py)、[请求归档](../recorder/archive.py) | 一个会话独占一个世界，按帧等待回调和写入，退出时恢复资源 |
-| 新增主体或传感器 | [ActorFactory](../recorder/actor_factory.py) 准备命令，[ActorTree](../recorder/actor_tree.py) 执行并拥有生成结果 | 父主体先于挂载生成，成功的节点逐个登记以便失败时清理 |
-| 调整批次派发、重试、恢复 | [batch](../batch/) | [运行参数与锁](../batch/runtime.py)、[状态与恢复](../batch/state.py)、[派发顺序与时间](../batch/dispatch.py) 分开。仅 [Scheduler](../batch/scheduler.py) 收取进程结果并发布 |
-| 联合读取、核验或接下游格式 | [RecordingReader](../core/recording_reader.py)、[core.verification](../core/verification/) | 每组使用同一世界帧与时间戳。各路解码和来源校验都通过才增加已验收组数 |
-
-三个通用 CLI 分别负责参数解析和退出码。业务代码直接导入下层模块。批次通过 [RecorderOptions.command](../recorder/options.py) 启动独立进程，保留端口锁继承、异常隔离和逐次日志。Town10HD 专项入口复用命令和 JSON 原子发布，仍单独运行遮挡与首帧再现专项验收脚本。
 
 ### 单次采集和场景控制
 
@@ -31,25 +53,26 @@
 ```python
 from pathlib import Path
 from config.config_manager import ConfigManager
-from recorder.session import DataRecorder, RecorderOptions
+from config.capture import RecorderOptions
+from recorder.session import DataRecorder
 from core.verification import verify_recording
 
-request = Path("config/profiles/fisheye_hss.yaml")
-manager = ConfigManager()
-config = manager.load_config(request)
+source = Path("config/profiles/fisheye_hss.yaml")
+request = ConfigManager().load_request(source)
 options = RecorderOptions(port=3670, launch_server="capture", output_root=Path("raw_data/demo"))
-recorder = DataRecorder(options)
-recorder.start_record(config, source_bytes=manager.source_bytes, config_source="file")
-report = verify_recording(recorder.base_save_dir, request)
+directory = DataRecorder(options).record(request)
+report = verify_recording(directory, source)
 if not report["passed"]:
     raise RuntimeError(report["error"])
 ```
+
+使用内置配置时可调用 `ConfigManager().load_request(profile="simple")`。请把请求中的配置字典视为只读。已有 `start_record(config, ...)` 调用仍可运行。新代码直接传递请求，避免分开传递配置和原始字节。
 
 自定义场景可继承 `DataRecorder`。准备场景时在 `setting_world_and_actors(config)` 中先调用父类实现。每个世界步按以下顺序运行。
 
 1. 执行主体控制，再调用 `before_tick(step)`。步号从 0 开始，适合移动目标或切换灯态。
 2. 会话驱动一次世界 tick 并取得对应快照。不要在两个逐帧钩子中再次推进世界。
-3. 命中 `frame_step` 时等待各路写入，然后调用 `on_sample(snapshot)`，可用绝对帧号和仿真时间保存独立真值。随后记录行人与可见性证据并收集索引。钩子抛错时当前组不提交。
+3. 命中 `frame_step` 时等待各路写入，然后调用 `on_sample(snapshot)`，可用绝对帧号和仿真时间保存独立真值。随后记录行人、灯态并收集索引。专项 [QualityRecorder](../tools/quality/capture.py) 在这个钩子中采样独立可见性证据。钩子或组件抛错时当前组不提交。跳过的世界帧仍检查行人是否到达终点。
 
 实用示例见[动态光流](../tests/smoke_motion_flow.py)和[信号灯换相](../tests/record_yolo_traffic_lights.py)。主线程只在采集期间临时接管 SIGINT 和 SIGTERM，结束后恢复原处理器。后台线程不修改进程信号。
 
@@ -71,6 +94,18 @@ if code == 0:
 
 恢复用 `run_batch(root, options=BatchOptions(wait_lock=180))`。调用者可通过 `command_factory(config, options)` 为每次尝试构造 argv，例如给 `options.command(config)` 增加性能监控。子进程仍须把同一请求写到指定的 `output_root`，保留端口、尝试标识和结果清单。库默认保留宿主的信号处理，CLI 启用 `handle_signals=True` 以便等待当前任务结束后暂停。初始化、锁冲突、计划损坏会抛出异常，正常完成返回 0，未完成返回非零。详见[串行](S2_BATCH.md)与[并行](S2_PARALLEL.md)。
 
+### 交通流模块的分工
+
+| 改动目标 | 所在模块 | 约束 |
+| --- | --- | --- |
+| 新增或校验交通参数 | [config/traffic.py](../config/traffic.py) 与 [基础校验](../config/validation.py) | `vehicle_population` 和 `pedestrian_population` 返回独立的只读参数。配置摘要、生成和核验都用 `requested` 表示固定数量加随机数量。配置层不加载 CARLA。 |
+| 调整车辆选点和碰撞补位 | [ActorFactory](../recorder/actor_factory.py) 与 [ActorTree](../recorder/actor_tree.py) | 每次准备生成命令返回一个 `SpawnPlan`，包含原点、父主体命令、车辆参数及有序备用点。执行时碰撞补位只更新本次实际命令，保留原计划。 |
+| 调整行人分布与选点 | [WalkerSampler](../recorder/walker_sampling.py) | 每次录制独立持有候选点和随机数状态。使用同一水平半径规则，保留先抽取目标再选蓝图的顺序。 |
+| 修改到达行为、控制器或轨迹 | [Crossings](../recorder/pedestrians.py) 和 [TrafficFlow](../recorder/traffic_flow.py) | 行人生成、控制、销毁与轨迹写入共享原有生命周期。指定路线和随机行人共用快照。 |
+| 接入录制或离线检查 | [会话](../recorder/session.py) 和 [名册校验](../core/verification/population.py) | 会话通过 `tree.spawn_origin` 取得原点副本，由树接管其车辆。传感器挂载失败时，失败清单仍保存已登记的车辆及背景车 ID。诊断失败保留原始异常。 |
+
+直接调用内部 `ActorFactory.prepare_spawn_commands(config)` 的代码可通过返回值的 `.commands` 访问原来的命令序列。正式录制入口、批次和 YAML 无需更改。离线核验独立计算归档出生点与原点的距离，避免生成端的筛选错误被同一算法掩盖。
+
 ### 新增传感器
 
 1. 从实际 CARLA 1.0 蓝图获取属性并更新 [属性白名单](../config/sensor_attributes_1_0.json)。默认存储为每帧一个文件。共享 CSV、附加 raw 文件或事件回调的例外在 [sensor_catalog](../config/sensor_catalog.py) 声明。
@@ -82,33 +117,9 @@ if code == 0:
 
 保持 `core/` 和 `config/` 的相对位置，安装 NumPy、transforms3d、PyYAML、OpenCV 和 plyfile。命令行另带 `tools/verify_recording.py`。Python 直接导入 `core.verification.verify_recording` 或 `verify_batch`，报告中的 `passed` 表示核验结果。读取未结束录制、选择传感器和多主体扫描见[读取接口](RECORDING_READER.md)。仅处理可信本地录制。
 
-## 验收结果
 
-在 CARLA 1.0 Linux 发行包与对应 CPython 3.12 wheel 上完成回归。以下实录、日志和报告都保留在本地，链接相对于仓库，数据不进入版本控制。
+### 坐标转换与迁移
 
-| 检查 | 结果 |
-| --- | --- |
-| [单元测试](../raw_data/audits/architecture_20261218/unit-final.log) | 328 项通过。覆盖新旧入口、独立部署、帧组流式读取、扩展时序、配置与写入器对应关系及中断边界 |
-| [基础与全传感器实录](../raw_data/audits/architecture_20261218/recordings.json) | 两轮基础采集、鱼眼与 HSS、全传感器车、两车与路侧单元、自车间 CAM 共 6 段，35 组、109 条观测，覆盖 15 种蓝图。两轮基础实录退出后世界均恢复异步推进 |
-| [地图与标定](../raw_data/audits/architecture_20261218/real.log) | 13 份内置配置在四张地图核对 88 组传感器。鱼眼重投影 30 对匹配中 20 对小于 3 px，中位误差 1.56 px |
-| [动态光流](../raw_data/audits/architecture_20261218/hooks/flow/record_2026_1220_1554/motion_flow_acceptance.json) 与 [双灯换相](../raw_data/audits/architecture_20261218/hooks/evaluation/acceptance.json) | 调用场景钩子实录 23 帧光流和 80 帧双灯，最大时差均为 0。双灯第 41 帧互换，160 个导出框的类别错误为 0 |
-| [单实例](../raw_data/audits/architecture_20261218/serial_final/result.json) | 两地图、两天气共 8 项。第 3 项超时后保留 3 个部分帧组，重试一次。第 6 项杀停调度器后接回原目录。9 次尝试，发布 80 组、160 条观测。漏采、重复发布、重放新增录制均为 0 |
-| [双实例](../raw_data/audits/architecture_20261218/parallel_final/result.json) | 取原队列每种组合的前两项，两个端口各完成 4 项。80 个 tick 与索引一致，160 个文件来源均正确，同端口重叠、串帧、漏采、重复发布与重放新增均为 0。副本中替换另一实例的 RGB 和 PLY，均在目标帧检出 |
-| [历史串行](../raw_data/audits/architecture_20261218/single.after.json) 和 [历史并行](../raw_data/audits/architecture_20261218/parallel.after.json) | 两批各 100 项，共 2,000 个完整帧组和 4,000 条观测。分别与 `3b03949` 在同一数据上输出的完整 JSON 逐字节相同 |
+离线类型从 `core.geometry` 导入，Open3D 框使用 `bbox.to_open3d(color=[0., 0., 0.])`。需要 CARLA 对象转换时，从 [recorder.carla_transform](../recorder/carla_transform.py) 导入原来的转换函数。`core.transform` 已移除，历史几何对象的序列化路径保持不变。
 
-首轮双实例采集和逐帧核验通过，独立日志审计因 TM 端口文本变化失败。恢复 `TM port` 字段后新建批次重跑，表格只统计通过独立审计的最终批次。串行初始设置从首次写入初始化日志起可恢复，已记录的正退出码在重启后也沿用原失败判定。两个中断点另有离线故障注入。
-
-原有命令行选项及 `from data_recorder import DataRecorder` 保留。未继续维护无人调用的 `ActorTree.init_legacy` 和逐个生成的旧工厂方法。原排队脚本若修改命令行模块内部函数，可改用 `command_factory`。本次未重录两批 100 项、长时 Town10HD 或双实例真实断服场景，原容量数据见 [S2 并行实测](S2_PARALLEL.md)。
-
-### 复跑
-
-先在专用服务上按 [基础回归](../TODO.md) 执行 `tests/smoke_recording.py` 与 `tests/smoke_sensor_profiles.py`。场景钩子的实录和核验命令见[动态光流](CONTROLLED_MOTION.md)与[双灯换相](YOLO_TRAFFIC_LIGHTS.md)。关闭手工服务后，以下两个短批次自行启停服务，需空闲端口 3670–3673、3680–3683 和 8000。将 `original` 设为本机已有的 100 项计划目录。
-
-```sh
-.venv/bin/python -m unittest discover -s tests
-out=$(mktemp -d "$PWD/raw_data/architecture-XXXXXXXX")
-original=raw_data/audits/s2_parallel_20261218/single/batch
-.venv/bin/python tests/smoke_capture_batch.py "$out/serial" --per-cell 2 --port 3670
-.venv/bin/python tests/smoke_parallel_batch.py probe "$original" "$out/parallel" --port 3670
-.venv/bin/python tests/validate_parallel_batch.py "$out/parallel"
-```
+[验收标准、实录对照和复跑方法](ARCHITECTURE_REGRESSION.md)单独维护。

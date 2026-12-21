@@ -10,6 +10,8 @@ Data collection and labeling tools for [CARLA Simulator](https://carla.org/). Th
 
 This branch targets **CARLA 1.0**. The 13 shipped profiles span four maps. Live tests validate 15 sensor types, including fisheye RGB, HSS LiDAR and DVS. [Acceptance criteria and commands](TODO.md)
 
+Run `.venv/bin/python tests/smoke_all_sensors.py` to start a dedicated local server, capture all 15 supported sensor types together for one simulated second and verify every frame. The command emits a JSON report. [Setup and offline replay](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
+
 Vehicle poses and world labels use right-handed coordinates. Camera poses use optical axes (right, down, forward), including new DVS recordings. Route files and the RSU's `infrastructure_metadata.json` use native CARLA coordinates. [Coordinate checks and existing recordings](docs/CARLA_1_0_REVIEW.md)
 
 🌟 This work is part of the [**CarlaFLCAV**](https://github.com/SIAT-INVS/CarlaFLCAV) project. Feel free to give us a star!
@@ -91,6 +93,12 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 ```
 
 Check that both commands exit with code 0 and the JSON report contains `passed=true`. Use `.venv/bin/python tools/verify_recording.py --batch BATCH_DIR` for a published Town10HD batch. See the [handoff checks](docs/CAPTURE_HANDOFF.md) and [project skill](.agents/skills/carla-dataset-capture/SKILL.md).
+
+### Town10HD traffic flow
+
+Use [town10hd_population.yaml](config/examples/town10hd_population.yaml) for eight background vehicles within 85 m and twelve pedestrians within 70 m of the first rig at spawn time. Set `count`, `radius_m` and `seed` independently under `other_vehicles` and `pedestrians`. Traffic Manager and the native walker controllers handle motion. See the [seeded capture checks](docs/TRAFFIC_POPULATION.md).
+
+Use [town10hd_flow.yaml](config/examples/town10hd_flow.yaml) with the standard capture command for 24 seconds of moving traffic, four crossing pedestrians and native signal cycles. Occlusion occurs naturally. Daily captures collect no physics rays. To verify the first visible frame after an occlusion, use the [separate QA tool](docs/OCCLUSION_QA.md) with the same YAML.
 
 ## Queue multiple capture YAMLs
 
@@ -218,24 +226,15 @@ See [Developer Guide](docs/DEVELOPER.md) for complete configuration reference.
 
 ```
 carla_dataset_tools/
-├── config/                      # Configuration management
-│   ├── config_manager.py        # YAML config loader and validator
-│   └── profiles/                # Pre-configured profiles (default, kitti, argoverse, simple, route_example)
-├── docs/                        # Documentation
-│   ├── USER_GUIDE.md            # User guide (English)
-│   ├── USER_GUIDE_CN.md         # User guide (Chinese)
-│   ├── DEVELOPER.md             # Developer guide (English)
-│   └── DEVELOPER_CN.md          # Developer guide (Chinese)
-├── label_tools/                 # Labeling scripts (KITTI Object, YOLO TXT)
-├── recorder/                    # Core recording modules
-├── routes/                      # Vehicle route definitions (YAML + PKL)
-├── core/                        # Core shared modules (geometry, transform, logger)
-├── tools/                       # CLI utility scripts
-│   ├── editor_route.py          # Route editor
-│   ├── capture_map_bev.py       # BEV map capture tool
-│   ├── viz_lidar.py             # LiDAR visualization
-│   └── ...                      # Other utilities
-└── data_recorder.py             # Main recording script
+├── config/             # YAML, capture requests and process options
+├── recorder/           # World clock, actors, sensors and index commits
+├── batch/              # Serial and parallel scheduling, retry and resume
+├── core/               # Publication, offline reading, verification and geometry
+├── tools/              # Commands, quality checks and previews
+├── label_tools/        # Downstream labeling
+├── routes/             # Route definitions
+├── docs/               # Architecture, usage and acceptance results
+└── data_recorder.py    # Single recording CLI
 ```
 
 ---

@@ -9,7 +9,7 @@ import math
 
 from recorder.sensor import Sensor
 from core.geometry import Transform, Rotation
-from core.transform import carla_transform_to_transform
+from recorder.carla_transform import carla_transform_to_transform
 
 # Camera constants
 CARLA_IMAGE_CHANNELS = 4  # BGRA format: Blue, Green, Red, Alpha

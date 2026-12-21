@@ -10,6 +10,8 @@
 
 本分支只支持 **CARLA 1.0**。13 个内置配置覆盖四张地图。15 种传感器通过实录解码验收，包括鱼眼 RGB、混合固态 LiDAR 和 DVS。[验收标准与复跑命令](TODO.md)
 
+从项目根目录运行 `.venv/bin/python tests/smoke_all_sensors.py`，自动启动本地服务，在同一仿真秒内录制全部 15 类传感器并逐帧验收，输出 JSON 报告。[运行要求与离线复验](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
+
 车辆位姿和世界标签使用右手坐标系。相机位姿采用右、下、前的光学坐标轴，新录制的 DVS 也遵循此约定。路线文件和路侧单元的 `infrastructure_metadata.json` 使用 CARLA 原生坐标。[坐标核对与旧实录注意事项](docs/CARLA_1_0_REVIEW.md)
 
 🌟 本项目是 [**CarlaFLCAV**](https://github.com/SIAT-INVS/CarlaFLCAV) 项目的一部分。欢迎给我们点个 Star!
@@ -83,6 +85,17 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 ```
 
 离线核验输出 JSON。录制和核验均返回 0 且 `passed=true` 表示通过。检查已发布的 Town10HD 批次可用 `.venv/bin/python tools/verify_recording.py --batch 批次目录`。详见[复跑、错误定位与实测](docs/CAPTURE_HANDOFF.md)和[项目技能](.agents/skills/carla-dataset-capture/SKILL.md)。
+
+### Town10HD 基础交通流
+
+要自动生成交通流，使用 [town10hd_population.yaml](config/examples/town10hd_population.yaml)。以下两行分别请求 8 辆背景车和 12 名行人。半径以 `actors[0]` 的出生位置为圆心。官方 Traffic Manager 和行人控制器负责运动，无需手写行人路线。[配置与复现实测](docs/TRAFFIC_POPULATION.md)
+
+```yaml
+other_vehicles: {count: 8, radius_m: 85, seed: 17}
+pedestrians: {count: 12, radius_m: 70, seed: 73}
+```
+
+将上方录制和核验命令中的 `capture.yaml` 换成 [town10hd_flow.yaml](config/examples/town10hd_flow.yaml)，使用新的输出目录。示例在 24 秒内采集移动自车、背景车、四名过街行人和路口灯态。遮挡由交通流自然产生，日常采集不发射验收射线。需要独立判断遮挡后首帧身份时，用同一份 YAML 运行[专项工具](docs/OCCLUSION_QA.md)。[基础交通流配置](docs/TRAFFIC_FLOW.md)
 
 ## 单实例与多实例批量采集
 
@@ -220,20 +233,15 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 
 ```
 carla_dataset_tools/
-├── config/                      # 配置管理
-│   ├── config_manager.py        # YAML 配置加载器和验证器
-│   └── profiles/                # 预配置文件 (default, kitti, argoverse, simple, route_example)
-├── docs/                        # 文档
-│   ├── USER_GUIDE.md            # 用户指南 (英文)
-│   ├── USER_GUIDE_CN.md         # 用户指南 (中文)
-│   ├── DEVELOPER.md             # 开发者指南 (英文)
-│   └── DEVELOPER_CN.md          # 开发者指南 (中文)
-├── label_tools/                 # 标注脚本 (KITTI Object, YOLO TXT)
-├── recorder/                    # 核心录制模块
-├── routes/                      # 车辆路线定义 (YAML + PKL)
-├── core/                        # 核心共享模块（几何、转换、日志）
-├── tools/                       # CLI 工具脚本（editor_route, viz_lidar 等）
-└── data_recorder.py             # 主录制脚本
+├── config/             # YAML、采集请求与进程选项
+├── recorder/           # 单世界驱动、主体与传感器、索引提交
+├── batch/              # 串并行调度、失败重试与恢复
+├── core/               # 发布清单、离线读取、核验与几何类型
+├── tools/              # 命令行、专项质检与预览
+├── label_tools/        # 下游标注
+├── routes/             # 路线定义
+├── docs/               # 架构、使用方法与验收记录
+└── data_recorder.py    # 单次采集命令
 ```
 
 ---

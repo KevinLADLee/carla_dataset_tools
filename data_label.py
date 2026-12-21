@@ -4,7 +4,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from core.recording_index import LabelFrames, discover_recordings, sensor_catalog
+from core.publication import discover_recordings
+from core.recording_index import LabelFrames, sensor_catalog
 
 
 def main():

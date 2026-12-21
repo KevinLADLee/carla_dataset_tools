@@ -2,6 +2,40 @@
 
 验收对象是一份由正式录制入口生成、可移交给另一位研究者离线解析的运行目录。以 Linux 发行包配套 Python 3.12 wheel 和服务端的实际蓝图库为版本依据。本机枚举到 28 个蓝图，当前录制器实现其中 15 个。官方手册定义测量物理量、单位和编码，本仓库定义测试场景、容差及通过条件。[发行版传感器手册（固定提交）](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md) · [官方同步时钟说明](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)
 
+## 全传感器一秒回归
+
+从项目根目录运行以下命令，环境要求见[本地安装](../AGENTS.md)。测试会自动启动和关闭独占的 CARLA 1.0 Linux 服务，使用 Epic 离屏渲染、64 spp 鱼眼和阻塞回读。默认端口为 3700–3703，`--port` 可更换起始端口。
+
+```sh
+.venv/bin/python tests/smoke_all_sensors.py
+```
+
+每次在 `raw_data/` 下创建新的 `all-sensors-*` 目录，包含 `capture.log`、原始录制目录和 `report.json`。标准输出也是 JSON。自动化任务用退出码 0 和顶层 `passed=true` 判定通过。录制失败或数据不合格时退出 1，查看 `error`、`failure_reason` 和 `last_verified_frame`。
+
+需要指定输出目录和离线复验时可执行以下命令。只回读可信的本地录制。
+
+```sh
+set -e
+out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
+.venv/bin/python tests/smoke_all_sensors.py --output "$out" --port 3700
+.venv/bin/python tests/smoke_all_sensors.py --verify-only "$out"/record_* > "$out/replay.json"
+```
+
+`--output` 拒绝已有目录。`--verify-only` 不启动服务，要求录制时使用的 YAML 与仓库里的[短测配置](../tests/fixtures/all_sensors.yaml)逐字节一致。其他配置用 `tools/verify_recording.py` 核验。
+
+### 短测通过条件
+
+- Town02_Opt、ClearNoon、种子 42。两辆车和一个路侧单元共用 20 Hz 的世界时钟，连续录 20 帧。自车挂载当前注册的全部 15 类传感器，对车加装两种电台，路侧单元加装自定义电台。共 18 路、360 条观测。新增注册类型漏配、重复挂载同类自车传感器或缺少解码器时，启动前即失败。
+- 录制成功退出，新目录只有一份录制，清单为 `complete`。用正式核验器按请求 SHA-256、清单、世界快照、位姿、标定和索引逐帧解码，每路 20 条，时间戳容差 1 微秒。缺文件、数据损坏或索引错帧均失败。
+- 每帧检查针孔和鱼眼 RGB 的灰度变化、深度变化、语义类别和实例码的多样性。三种 LiDAR 每帧均须有点。光流至少一帧有绝对值大于 `1e-5` 的归一化分量。整段须有 DVS 事件和雷达检测。IMU 与 GNSS 每帧数值合法，整段各至少一次有非零加速度分量和非零经纬度分量。
+- CAM 每辆车至少两帧收到唯一对车的消息。自定义 V2X 的每个接收端须收到另两端的消息。检查站号、正文名称和角色，虚拟路侧单元的站号取自电台元数据。允许单帧无消息，收包数与文件数分别统计。
+
+### 读取报告
+
+用 `coverage` 了解注册数、通过数、失败和未核验的类型。按 `streams["ego/hss"]` 等路径查询各路观测数、有效帧数、相对主时钟的最大位姿时间差。按 `unit` 解读 `total`，单位为点、事件、检测、消息或有效帧。电台另列 `messages_from`。通用核验失败时，尚未执行的内容检查标为 `unverified`。某一路内容异常时继续检查其余流，同类型的全部接收端都通过才计入通过类型数。
+
+`unregistered_1_0` 列出本页 Linux 发行包清单中尚未接入的蓝图，不参与通过率。短测检查多传感器同步采集和基本信号。物理精度、通信极限与持续稳定性由受控场景和长录分别验证。
+
 ## 离线渲染与同步时间戳
 
 默认 profile 的 `frame_step=1`。世界和 Traffic Manager 同步运行，按 `fixed_delta_seconds` 推进。每次保存前核对 `world.tick()` 返回的绝对帧号与快照帧号，再将周期传感器的原生 `frame` 和 `timestamp` 与快照对齐，时间容差为 1 µs。录制器等待所有应到的观测写完后才请求下一步。渲染和周期回调各有 120 秒的墙钟故障时限。显式降采样的配置按其保存周期验收。DVS 包内各事件的纳秒时刻、CAM 正文内的生成时间均原样保留。[官方同步时钟](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)

@@ -11,7 +11,6 @@ import transforms3d.euler
 sys.path.append(Path(__file__).parent.parent.as_posix())
 from core.geometry import Transform, Location
 from core.types import ObjectLabel
-from core.transform import bbox_to_o3d_bbox
 
 
 class Param:
@@ -61,7 +60,7 @@ def bbox_to_o3d_bbox_in_target_coordinate(label: ObjectLabel, target_transform: 
     world_to_target = target_transform.get_inverse_matrix()
     label_to_world = label.transform.get_matrix()
     label_in_target = np.matmul(world_to_target, label_to_world)
-    o3d_bbox = bbox_to_o3d_bbox(label.bounding_box)
+    o3d_bbox = label.bounding_box.to_open3d()
     o3d_bbox = transform_o3d_bbox(o3d_bbox, label_in_target)
     o3d_bbox.color = np.array([1.0, 0, 0])
     return o3d_bbox

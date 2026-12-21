@@ -259,11 +259,12 @@ class TestConfigSecurityPathTraversal(unittest.TestCase):
         source = self.profiles_dir / 'capture.yaml'
         source.write_bytes(b'# Preserve this comment and formatting.\r\n' + yaml.safe_dump(request).encode())
         manager = ConfigManager(self.config_dir)
-        expected = manager.load_config(source)
+        capture = manager.load_request(source)
+        expected = capture.config
         args = Namespace(host='localhost', port=2000, output_root=self.temp_dir, launch_server='capture')
         recorder = DataRecorder(args)
         try:
-            recorder._prepare_output(expected, manager.source_bytes, 'file')
+            recorder._prepare_output(capture)
         finally:
             recorder.destroy()
 

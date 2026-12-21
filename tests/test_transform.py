@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import carla
 import numpy as np
 
-from core.transform import (
+from recorder.carla_transform import (
     carla_location_to_numpy_vec,
     carla_location_to_location,
     carla_rotation_to_RPY,
@@ -38,7 +38,6 @@ from core.transform import (
     location_to_carla_location,
     transform_to_carla_transform,
     carla_bbox_to_bbox,
-    bbox_to_o3d_bbox
 )
 from core.geometry import Location, Rotation, Transform, Vector3d, BoundingBox
 from core.types import WorldLabels
@@ -267,7 +266,7 @@ class TestCoordinateTransformation(unittest.TestCase):
             Rotation(pitch=0.0, yaw=0.0, roll=0.0)
         )
 
-        o3d_bbox = bbox_to_o3d_bbox(bbox)
+        o3d_bbox = bbox.to_open3d()
 
         # Verify center
         center = o3d_bbox.center

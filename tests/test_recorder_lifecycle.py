@@ -99,8 +99,7 @@ class RecorderLifecycleTests(unittest.TestCase):
 
         config = Path('path with spaces/request.yaml')
         options = RecorderOptions(host='localhost', port=4100, tm_port=4103, batch_token='job-000002:1',
-                                  output_root=Path('takes 1'), launch_server='capture',
-                                  visibility_probes=[['rig/front', 'walker', 'car'], ['rig/left', 'walker']])
+                                  output_root=Path('takes 1'), launch_server='capture')
         for requested in (RecorderOptions(), options):
             args = parse_args(requested.command(config)[2:])
             self.assertEqual(args.config, str(config))
@@ -152,6 +151,79 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.assertEqual(self.index.publish_run.call_args.kwargs['status'], 'failed')
         self.assert_world_released()
 
+    def test_composed_flow_shares_ticks_and_is_scoped_to_each_run(self):
+        config = ConfigManager().load_config('config/examples/town10hd_flow.yaml')
+        config['recording'].update(frame_total=3, frame_step=2)
+        config['world_settings']['vehicle_stabilization']['init_tick_num'] = 0
+        self.client.get_available_maps.return_value.append('Town10HD_Opt')
+        self.world.tick.side_effect = [51, 52, 53, 54]
+        self.world.get_snapshot.side_effect = [
+            SimpleNamespace(frame=f, timestamp=SimpleNamespace(elapsed_seconds=f / 20)) for f in range(51, 55)
+        ]
+        with (patch('recorder.traffic_flow.TrafficLights') as lights,
+              patch('recorder.traffic_flow.Crossings') as walkers):
+            self.recorder.start_record(config)
+            walkers.return_value.spawn.assert_called_once_with(origin=self.tree.spawn_origin)
+            self.world.project_point.assert_not_called()
+            self.assertFalse((Path(self.recorder.base_save_dir) / 'visibility_rays.jsonl').exists())
+            self.assertFalse(any('visibility_probes' in c.kwargs for c in self.index.publish_run.call_args_list))
+            self.recorder.start_record(self.config)
+            walkers.return_value.spawn.assert_called_once()
+            self.assertEqual([(c.args[0].frame, c.kwargs['save']) for c in walkers.return_value.observe.call_args_list],
+                             [(51, True), (52, False), (53, True)])
+            lights.assert_called_once()
+            self.assertEqual([c.args[0].frame for c in lights.return_value.observe.call_args_list], [51, 53])
+        self.assertEqual([c.args[0] for c in self.index.collect_frame_info.call_args_list], [51, 53, 54])
+        self.assertEqual(self.world.tick.call_count, 4)
+
+    def test_failed_light_write_does_not_commit_and_next_run_uses_map_defaults(self):
+        with patch('recorder.traffic_flow.TrafficLights') as lights:
+            lights.return_value.observe.side_effect = OSError('state write failed')
+            with self.assertRaisesRegex(OSError, 'state write failed'):
+                self.recorder.start_record(dict(self.config, traffic_lights={'record_states': True}))
+            self.index.collect_frame_info.assert_not_called()
+            self.assert_world_released()
+            self.recorder.start_record(self.config)
+            lights.assert_called_once()
+            self.index.collect_frame_info.assert_called_once()
+
+    def test_in_memory_scene_probes_rejected_before_managed_server_starts(self):
+        recorder = DataRecorder(RecorderOptions(launch_server='capture'))
+        config = ConfigManager().load_config('config/examples/town10hd_flow.yaml')
+        config['occlusion'] = dict(cameras=['ego_vehicle/instance_front'], targets=['delivery_van'])
+        with patch('recorder.session.launch') as launch, self.assertRaisesRegex(ConfigValidationError, 'occlusion'):
+            recorder.start_record(config)
+        launch.assert_not_called()
+        self.assertEqual(self.index.publish_run.call_args.kwargs['status'], 'failed')
+
+    def test_only_quality_recorder_adds_rays_to_saved_ticks(self):
+        from tools.quality.capture import QualityRecorder
+
+        self.config['recording'].update(frame_total=3, frame_step=2)
+        self.world.tick.side_effect = [61, 62, 63]
+        self.world.get_snapshot.side_effect = [
+            SimpleNamespace(frame=f, timestamp=SimpleNamespace(elapsed_seconds=f / 20)) for f in range(61, 64)
+        ]
+        groups = [['rig/front', 'walker']]
+        with patch('tools.quality.capture.VisibilityReference') as rays:
+            QualityRecorder(RecorderOptions(), groups).start_record(self.config)
+            self.assertEqual(rays.call_args.args[2], groups)
+            self.index.publish_run.assert_any_call(visibility_reference='visibility_rays.jsonl',
+                                                   visibility_probes=groups)
+            self.assertEqual([c.args[0].frame for c in rays.return_value.observe.call_args_list], [61, 63])
+        self.assertEqual([c.args[0] for c in self.index.collect_frame_info.call_args_list], [61, 63])
+        self.assertEqual(self.world.tick.call_count, 3)
+
+    def test_quality_evidence_failure_stops_before_index_commit(self):
+        from tools.quality.capture import QualityRecorder
+
+        with patch('tools.quality.capture.VisibilityReference') as rays:
+            rays.return_value.observe.side_effect = OSError('cannot write reference')
+            with self.assertRaisesRegex(OSError, 'cannot write reference'):
+                QualityRecorder(RecorderOptions(), [['rig/front', 'van']]).start_record(self.config)
+        self.index.collect_frame_info.assert_not_called()
+        self.assert_world_released()
+
     def batch_recorder(self):
         self.tm.get_port.return_value = 4103
         self.world.id = 314
@@ -183,7 +255,7 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.assertEqual(identity['actual_tm_port'], 4103)
         self.client.get_trafficmanager.assert_called_once_with(4103)
         self.tree.init.assert_called_once_with(self.client, 4103)
-        self.tree.enable_autopilot_batch.assert_called_once_with(self.client, 4103, self.tree.vehicle_nodes_map)
+        self.tree.enable_autopilot_batch.assert_called_once_with(self.client, 4103)
 
     def test_batch_rejects_changed_episode_without_touching_another_world(self):
         recorder = self.batch_recorder()
@@ -300,6 +372,31 @@ class RecorderLifecycleTests(unittest.TestCase):
         self.client.start_recorder.assert_not_called()
         self.assert_world_released()
 
+    def test_sensor_setup_failure_keeps_spawned_ids_and_resets_before_next_take(self):
+        config = dict(self.config, other_vehicles={'count': 2})
+        roster = dict(actors=[dict(actor_id=7), dict(actor_id=8)], attempts=2)
+        self.tree.background_roster.return_value = roster
+        self.tree.vehicle_counts.return_value = dict(configured=0, background=2)
+        self.tree.init.side_effect = RuntimeError('camera mount failed')
+        with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'camera mount'):
+            self.recorder.start_record(config)
+        meta = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
+        self.assertEqual(meta['background_traffic'], roster)
+        self.assertEqual(meta['background_vehicles'], dict(requested=2, spawned=2))
+        self.assertEqual((meta['failure_reason'], meta['status']), ('camera mount failed', 'failed'))
+        self.tree.init.side_effect = None
+        self.tree.vehicle_counts.return_value = dict(configured=0, background=0)
+        self.recorder.start_record(self.config)
+        self.assertNotIn('background_traffic', self.index.publish_run.call_args.kwargs)
+
+    def test_roster_collection_error_does_not_mask_initial_failure(self):
+        self.tree.init.side_effect = RuntimeError('original spawn error')
+        self.tree.background_roster.side_effect = ValueError('broken roster')
+        with self.assertLogs('data_recorder', level='ERROR'), self.assertRaisesRegex(RuntimeError, 'original spawn'):
+            self.recorder.start_record(dict(self.config, other_vehicles={'count': 2}))
+        self.assertEqual(self.index.publish_run.call_args.kwargs['failure_reason'], 'original spawn error')
+        self.tree.destroy.assert_called_once_with()
+
     def test_write_failure_survives_a_second_error_during_cleanup(self):
         self.tree.tick_data_saving.side_effect = RuntimeError("sensor write failed")
         self.index.finalize.side_effect = OSError("index unavailable")
@@ -365,15 +462,43 @@ class RecorderLifecycleTests(unittest.TestCase):
                          ('complete', 2, 52))
         self.assertEqual(first['config_sha256'], second['config_sha256'])
 
+    def test_tail_commit_failure_exposes_only_previous_checkpoints(self):
+        self.tree.tick_data_saving.return_value = {}
+        append = IndexManager._append_rows
+        for steps, committed, status in ((1, 0, 'failed'), (3, 2, 'partial')):
+            with self.subTest(steps=steps):
+                self.config['recording'].update(frame_total=steps, index_segment_frames=2)
+                self.world.tick.side_effect = range(42, 42 + steps)
+                self.world.get_snapshot.side_effect = [
+                    SimpleNamespace(frame=n, timestamp=SimpleNamespace(elapsed_seconds=n / 20))
+                    for n in range(42, 42 + steps)
+                ]
+
+                def fail_tail(index, name, rows):
+                    if len(rows) == 1:
+                        raise OSError('tail append failed')
+                    return append(index, name, rows)
+
+                with (patch('recorder.session.IndexManager', IndexManager),
+                      patch.object(IndexManager, '_append_rows', fail_tail),
+                      self.assertRaisesRegex(OSError, 'tail append failed')):
+                    self.recorder.start_record(self.config)
+                meta = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
+                self.assertEqual((meta['status'], meta['complete_frame_groups']), (status, committed))
+                self.assertEqual(meta['last_complete_frame'], 43 if committed else None)
+                self.assertEqual(meta['failure_reason'], 'tail append failed')
+
     def test_shortfall_in_explicit_background_vehicles_fails_before_recording(self):
         self.config['other_vehicles'] = {'count': 4, 'spawn_points': [3]}
         self.tree.vehicle_counts.return_value = {'background': 4, 'configured': 0}
+        self.tree.background_roster.return_value = dict(attempts=5, actors=[{'actor_id': i} for i in range(1, 5)])
         with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'requested 5, spawned 4'):
             self.recorder.start_record(self.config, source_bytes=yaml.safe_dump(self.config).encode(),
                                        config_source='file')
         self.client.start_recorder.assert_not_called()
         result = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
         self.assertEqual(result['background_vehicles'], {'requested': 5, 'spawned': 4})
+        self.assertEqual(result['background_traffic'], self.tree.background_roster.return_value)
         self.assertEqual(result['status'], 'failed')
 
     def test_managed_renderer_is_archived_and_closed_on_a_sensor_failure(self):

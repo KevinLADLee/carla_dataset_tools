@@ -17,83 +17,17 @@ See [capture architecture and examples](ARCHITECTURE.md) for the session, batch 
 
 ## Architecture Overview
 
-### Project Structure
+Choose an entry point according to the state that your change affects.
 
-```
-carla_dataset_tools/
-├── batch/                       # BatchOptions, run_batch, batch_status
-├── config/                      # Configuration management
-│   ├── config_manager.py        # YAML config loader and validator
-│   └── profiles/                # Pre-configured profiles
-│       ├── default.yaml         # Default configuration
-│       ├── kitti.yaml           # KITTI dataset style
-│       ├── argoverse.yaml       # Argoverse dataset style
-│       ├── simple.yaml          # Simple testing config
-│       └── route_example.yaml   # Route configuration example
-├── label_tools/                 # Labeling scripts
-│   ├── kitti_objects_label.py   # KITTI format labeling
-│   ├── yolo_label.py            # YOLOv5 format labeling
-│   └── kitti_object/            # KITTI utilities
-├── recorder/                    # Core recording modules
-│   ├── session.py               # DataRecorder, RecorderOptions
-│   ├── actor_tree.py            # Actor hierarchy management
-│   ├── actor_factory.py         # Actor and sensor spawning
-│   ├── vehicle.py               # Vehicle recording with route following
-│   ├── sensor.py                # Base sensor class
-│   ├── camera.py                # Camera sensors
-│   ├── lidar.py                 # LiDAR sensors
-│   ├── radar.py                 # Radar sensor
-│   └── agents/                  # Autopilot and navigation agents
-│       ├── navigation/          # Navigation components
-│       │   └── global_route_planner.py  # Topology-aware path planning
-│       └── ...
-├── routes/                      # Vehicle route definitions
-│   ├── README.md                # Route system documentation
-│   └── *.yaml, *.pkl            # Route files (YAML + pickle)
-├── core/                        # Core shared modules
-│   ├── recording_reader.py      # RecordingReader.frame_groups()
-│   ├── verification/            # verify_recording, verify_batch
-│   ├── geometry.py              # Geometric types (Vector3d, Location, Transform, etc.)
-│   ├── types.py                 # Label and object types
-│   ├── transform.py             # Coordinate transformations
-│   ├── converters.py            # Data format converters
-│   └── logger.py                # Unified logging system
-├── tools/                       # CLI utility scripts
-│   ├── viz_lidar.py             # Point cloud visualization
-│   ├── viz_map.py               # Map visualization
-│   ├── viz_actor_tree.py        # Actor tree visualization (pre-recording)
-│   ├── editor_route.py          # Interactive route creation tool
-│   ├── data_generate_imageset.py # Dataset file list generation
-│   ├── config_convert.py        # JSON to YAML converter
-│   ├── config_list.py           # List available profiles
-│   ├── config_validate.py       # Config validation tool
-│   └── debug_info.py            # Debug information display
-├── data_recorder.py             # Main recording script
-└── param.py                     # Global parameters
-```
+| Entry | Responsibility |
+| --- | --- |
+| [config](../config/capture.py) | `ConfigManager.load_request` resolves a YAML file and preserves its bytes. `RecorderOptions` holds process settings. |
+| [recorder](../recorder/session.py) | `DataRecorder.record` owns the world clock and resources. `IndexManager` commits complete frame groups. |
+| [batch](../batch/) | `run_batch` coordinates recorder processes. `batch_status` reads progress. |
+| [core](../core/) | `discover_recordings` selects published takes. `RecordingReader` aligns frames. `verify_recording` and `verify_batch` check archived data offline. |
+| [tools](../tools/) and [label_tools](../label_tools/) | Configuration commands, quality checks, previews and labels. Offline consumers can read trusted archives without CARLA bindings. |
 
-### Core Components
-
-#### 1. ConfigManager (config/config_manager.py)
-
-Centralized configuration management with validation:
-
-```python
-class ConfigManager:
-    """
-    Manages YAML configuration loading and validation
-
-    Features:
-    - Profile-based configuration
-    - CARLA 1.0 API validation
-    - Map and weather preset validation
-    - Security: 10MB file size limit
-    """
-```
-
-#### 2. DataRecorder, ActorFactory and ActorTree
-
-[DataRecorder](../recorder/session.py) manages simulation settings, ticks, sampling and cleanup. [ActorFactory](../recorder/actor_factory.py) resolves spawn points, road users and sensor mounts. [ActorTree](../recorder/actor_tree.py) spawns and owns these nodes and waits for every writer on sampled ticks.
+See the [data flow and extension guide](ARCHITECTURE.md) and [recording regressions](ARCHITECTURE_REGRESSION.md).
 
 ---
 
@@ -128,7 +62,7 @@ world_settings:
   max_substep_delta_time: 0.01
   max_substeps: 16
 
-# Traffic light timings
+# Optional. Omit to keep map timings. Add record_states: true to save sampled states.
 traffic_lights:
   red_time: 2.0
   green_time: 2.0
@@ -383,22 +317,22 @@ Use a recording session to manage the world. Override `before_tick(step)` and `o
 ```python
 from pathlib import Path
 from config.config_manager import ConfigManager
-from recorder.session import DataRecorder, RecorderOptions
+from config.capture import RecorderOptions
+from recorder.session import DataRecorder
 from core.verification import verify_recording
 
-manager = ConfigManager()
-request = Path("config/profiles/fisheye_hss.yaml")
-config = manager.load_config(request)
+source = Path("config/profiles/fisheye_hss.yaml")
+request = ConfigManager().load_request(source)
 session = DataRecorder(RecorderOptions(port=3670, launch_server="capture"))
-session.start_record(config, source_bytes=manager.source_bytes, config_source="file")
-print(verify_recording(session.base_save_dir, request))
+directory = session.record(request)
+print(verify_recording(directory, source))
 ```
 
 ### Transform Utilities
 
 ```python
-from core.transform import Transform, Location, Rotation
-from core.transform import transform_to_carla_transform
+from core.geometry import Transform, Location, Rotation
+from recorder.carla_transform import transform_to_carla_transform
 
 # Create transform
 transform = Transform(

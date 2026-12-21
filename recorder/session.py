@@ -7,58 +7,90 @@ import time
 
 import carla
 
-from config.config_manager import ConfigValidationError, traffic_seed
+from config.capture import CaptureRequest, RecorderOptions
+from config.config_manager import ConfigValidationError, reject_scene_probes
+from config.traffic import require_background, vehicle_population
 from core.index_checkpoint import recording_lock
 from core.logger import get_logger
 from param import FRAME_TIMEOUT_SECONDS, RAW_DATA_PATH
 from recorder import archive, simulation
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
-from recorder.options import RecorderOptions
-from recorder.pedestrians import Crossings
 from recorder.render_server import launch
-from recorder.visibility_reference import VisibilityReference
+from recorder.traffic_flow import TrafficFlow
 
 
 class DataRecorder:
     """One tick driver. Supply RecorderOptions or an equivalent CLI namespace."""
 
     def __init__(self, args=RecorderOptions()):
-        self.host = args.host
-        self.port = args.port
-        self.launch_server = getattr(args, 'launch_server', None)
-        self.batch_token = getattr(args, 'batch_token', None)
-        self.tm_port = getattr(args, 'tm_port', None)
+        options = args if isinstance(args, RecorderOptions) else RecorderOptions.from_args(args)
+        self.host, self.port = options.host, options.port
+        self.launch_server = options.launch_server
+        self.batch_token = options.batch_token
         if self.batch_token is not None and not self.batch_token.strip():
             raise ConfigValidationError('Expected a nonempty batch token')
-        if self.tm_port is None:
-            self.tm_port = self.port + 3 if self.launch_server else 8000
-        if not 1 <= self.tm_port <= 65535 or self.port <= self.tm_port <= self.port + 2:
-            raise ConfigValidationError(f'Invalid or overlapping Traffic Manager port {self.tm_port}')
-        if self.launch_server and self.tm_port != self.port + 3:
-            raise ConfigValidationError('Managed server reserves RPC port + 3 for Traffic Manager')
+        self.tm_port = options.traffic_manager_port
 
         # The simulator opens its log from a different working directory.
-        output_root = getattr(args, 'output_root', None)
+        output_root = options.output_root
         self.output_root = Path(output_root).resolve() if output_root else None
-        self.visibility_probes = getattr(args, 'visibility_probes', None)
         self.logger = get_logger('data_recorder')
         self.carla_client = None if self.launch_server else self._connect()
         self._cleanup = ExitStack()
         self._remote_cleanup = ExitStack()
         self._reset_run()
 
+    def record(self, request: CaptureRequest) -> Path:
+        """Capture one request and return its directory only after publishing completion."""
+        self._reset_run()
+        config = request.config
+        self.require_background = require_background(config, request.config_source)
+        finalizing = False
+        # Keep the directory locked and the signal handlers active through the final
+        # manifest publication, including teardown of a managed renderer.
+        with ExitStack() as run:
+            self._install_signal_handlers(run)
+            try:
+                self._prepare_output(request, run)
+                reject_scene_probes(config)
+                self._start_server()
+                self.setting_world_and_actors(config)
+                self._record_frames()
+                finalizing = True
+                self.index_manager.finalize()
+                self.destroy()
+                self._check_interrupt()
+                self.index_manager.publish_run(status='complete', **self._vehicle_manifest)
+            except BaseException as exc:
+                self._abort(exc, finalizing)
+                raise
+        self.logger.info("Recording session ended.")
+        return Path(self.base_save_dir)
+
+    def start_record(self, config, *, source_bytes=None, config_source='in_memory'):
+        """Support callers that construct a config dict directly."""
+        self.record(CaptureRequest.from_mapping(config, source_bytes=source_bytes, config_source=config_source))
+
     def _reset_run(self):
         self.world = self.tm = self.debug_helper = None
-        self.actor_tree = self.crossings = None
+        self.actor_tree = self.flow = None
         self.config = self.index_manager = None
         self.record_name = self.base_save_dir = None
         self.frame_total = -1
         self.frame_step = 1
         self.interrupted = None
-        self.background_vehicles = {}
-        self.vehicles = {}
-        self._complete_groups = 0
+        self._vehicle_manifest = {}
+
+    def _install_signal_handlers(self, run):
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                # A handler installed by a native embedder cannot be restored
+                # using Python's signal API. Leave it under the caller's ownership.
+                previous = signal.getsignal(sig)
+                if previous is not None:
+                    signal.signal(sig, self._signal_handler)
+                    run.callback(signal.signal, sig, previous)
 
     def _signal_handler(self, signum, frame):
         """Finish the active tick and persist partial indices on shutdown."""
@@ -72,32 +104,27 @@ class DataRecorder:
     def destroy(self):
         self._cleanup.close()
 
-    def _prepare_output(self, config, source_bytes, config_source, lock_stack=None):
+    def _prepare_output(self, request, lock_stack=None):
+        config = request.config
         directory = archive.reserve_directory(self.output_root or RAW_DATA_PATH)
         self.base_save_dir = str(directory)
         self.record_name = directory.name.removeprefix('record_')
         if lock_stack is not None:
             lock_stack.enter_context(recording_lock(directory))
-        fields = archive.archive_request(directory, config, source_bytes, config_source)
+        fields = archive.archive_request(directory, request)
         self.index_manager = IndexManager(base_save_dir=self.base_save_dir, config=config)
-        background = config.get('other_vehicles', {})
-        self.background_vehicles = {
-            'requested': background.get('count', 0) + len(background.get('spawn_points', [])),
-            'spawned': 0,
-        }
-        self.vehicles = {
-            'requested': sum(a['type'].startswith('vehicle.') for a in config.get('actors', [])),
-            'spawned': 0,
-        }
+        background = vehicle_population(config)
+        configured = sum(a['type'].startswith('vehicle.') for a in config.get('actors', []))
+        self._vehicle_manifest = dict(vehicles=dict(requested=configured, spawned=0),
+                                      background_vehicles=dict(requested=background.requested, spawned=0))
         if self.batch_token is not None:
             fields['capture_endpoint'] = dict(host=self.host, port=self.port, tm_port=self.tm_port,
                                               token=self.batch_token)
         self.index_manager.publish_run(
             run_id=directory.name, status='running', failure_reason=None, client_version=None, server_version=None,
-            renderer={'mode': self.launch_server or 'external'}, traffic_seed=traffic_seed(config),
+            renderer={'mode': self.launch_server or 'external'}, traffic_seed=background.seed,
             requested_world_steps=config['recording']['frame_total'], frame_step=config['recording']['frame_step'],
-            vehicles=self.vehicles, background_vehicles=self.background_vehicles,
-            **fields, **archive.tool_revision(),
+            **self._vehicle_manifest, **fields, **archive.tool_revision(),
         )
         self.logger.info("Recording manifest: %s", directory / "dataset_info.json")
 
@@ -165,36 +192,41 @@ class DataRecorder:
             raise RuntimeError(f'CARLA episode changed during setup: {loaded.id} -> {self.world.id}')
         self.debug_helper = self.world.debug
 
-    def set_traffic_light_time(self, traffic_light_setting):
-        for actor in self.world.get_actors():
-            if isinstance(actor, carla.TrafficLight):
-                actor.set_red_time(traffic_light_setting["red_time"])
-                actor.set_green_time(traffic_light_setting["green_time"])
-                actor.set_yellow_time(traffic_light_setting["yellow_time"])
+    def _collect_spawn_result(self):
+        """Snapshot live IDs once, before cleanup, including partially built trees."""
+        counts = self.actor_tree.vehicle_counts()
+        configured = self._vehicle_manifest['vehicles']
+        background = self._vehicle_manifest['background_vehicles']
+        configured['spawned'] = counts['configured']
+        background['spawned'] = counts['background']
+        self.logger.info("Vehicle spawns (actual/requested): configured %s/%s, background %s/%s",
+                         configured['spawned'], configured['requested'], background['spawned'], background['requested'])
+        if background['requested']:
+            self._vehicle_manifest['background_traffic'] = self.actor_tree.background_roster()
 
     def _spawn_actors(self, config):
         self.actor_tree = ActorTree(self.world, config, self.base_save_dir)
         self._remote_cleanup.callback(self.actor_tree.destroy)
         try:
             self.actor_tree.init(self.carla_client, self.tm_port)
-        finally:
-            counts = self.actor_tree.vehicle_counts()
-            self.background_vehicles['spawned'] = counts['background']
-            self.vehicles['spawned'] = counts['configured']
-            self.logger.info("Vehicle spawns (actual/requested): configured %s/%s, background %s/%s",
-                             self.vehicles['spawned'], self.vehicles['requested'],
-                             self.background_vehicles['spawned'], self.background_vehicles['requested'])
-        self.index_manager.publish_run(vehicles=self.vehicles, background_vehicles=self.background_vehicles)
-        if self.require_background and self.background_vehicles['spawned'] != self.background_vehicles['requested']:
-            raise RuntimeError(f"other_vehicles: requested {self.background_vehicles['requested']}, "
-                               f"spawned {self.background_vehicles['spawned']}")
+        except BaseException:
+            try:
+                self._collect_spawn_result()
+            except Exception:
+                self.logger.exception("Could not collect the partial vehicle roster")
+            raise
+        self._collect_spawn_result()
+        self.index_manager.publish_run(**self._vehicle_manifest)
+        background = self._vehicle_manifest['background_vehicles']
+        if self.require_background and background['spawned'] != background['requested']:
+            raise RuntimeError(f"other_vehicles: requested {background['requested']}, spawned {background['spawned']}")
 
     def _stabilize(self, delta, stabilization):
         ticks = self.actor_tree.begin_sensor_warmup(delta, stabilization.get('init_tick_num', 5))
         self.logger.info("Ticking %s times for vehicles to settle on ground...", ticks)
         for _ in range(ticks):
             self.world.tick(seconds=FRAME_TIMEOUT_SECONDS)
-        count = self.actor_tree.enable_autopilot_batch(self.carla_client, self.tm_port, self.actor_tree.vehicle_nodes_map)
+        count = self.actor_tree.enable_autopilot_batch(self.carla_client, self.tm_port)
         self.logger.info("Autopilot enabled for %s vehicles", count)
 
     def setting_world_and_actors(self, config):
@@ -205,20 +237,14 @@ class DataRecorder:
         settings = simulation.configure_world(self.carla_client, self.world, config['world_settings'],
                                                self._remote_cleanup)
         self.tm = simulation.configure_traffic_manager(self.carla_client, self.tm_port, settings.synchronous_mode,
-                                                       traffic_seed(config), self._remote_cleanup)
+                                                       vehicle_population(config).seed, self._remote_cleanup)
         simulation.configure_environment(self.world, recording.get('weather'), config.get('spectator'))
-        self.set_traffic_light_time(config.get('traffic_lights', {}))
+        self.flow = TrafficFlow(self.world, config, self.base_save_dir, self._cleanup, self._remote_cleanup)
         self._spawn_actors(config)
         self._stabilize(settings.fixed_delta_seconds, config['world_settings'].get('vehicle_stabilization', {}))
         if self.batch_token is not None:
             self.index_manager.publish_run(**simulation.world_identity(self.world, recording, self.tm_port))
-        if config.get('pedestrians'):
-            self.crossings = Crossings(self.world, config['pedestrians'], self.base_save_dir,
-                                       self._cleanup, actor_cleanup=self._remote_cleanup)
-            try:
-                self.crossings.spawn()
-            finally:
-                self.index_manager.publish_run(pedestrians=self.crossings.metadata)
+        self.flow.spawn_walkers(self.index_manager.publish_run, origin=self.actor_tree.spawn_origin)
         self.frame_total = recording['frame_total']
         self.frame_step = recording['frame_step']
         self.config = config
@@ -228,17 +254,11 @@ class DataRecorder:
         extra = self.actor_tree.begin_sampling(self.frame_step)
         if extra:
             self.logger.info("Aligned sensor callback phases with %s additional warm-up ticks", extra)
-        reference = None
-        if self.visibility_probes:
-            reference = VisibilityReference(self.actor_tree, self.crossings, self.visibility_probes,
-                                            self.base_save_dir, self._cleanup)
-            self.index_manager.publish_run(visibility_reference='visibility_rays.jsonl',
-                                           visibility_probes=self.visibility_probes)
+        self.flow.begin_sampling(self.index_manager.publish_run)
         logfile = f"{self.base_save_dir}/carla_raw_record.log"
         self.logger.info("Start recording to %s", logfile)
         self.carla_client.start_recorder(logfile)
         self._remote_cleanup.callback(self.carla_client.stop_recorder)
-        return reference
 
     def before_tick(self, step):
         """Optional scene control after actor control and before each tick. Step starts at zero."""
@@ -246,33 +266,29 @@ class DataRecorder:
     def on_sample(self, snapshot):
         """Optional auxiliary write after each sampled sensor barrier, before index collection."""
 
-    def _save_sample(self, snapshot, reference):
+    def _save_sample(self, snapshot):
         start = time.monotonic()
         frame, timestamp = snapshot.frame, snapshot.timestamp.elapsed_seconds
         actors = self.actor_tree.tick_data_saving(frame, timestamp)
         self.on_sample(snapshot)
-        if self.crossings is not None:
-            self.crossings.observe(snapshot, save=True)
-        if reference is not None:
-            reference.observe(snapshot)
+        self.flow.observe(snapshot, save=True)
         self.index_manager.collect_frame_info(frame, timestamp, actors)
-        self._complete_groups += 1
         self.logger.info("Data saved (frame %s), cost %.6fs", frame, time.monotonic() - start)
 
     def _record_frames(self):
-        reference = self._begin_sampling()
+        self._begin_sampling()
         for step in range(self.frame_total):
             self.actor_tree.tick_controller()
             self.before_tick(step)
             start = time.monotonic()
             snapshot = simulation.tick_snapshot(self.world, check_episode=self.batch_token is not None)
             save = step % self.frame_step == 0
-            if self.crossings is not None and not save:
-                self.crossings.observe(snapshot, save=False)
             self.logger.info("World Tick -> FrameID: %s, Recorded Frames: %s, Timestamp: %.3fs, Cost: %.3fs",
                              snapshot.frame, step, snapshot.timestamp.elapsed_seconds, time.monotonic() - start)
             if save:
-                self._save_sample(snapshot, reference)
+                self._save_sample(snapshot)
+            else:
+                self.flow.observe(snapshot, save=False)
             self._check_interrupt()
         self.logger.info("Reached target frame count: %s, finishing...", self.frame_total)
         time.sleep(2.0)
@@ -287,10 +303,10 @@ class DataRecorder:
                     self.logger.exception("Could not commit final segment during failure handling")
             try:
                 result = self.index_manager.publish_run(
-                    status='partial' if self._complete_groups else 'failed',
+                    status='failed',
                     failure_type=type(exc).__name__,
                     failure_reason=str(exc) or type(exc).__name__,
-                    vehicles=self.vehicles, background_vehicles=self.background_vehicles,
+                    **self._vehicle_manifest,
                 )
                 self.logger.error("Recording %s %s: %s (last complete frame: %s)",
                                   self.base_save_dir, result['status'], result['failure_reason'],
@@ -306,37 +322,3 @@ class DataRecorder:
             self.destroy()
         except Exception:
             self.logger.exception("Cleanup also failed while aborting the recording")
-
-    def start_record(self, config, *, source_bytes=None, config_source='in_memory'):
-        """Record one run, preserving the request and outcome even when preflight fails."""
-        if config_source in ('file', 'profile') and source_bytes is None:
-            raise ValueError("A file-based recording requires the validated configuration source bytes")
-        self._reset_run()
-        self.require_background = config_source == 'file'
-        finalizing = False
-        # Keep the directory locked and the signal handlers active through the final
-        # manifest publication, including teardown of a managed renderer.
-        with ExitStack() as run:
-            if threading.current_thread() is threading.main_thread():
-                for sig in (signal.SIGINT, signal.SIGTERM):
-                    # A handler installed by a native embedder cannot be restored
-                    # using Python's signal API. Leave it under the caller's ownership.
-                    previous = signal.getsignal(sig)
-                    if previous is not None:
-                        signal.signal(sig, self._signal_handler)
-                        run.callback(signal.signal, sig, previous)
-            try:
-                self._prepare_output(config, source_bytes, config_source, run)
-                self._start_server()
-                self.setting_world_and_actors(config)
-                self._record_frames()
-                finalizing = True
-                self.index_manager.finalize()
-                self.destroy()
-                self._check_interrupt()
-                self.index_manager.publish_run(status='complete', vehicles=self.vehicles,
-                                               background_vehicles=self.background_vehicles)
-            except BaseException as exc:
-                self._abort(exc, finalizing)
-                raise
-        self.logger.info("Recording session ended.")

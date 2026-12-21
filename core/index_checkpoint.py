@@ -9,6 +9,17 @@ import tempfile
 from core.frame_sources import SOURCE_INDEX
 
 
+def inside(root, relative):
+    path = (root / relative).resolve()
+    if not relative or Path(relative).is_absolute() or not path.is_relative_to(root):
+        raise ValueError(f'Invalid indexed path {relative!r} in {root}')
+    return path
+
+
+def invalid_constant(value):
+    raise ValueError(f'Non-finite manifest value: {value}')
+
+
 @contextmanager
 def recording_lock(root):
     """Exclude recovery for the entire writer lifetime, including final status publication."""
@@ -61,11 +72,10 @@ def verify_checkpoint(root, manifest):
             if key.split('/')[0] + '/sensor_index.csv' not in files:
                 raise ValueError(f'{root}: missing checkpoint for {key}')
     for relative, spec in files.items():
-        path = (root / relative).resolve()
+        path = inside(root, relative)
         known_index = (path.name in ('master_index.csv', 'sensor_index.csv', 'objects_index.csv')
                        if relative != SOURCE_INDEX else path == root / SOURCE_INDEX)
-        if (not path.is_relative_to(root) or Path(relative).is_absolute() or spec['bytes'] <= 0
-                or not path.is_file() or not known_index):
+        if spec['bytes'] <= 0 or not path.is_file() or not known_index:
             raise ValueError(f'Invalid checkpoint path or length: {relative}')
         remaining = spec['bytes']
         digest = hashlib.sha256()
@@ -87,15 +97,20 @@ def verify_checkpoint(root, manifest):
             raise ValueError(f'{path}: expected {count} committed rows, found {lines - 1}')
 
 
+def interrupted_status(manifest):
+    """A recording interrupted at any stage exposes only its committed prefix."""
+    return 'partial' if manifest['complete_frame_groups'] else 'failed'
+
+
 def recover_interrupted(root):
     """Mark an orphaned run partial. Keep the original payload and uncommitted tail for diagnosis."""
     root = Path(root)
     with recording_lock(root):
-        manifest = json.loads((root / 'dataset_info.json').read_bytes())
+        manifest = json.loads((root / 'dataset_info.json').read_bytes(), parse_constant=invalid_constant)
         if manifest.get('status') != 'running' or 'index_checkpoint' not in manifest:
             raise ValueError(f'{root}: expected an interrupted checkpointed recording')
         verify_checkpoint(root, manifest)
-        manifest.update(status='partial' if manifest['complete_frame_groups'] else 'failed',
+        manifest.update(status=interrupted_status(manifest),
                         failure_type='InterruptedError',
                         failure_reason='Recorder stopped before finalization. Only the checkpoint is readable.')
         write_manifest(root, manifest)

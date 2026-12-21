@@ -5,8 +5,9 @@ import math
 import carla
 
 from config.config_manager import ConfigValidationError
-from core.transform import Location, Rotation, Transform, transform_to_carla_transform
+from core.geometry import Location, Rotation, Transform
 from param import FRAME_TIMEOUT_SECONDS
+from recorder.carla_transform import transform_to_carla_transform
 
 
 RPC_TIMEOUT_SECONDS = 10.0
