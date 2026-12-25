@@ -308,7 +308,7 @@ def main():
     args = argparser.parse_args()
 
     try:
-        rigs = list(export_rigs(args.record, args.vehicle, KITTI_RGB))
+        rigs = list(export_rigs(args.record, args.vehicle, KITTI_RGB, paired_types=KITTI_LIDAR))
         if args.output_dir and len(rigs) != 1:
             raise ValueError('--output_dir requires a single recording and rig')
         for run, actor in rigs:

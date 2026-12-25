@@ -2,7 +2,6 @@ import pickle
 
 import carla
 import argparse
-import matplotlib.pyplot as plt
 
 
 class Line:
@@ -12,8 +11,13 @@ class Line:
 
 class MapVisualization:
     def __init__(self, args):
+        import matplotlib.pyplot as plt
+        self.plt = plt
         self.carla_client = carla.Client(args.host, args.port, worker_threads=1)
+        self.carla_client.set_timeout(30.0)
         self.world = self.carla_client.get_world()
+        if args.map and self.world.get_map().name.split('/')[-1] != args.map:
+            self.world = self.carla_client.load_world(args.map)
         self.map = self.world.get_map()
         self.fig, self.ax = plt.subplots()
         self.line_list = []
@@ -103,22 +107,26 @@ def main():
         help='TCP port of CARLA Simulator (default: 2000)')
     argparser.add_argument(
         '-m', '--map',
-        default='Town02_Opt',
-        help='Load a new map to visualize'
+        help='Load this map on a dedicated server. Omit to view the current map.'
     )
 
     args = argparser.parse_args()
-    viz = MapVisualization(args)
+    try:
+        viz = MapVisualization(args)
+    except ModuleNotFoundError as e:
+        if e.name == 'matplotlib':
+            argparser.error('Map visualization requires matplotlib. Install it with pip install matplotlib.')
+        raise
     viz.draw_roads()
     viz.draw_spawn_points()
     viz.destroy()
-    plt.axis('equal')
+    viz.plt.axis('equal')
 
     with open('/tmp/map_info.pkl', 'wb') as pickle_file:
         # Output map visualization info to a pkl file
         pickle.dump(viz.line_list, pickle_file)
 
-    plt.show()
+    viz.plt.show()
 
 
 if __name__ == "__main__":

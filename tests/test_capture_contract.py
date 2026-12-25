@@ -16,6 +16,7 @@ from recorder.archive import archive_request
 from recorder.actor_factory import ActorFactory
 from recorder.actor_tree import ActorTree
 from recorder.index_manager import IndexManager
+from recorder.infrastructure import Infrastructure
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / 'config' / 'examples' / 'capture.yaml'
@@ -116,6 +117,23 @@ class CaptureConfigTests(unittest.TestCase):
         self.config['actors'][0]['sensors'][1]['sensor_tick'] = 0.1
         self.manager._validate_config(self.config, 'capture.yaml')
 
+    def test_actors_cannot_overwrite_world_indices(self):
+        for name in ('others.world', 'others.world_0', 'others.world_objects'):
+            self.config['actors'][0]['name'] = name
+            with self.subTest(name=name), self.assertRaisesRegex(ConfigValidationError, 'reserved'):
+                self.manager._validate_config(self.config, 'capture.yaml')
+
+    def test_uninstrumented_roadside_anchor_is_present_in_master(self):
+        self.config['actors'] = [dict(type='infrastructure', name='anchor', spawn_point={})]
+        with tempfile.TemporaryDirectory() as output:
+            index = IndexManager(output, self.config)
+            anchor = Infrastructure(1, 'anchor', output, carla.Transform())
+            for frame in (1, 2):
+                row = anchor.save_to_disk(frame, frame * .05)
+                index.collect_frame_info(frame, frame * .05, {'anchor': row})
+            self.assertEqual([r['has_anchor'] for r in index.master_index_data], [True, True])
+            self.assertTrue((Path(output) / 'anchor/infrastructure_metadata.json').is_file())
+
     def test_duplicate_yaml_keys_fail_before_merge_but_templates_allow_overrides(self):
         original = EXAMPLE.read_text()
         with tempfile.TemporaryDirectory() as tmp:
@@ -156,6 +174,21 @@ class CaptureConfigTests(unittest.TestCase):
                 rows = list(csv.DictReader(stream))
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['rgb_front_raw_file'], '42.npy')
+
+    def test_raw_sidecar_cannot_overwrite_another_sensors_file_column(self):
+        image = dict(name='front_raw', type='sensor.camera.rgb', spawn_point={})
+        for kind in ('sensor.camera.semantic_segmentation', 'sensor.camera.optical_flow'):
+            front = dict(name='front', type=kind, spawn_point={})
+            for pair in ([image, front], [front, image]):
+                with self.subTest(pair=pair), self.assertRaisesRegex(ConfigValidationError, 'front_raw_file'):
+                    self.manager._validate_sensors(pair, 0, 'capture.yaml')
+        self.manager._validate_sensors([image, dict(image, name='front')], 0, 'capture.yaml')
+        self.config['actors'][0]['sensors'] = [front, image]
+        index = IndexManager('example', self.config)
+        readings = {'front': dict(file='42.png', raw_file='raw/42.png'), 'front_raw': dict(file='42.png')}
+        with self.assertRaisesRegex(ValueError, 'front_raw_file'):
+            index.collect_frame_info(42, 2.1, {'ego_vehicle': dict(type='vehicle', sensors=readings)})
+        self.assertFalse(index.master_index_data)
 
     def test_preflight_validates_spawn_indices_and_preserves_reserved_locations(self):
         world = Mock()

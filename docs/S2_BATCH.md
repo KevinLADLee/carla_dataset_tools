@@ -36,6 +36,7 @@ batch="$work/batch"
 .venv/bin/python tools/verify_recording.py "$batch" --batch --workers 2
 ```
 
+- 串行连接外部 CARLA 时，领取任务前先探测 RPC 端口。TCP 无法连接时，批次暂停并返回 1，未领取的任务不消耗尝试次数。服务恢复后，对原批次目录运行上述恢复命令即可。端口可连仍可能发生 RPC 超时。已完成批次可离线复核，`--launch-server` 模式由录制器启动服务。
 - 任务按参数顺序编号。同一 YAML 可提交多次。新批次要求空目录。含 `route.from_file` 的请求先执行 `.venv/bin/python tools/config_capture.py frozen.yaml --from-config original.yaml`。全部配置先离线校验。首份初始化日志落盘前中断需重新提供 YAML，之后可以根据目录内快照恢复。复传 YAML 时会核对原始字节和顺序。
 - `--max-attempts` 含首次尝试，默认 2，首次创建后固定。默认重试间隔 2 秒，可用 `--retry-delay` 修改。串行任务从首次写入初始化日志起保存服务地址、启动模式和空间阈值。首次状态持久化后才移除初始化日志。恢复时未显式指定的参数沿用上次状态。Python 调用见[批次接口](ARCHITECTURE.md#直接提交和恢复批次)。
 - 每次领取前检查剩余空间。门槛为 `--min-free-gib` 加上 `--gib-per-sim-hour` 乘以本项仿真小时数，默认分别是 1 和 0。若使用 [S1 的长时负载](S1_CAPTURE.md)，可从 `--min-free-gib 5 --gib-per-sim-hour 12` 开始。不同机位和短任务开销需重新测量。空间不足时批次暂停，未领取的作业不消耗次数。清出空间或调整门槛后重新执行恢复命令。这项检查无法预留物理空间。

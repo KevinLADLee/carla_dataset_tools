@@ -168,7 +168,10 @@ class Scheduler:
         for slot, instance, index in queue.ready(active, clock):
             if self.stop_signal:
                 break
-            if instance and not self.runtime.server.launch_server and not reachable(instance):
+            # A serial slot has no parallel capture token, but still depends on
+            # its external server. Pause before spending a retry while it is down.
+            endpoint = instance or self.runtime.settings['server']
+            if not self.runtime.server.launch_server and not reachable(endpoint):
                 queue.unavailable[slot] = clock + 1
                 continue
             spec, job = queue.pending[index]

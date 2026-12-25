@@ -156,6 +156,7 @@ class RecorderLifecycleTests(unittest.TestCase):
         config['recording'].update(frame_total=3, frame_step=2)
         config['world_settings']['vehicle_stabilization']['init_tick_num'] = 0
         self.client.get_available_maps.return_value.append('Town10HD_Opt')
+        self.tree.vehicle_counts.side_effect = [dict(configured=5, background=2), dict(configured=0, background=0)]
         self.world.tick.side_effect = [51, 52, 53, 54]
         self.world.get_snapshot.side_effect = [
             SimpleNamespace(frame=f, timestamp=SimpleNamespace(elapsed_seconds=f / 20)) for f in range(51, 55)
@@ -488,18 +489,22 @@ class RecorderLifecycleTests(unittest.TestCase):
                 self.assertEqual(meta['last_complete_frame'], 43 if committed else None)
                 self.assertEqual(meta['failure_reason'], 'tail append failed')
 
-    def test_shortfall_in_explicit_background_vehicles_fails_before_recording(self):
+    def test_background_shortfall_fails_before_recording_for_every_input_source(self):
         self.config['other_vehicles'] = {'count': 4, 'spawn_points': [3]}
         self.tree.vehicle_counts.return_value = {'background': 4, 'configured': 0}
         self.tree.background_roster.return_value = dict(attempts=5, actors=[{'actor_id': i} for i in range(1, 5)])
-        with patch('recorder.session.IndexManager', IndexManager), self.assertRaisesRegex(RuntimeError, 'requested 5, spawned 4'):
-            self.recorder.start_record(self.config, source_bytes=yaml.safe_dump(self.config).encode(),
-                                       config_source='file')
+        self.tree.tick_data_saving.return_value = {}
+        for source in ('file', 'profile', 'in_memory'):
+            with self.subTest(source=source), patch('recorder.session.IndexManager', IndexManager):
+                data = None if source == 'in_memory' else yaml.safe_dump(self.config).encode()
+                with self.assertRaisesRegex(RuntimeError, 'requested 5, spawned 4'):
+                    self.recorder.start_record(self.config, source_bytes=data, config_source=source)
+                result = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
+                self.assertEqual(result['background_vehicles'], {'requested': 5, 'spawned': 4})
+                self.assertEqual(result['background_traffic'], self.tree.background_roster.return_value)
+                self.assertEqual((result['status'], result['complete_frame_groups']), ('failed', 0))
         self.client.start_recorder.assert_not_called()
-        result = json.loads((Path(self.recorder.base_save_dir) / 'dataset_info.json').read_bytes())
-        self.assertEqual(result['background_vehicles'], {'requested': 5, 'spawned': 4})
-        self.assertEqual(result['background_traffic'], self.tree.background_roster.return_value)
-        self.assertEqual(result['status'], 'failed')
+        self.tree.tick_data_saving.assert_not_called()
 
     def test_managed_renderer_is_archived_and_closed_on_a_sensor_failure(self):
         info = {'mode': 'capture', 'sha256': 'verified'}

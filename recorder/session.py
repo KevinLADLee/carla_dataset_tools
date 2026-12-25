@@ -9,7 +9,7 @@ import carla
 
 from config.capture import CaptureRequest, RecorderOptions
 from config.config_manager import ConfigValidationError, reject_scene_probes
-from config.traffic import require_background, vehicle_population
+from config.traffic import vehicle_population
 from core.index_checkpoint import recording_lock
 from core.logger import get_logger
 from param import FRAME_TIMEOUT_SECONDS, RAW_DATA_PATH
@@ -45,7 +45,6 @@ class DataRecorder:
         """Capture one request and return its directory only after publishing completion."""
         self._reset_run()
         config = request.config
-        self.require_background = require_background(config, request.config_source)
         finalizing = False
         # Keep the directory locked and the signal handlers active through the final
         # manifest publication, including teardown of a managed renderer.
@@ -218,7 +217,7 @@ class DataRecorder:
         self._collect_spawn_result()
         self.index_manager.publish_run(**self._vehicle_manifest)
         background = self._vehicle_manifest['background_vehicles']
-        if self.require_background and background['spawned'] != background['requested']:
+        if background['spawned'] != background['requested']:
             raise RuntimeError(f"other_vehicles: requested {background['requested']}, spawned {background['spawned']}")
 
     def _stabilize(self, delta, stabilization):

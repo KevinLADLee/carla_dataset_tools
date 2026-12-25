@@ -41,6 +41,25 @@ def _world_pose(row, obj, label):
     return rotation, location
 
 
+def _spawn_pose(point, label):
+    # YAML and poses.csv share right-handed coordinates. Omitted components
+    # default to zero at spawn, unlike mandatory measured CSV components.
+    return _pose({k: point.get(k, 0.) for k in ('x', 'y', 'z', 'roll', 'pitch', 'yaw')}, label)
+
+
+def _roadside_pose(actor, metadata):
+    point = actor['spawn_point']
+    if isinstance(point, dict):
+        return _spawn_pose(point, actor['name'])
+    # An integer spawn index needs the recorded CARLA (left-handed) transform.
+    check(metadata.get('coordinate_system') == 'carla_world_left_handed',
+          f"{actor['name']}: missing CARLA roadside transform")
+    pose = {**metadata['location'], **metadata['rotation']}
+    for field in ('y', 'pitch', 'yaw'):
+        pose[field] = -pose[field]
+    return _pose(pose, actor['name'])
+
+
 def _verify_plan(run, report):
     meta, config = run.manifest, run.config
     overrides = meta.get('config_overrides', {})
@@ -52,13 +71,13 @@ def _verify_plan(run, report):
           'Frame rate differs from request')
     check(meta['weather'] == config['recording'].get('weather', 'default'), 'Weather differs from request')
     check(set(run.sensors) == set(meta['actors']), 'Missing or unexpected actors')
-    vehicle_ids, mounts = {}, {}
+    vehicle_ids, mounts, fixed_poses = {}, {}, {}
     for actor in config['actors']:
         parent = actor['name']
         if actor['type'].startswith('vehicle.'):
             vehicle_ids[parent] = run.actor_metadata(parent)['carla_actor_id']
         elif 'index_checkpoint' in meta or (run.root / parent / 'infrastructure_metadata.json').exists():
-            run.actor_metadata(parent)
+            fixed_poses[parent] = _roadside_pose(actor, run.actor_metadata(parent))
         else:
             # Early CARLA 1.0 captures did not persist the virtual RSU metadata.
             report['warnings'].append(f'{parent}: no RSU metadata in pre-checkpoint recording')
@@ -67,8 +86,11 @@ def _verify_plan(run, report):
             key = f'{parent}/{name}'
             calibration = run.calibration(parent, name)
             relative = calibration.get('transform', {}).get('relative_to_parent')
-            if parent in vehicle_ids and relative is not None:
+            if relative is not None:
                 mounts[parent, name] = _pose(relative, f'{key} mount')
+            elif spec['type'].startswith('sensor.other.'):
+                # Radar, IMU, GNSS and V2X metadata omit the relative transform.
+                mounts[parent, name] = _spawn_pose(spec['spawn_point'], f'{key} mount')
             attrs = calibration.get('carla_blueprint', {}).get('attributes', calibration.get('attributes', {}))
             for field, value in spec.items():
                 if field not in ('name', 'type', 'spawn_point'):
@@ -83,7 +105,7 @@ def _verify_plan(run, report):
         counts = meta[field]
         check(all(type(counts[k]) is int and counts[k] == expected for k in ('requested', 'spawned')),
               f'{field}: request expects {expected}, manifest reports {counts}')
-    return vehicle_ids, mounts
+    return vehicle_ids, mounts, fixed_poses
 
 
 def validate_observation(kind, folder, row, name, *, aggregate=None):
@@ -207,9 +229,8 @@ def _check_visibility(targets, lines, group, report):
         report['visibility_observations'] += len(expected)
 
 
-def _check_vehicle(parent, actor, frame, obj, mounts):
-    check(obj is not None, f'{parent}: missing from world at frame {frame}')
-    axes, xyz = _world_pose(actor.vehicle_status, obj, f'{parent} at frame {frame}')
+def _check_mounts(parent, actor, frame, pose, mounts):
+    axes, xyz = pose
     for sensor, obs in actor.observations.items():
         if (parent, sensor) not in mounts:
             continue
@@ -222,7 +243,7 @@ def _check_vehicle(parent, actor, frame, obj, mounts):
               f'{label}: inconsistent sensor mount')
 
 
-def _scan(run, report, vehicle_ids, mounts):
+def _scan(run, report, vehicle_ids, mounts, fixed_poses):
     # Advance every rig together. A group only counts once all streams decode.
     with ExitStack() as stack:
         sources = None
@@ -273,8 +294,13 @@ def _scan(run, report, vehicle_ids, mounts):
             for parent, actor in group.actors.items():
                 check(group.master.get(f'has_{parent}') == 'True',
                       f'{parent}: missing from master index at frame {frame}')
+                pose = fixed_poses.get(parent)
                 if parent in vehicle_ids:
-                    _check_vehicle(parent, actor, frame, objects.get(vehicle_ids[parent]), mounts)
+                    obj = objects.get(vehicle_ids[parent])
+                    check(obj is not None, f'{parent}: missing from world at frame {frame}')
+                    pose = _world_pose(actor.vehicle_status, obj, f'{parent} at frame {frame}')
+                if pose is not None:
+                    _check_mounts(parent, actor, frame, pose, mounts)
                 _decode(frame, parent, run.root / parent, actor, report)
             report['verified_frame_groups'] += 1
             report['last_verified_frame'] = frame
@@ -320,8 +346,8 @@ def verify_recording(directory, config=None):
                   'Recorded traffic seed differs from request')
         if report['seed'] is None and meta['background_vehicles']['requested']:
             report['warnings'].append('No fixed background vehicle seed in this recording')
-        vehicles, mounts = _verify_plan(run, report)
-        _scan(run, report, vehicles, mounts)
+        vehicles, mounts, fixed_poses = _verify_plan(run, report)
+        _scan(run, report, vehicles, mounts, fixed_poses)
         check(meta['status'] == 'complete', f"Recording is {meta['status']!r}, verified committed prefix only")
         report['passed'] = True
     except Exception as exc:

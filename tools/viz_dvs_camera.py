@@ -6,20 +6,16 @@ DVS相机可视化工具
 """
 
 import numpy as np
-import matplotlib.pyplot as plt
-import matplotlib.animation as animation
 from pathlib import Path
 import argparse
 import json
 import logging
 
-# Setup logging
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
 class DVSVisualizer:
-    def __init__(self, data_source: str, display_size: tuple = (800, 600)):
+    def __init__(self, data_source: str, display_size: tuple = (1920, 1080)):
         self.data_source = Path(data_source)
         self.display_size = display_size
         self.positive_color = [0, 0, 255]  # 蓝色（正事件）
@@ -28,7 +24,8 @@ class DVSVisualizer:
 
     def _load_metadata(self):
         """加载传感器元数据"""
-        metadata_file = self.data_source / 'sensor_metadata.json'
+        folder = self.data_source.parent if self.data_source.is_file() else self.data_source
+        metadata_file = folder / 'sensor_metadata.json'
         if metadata_file.exists():
             try:
                 with open(metadata_file, 'r') as f:
@@ -44,17 +41,23 @@ class DVSVisualizer:
         if self.metadata and 'image_size' in self.metadata:
             width, height = self.metadata['image_size']
             return (height, width)  # 返回 (height, width) 格式
-        return (1080, 1920)  # 默认尺寸
+        return self.display_size[::-1]
 
     def load_npy_file(self, npy_path: Path) -> np.ndarray:
         """加载NPY事件数据"""
-        try:
-            events = np.load(npy_path)
-            logger.info(f"Loaded {len(events)} events from {npy_path.name}")
-            return events
-        except Exception as e:
-            logger.error(f"Failed to load {npy_path}: {e}")
-            return np.array([])
+        events = np.load(npy_path, allow_pickle=False)
+        if events.dtype.fields:
+            if events.ndim != 1 or not {'x', 'y', 't', 'pol'}.issubset(events.dtype.fields):
+                raise ValueError(f'Invalid DVS event fields in {npy_path}')
+            polarity = events['pol']
+        else:
+            if events.ndim != 2 or events.shape[1] != 4:
+                raise ValueError(f'Expected DVS events with four columns in {npy_path}')
+            polarity = events[:, 3]
+        if np.any((polarity != 0) & (polarity != 1)):
+            raise ValueError(f'Invalid DVS polarity in {npy_path}')
+        logger.debug(f"Loaded {len(events)} events from {npy_path.name}")
+        return events
 
     def render_events(self, events: np.ndarray, image_size: tuple = None) -> np.ndarray:
         """
@@ -101,6 +104,7 @@ class DVSVisualizer:
 
     def visualize_single_file(self, npy_path: Path):
         """可视化单个NPY文件"""
+        import matplotlib.pyplot as plt
         logger.info(f"Visualizing single file: {npy_path}")
 
         events = self.load_npy_file(npy_path)
@@ -141,10 +145,11 @@ class DVSVisualizer:
 
     def visualize_directory(self, fps: int = 30):
         """目录动画播放"""
+        import matplotlib.pyplot as plt
+        import matplotlib.animation as animation
         npy_files = sorted(self.data_source.glob("*.npy"))
         if not npy_files:
-            logger.error(f"No NPY files found in {self.data_source}")
-            return
+            raise ValueError(f"No NPY files found in {self.data_source}")
 
         logger.info(f"Found {len(npy_files)} NPY files for animation")
 
@@ -197,10 +202,10 @@ class DVSVisualizer:
 
     def print_statistics(self):
         """打印数据统计信息"""
-        npy_files = list(self.data_source.glob("*.npy"))
+        npy_files = ([self.data_source] if self.data_source.is_file()
+                     else sorted(self.data_source.glob("*.npy")))
         if not npy_files:
-            print("No NPY files found")
-            return
+            raise ValueError(f"No NPY files found in {self.data_source}")
 
         total_events = 0
         positive_events = 0
@@ -208,21 +213,15 @@ class DVSVisualizer:
 
         print(f"Analyzing {len(npy_files)} NPY files...")
 
-        for npy_file in sorted(npy_files):
+        for npy_file in npy_files:
             try:
-                events = np.load(npy_file)
+                events = self.load_npy_file(npy_file)
                 total_events += len(events)
-
-                if len(events) > 0:
-                    if events.dtype.fields:
-                        positive_events += np.sum(events['pol'] == True)
-                        negative_events += np.sum(events['pol'] == False)
-                    else:
-                        positive_events += np.sum(events[:, 3] == 1)
-                        negative_events += np.sum(events[:, 3] == 0)
-
-            except Exception as e:
-                logger.warning(f"Failed to analyze {npy_file}: {e}")
+                polarities = events['pol'] if events.dtype.fields else events[:, 3]
+                positive_events += np.count_nonzero(polarities == 1)
+                negative_events += np.count_nonzero(polarities == 0)
+            except (OSError, EOFError, ValueError, TypeError, IndexError) as e:
+                raise ValueError(f"Failed to analyze {npy_file}: {e}") from e
 
         print(f"\\n=== DVS Data Statistics ===")
         print(f"Total files: {len(npy_files)}")
@@ -253,28 +252,27 @@ def main():
     args = parser.parse_args()
 
     # 设置日志级别
-    logging.getLogger().setLevel(getattr(logging, args.log_level))
+    logging.basicConfig(level=getattr(logging, args.log_level))
 
     # 创建可视化器
     visualizer = DVSVisualizer(args.source, tuple(args.size))
 
-    # 显示统计信息
-    if args.stats:
-        visualizer.print_statistics()
-        return
-
-    # 执行可视化
     source_path = Path(args.source)
-    if source_path.is_file() and source_path.suffix == '.npy':
-        visualizer.visualize_single_file(source_path)
-    elif source_path.is_dir():
-        visualizer.visualize_directory(args.fps)
-    else:
-        print(f"错误: 路径不存在或不是NPY文件: {args.source}")
-        print("使用示例:")
-        print("  python tools/viz_dvs_camera.py data/camera_dvs/0000000001.npy")
-        print("  python tools/viz_dvs_camera.py data/camera_dvs/ --fps 30")
-        print("  python tools/viz_dvs_camera.py data/camera_dvs/ --stats")
+    if not (source_path.is_dir() or (source_path.is_file() and source_path.suffix == '.npy')):
+        parser.error(f"路径不存在或不是 NPY 文件: {args.source}")
+    try:
+        if args.stats:
+            visualizer.print_statistics()
+        elif source_path.is_file():
+            visualizer.visualize_single_file(source_path)
+        elif args.fps > 0:
+            visualizer.visualize_directory(args.fps)
+        else:
+            parser.error('--fps 必须大于零')
+    except ImportError:
+        parser.error("图形显示需要 matplotlib。可运行 pip install matplotlib 或使用 --stats。")
+    except (OSError, EOFError, ValueError) as e:
+        parser.error(str(e))
 
 
 if __name__ == "__main__":

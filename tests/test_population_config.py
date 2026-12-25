@@ -9,7 +9,7 @@ import unittest
 import yaml
 
 from config.config_manager import ConfigManager, ConfigValidationError, pedestrian_seed, traffic_seed, walker_name
-from config.traffic import pedestrian_population, require_background, vehicle_population
+from config.traffic import pedestrian_population, vehicle_population
 from core.batch_plan import open_plan
 from tools.config_capture import generate_config
 
@@ -44,15 +44,10 @@ class PopulationConfigTests(unittest.TestCase):
                 population.seed = 1
         self.assertTrue(vehicle_population({}).contains(100, 200, None))
 
-    def test_strict_background_policy_preserves_profiles_and_omitted_fields(self):
-        request = dict(other_vehicles=dict(count=1))
-        self.assertTrue(require_background(request, 'file'))
-        self.assertFalse(require_background(request, 'profile'))
-        self.assertFalse(require_background(dict(request, pedestrians=dict(count=0)), 'in_memory'))
-        self.assertTrue(require_background(dict(request, pedestrians=dict(count=1)), 'in_memory'))
-        for spec in (dict(seed=0), dict(radius_m=50)):
-            self.assertTrue(require_background(dict(other_vehicles=spec), 'profile'))
-        self.assertEqual(request, dict(other_vehicles=dict(count=1)))
+    def test_background_request_counts_fixed_and_random_vehicles_independently(self):
+        self.assertEqual(vehicle_population({}).requested, 0)
+        self.assertEqual(vehicle_population(dict(other_vehicles=dict(count=1))).requested, 1)
+        self.assertEqual(vehicle_population(dict(other_vehicles=dict(spawn_points=[1, 2]))).requested, 2)
 
     def test_seeds_override_independently_and_accept_zero(self):
         self.assertEqual((traffic_seed(self.config), pedestrian_seed(self.config)), (17, 73))

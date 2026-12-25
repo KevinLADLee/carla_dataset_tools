@@ -1,10 +1,6 @@
-import pickle
-
 import carla
 import argparse
-import matplotlib.pyplot as plt
 import open3d as o3d
-import numpy as np
 import os
 import sys
 

@@ -3,17 +3,19 @@
 List Available Configuration Profiles
 Shows all available YAML configuration profiles
 """
+import argparse
 import sys
 from pathlib import Path
-import yaml
 
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from config.config_manager import ConfigManager
+from config.traffic import vehicle_population
 
 
-def main():
+def main(argv=None):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
     # Get project root
     project_root = Path(__file__).parent.parent
     config_root = project_root / 'config'
@@ -28,6 +30,7 @@ def main():
     print("Available Configuration Profiles:")
     print("=" * 70)
 
+    failed = False
     for profile in profiles:
         try:
             # Load profile to get info
@@ -45,7 +48,7 @@ def main():
 
             # Background vehicles
             if 'other_vehicles' in config:
-                ov_count = config['other_vehicles'].get('count', 0)
+                ov_count = vehicle_population(config).requested
                 print(f"  Background vehicles: {ov_count}")
 
             # Show profile file location
@@ -53,15 +56,16 @@ def main():
             print(f"  File: {profile_path}")
 
         except Exception as e:
+            failed = True
             print(f"\n{profile}")
             print(f"  Error loading profile: {e}")
 
     print("\n" + "=" * 70)
     print(f"\nUsage:")
     print(f"  python3 data_recorder.py --profile <profile_name>")
-    print(f"  python3 utils/validate_config.py --profile <profile_name>")
+    print(f"  python3 tools/config_validate.py --profile <profile_name>")
 
-    return 0
+    return int(failed)
 
 
 if __name__ == '__main__':

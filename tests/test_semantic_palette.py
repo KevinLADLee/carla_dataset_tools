@@ -40,6 +40,16 @@ class SemanticPaletteTests(unittest.TestCase):
         self.assertEqual(rock['tag_info']['name'], 'Rock')
         self.assertEqual(rock['tag_info']['color'], (180, 130, 70))
 
+    def test_lidar_intensity_colors_use_open3d_rgb_order(self):
+        points = np.array([[1, 2, 3, 0], [4, 5, 6, 1]], dtype=np.float32)
+        for kind in (PointcloudType.LIDAR, PointcloudType.KITTI):
+            with self.subTest(kind=kind):
+                viewer = LidarVisualizer(kind, '')
+                self.assertTrue(viewer.numpy_to_o3d(points))
+                np.testing.assert_array_equal(np.asarray(viewer.pcd.points), points[:, :3])
+                rgb = np.rint(np.asarray(viewer.pcd.colors) * 255)
+                np.testing.assert_array_equal(rgb, [[0, 0, 4], [252, 255, 164]])
+
     def test_lidar_full_width_tags_and_yolo_mapping(self):
         tags = list(range(30)) + [30, 255, 256]
         points = np.zeros(len(tags), dtype=[('x', 'f4'), ('y', 'f4'), ('z', 'f4'), ('ObjTag', 'u4')])

@@ -63,6 +63,22 @@ class ActorSpawningTests(unittest.TestCase):
             self.assertIs(radio.parent, parent)
             self.assertIs(radio.carla_actor, sensor)
 
+    def test_failed_v2x_transmission_stops_the_tick_for_vehicles_and_rsus(self):
+        for actor in (self.ego, self.rsu):
+            with self.subTest(actor=actor['name']):
+                tree = self.tree(actor)
+                vehicle = Mock(type_id=self.ego['type'])
+                vehicle.get_transform.return_value = carla.Transform()
+                radio = Mock(type_id='sensor.other.v2x_custom')
+                radio.send.side_effect = RuntimeError('radio disconnected')
+                self.world.get_actor.side_effect = {11: vehicle, 12: radio}.__getitem__
+                self.client.apply_batch_sync.side_effect = [
+                    [response(11)] if actor is self.ego else [], [response(12)]]
+                tree.init(self.client, 8000)
+                with self.assertRaisesRegex(RuntimeError, actor['name'] + '/radio.*radio disconnected'):
+                    tree.tick_controller()
+                radio.send.assert_called_once()
+
     def test_illegal_infrastructure_cam_rejected_before_spawning_any_vehicle(self):
         self.rsu['sensors'][0]['type'] = 'sensor.other.v2x'
         tree = self.tree(self.ego, self.rsu)

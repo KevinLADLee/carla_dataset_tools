@@ -12,16 +12,15 @@
 # 1. V2V (Vehicle-to-Vehicle):
 #    - vehicle_01 <-> vehicle_02
 #    - Both vehicles can send and receive V2X Custom messages
-#    - Distance: ~20-30 meters (medium range)
+#    - Initial separation about 50 metres
 #
 # 2. V2I/I2V (Vehicle-Infrastructure-Vehicle):
 #    - infrastructure_rsu -> vehicle_01, vehicle_02
 #    - Infrastructure and vehicles exchange broadcast messages
-#    - Distance: 10-40 meters (near to medium range)
+#    - Initial distances about 10 and 54 metres
 #
 # 3. Signal Strength Testing:
-#    - Near distance: ~10m (strong signal, -40 to -50 dBm)
-#    - Medium distance: ~30m (normal signal, -60 to -70 dBm)
+#    - Compare received power across the two paths
 #    - Tests wireless channel model with path loss simulation
 #
 # 4. V2X Custom Sensor Features:
@@ -120,7 +119,7 @@ actors:
   # ========================================================================
   - type: vehicle.mini.cooper
     name: vehicle_02
-    spawn_point: 76               # Near spawn_point 60 (~20-30m)
+    spawn_point: 76
     sensors:
       # V2X Custom sensor (V2V + V2I receiver)
       - <<: *v2x_custom
@@ -138,7 +137,6 @@ actors:
   # IMPORTANT: Infrastructure V2X Limitations
   # - Infrastructure ONLY supports 'sensor.other.v2x_custom' (NOT 'sensor.other.v2x')
   # - V2X Custom on infrastructure sends and receives broadcasts within radio range.
-  # - For bi-directional V2X communication, use Vehicle actors instead
   #
   # Technical Reason: V2X CAM sensors require vehicle dynamics data
   #                   (speed, acceleration, yaw rate) which static
@@ -146,7 +144,7 @@ actors:
   # ========================================================================
   - type: infrastructure
     name: infrastructure_rsu
-    spawn_point: {x: 90.0, y: 180.0, z: 5.0}  # Near vehicle spawn points
+    spawn_point: {x: 90.0, y: -180.0, z: 5.0}  # Right-handed YAML, CARLA world Y = +180 m
     sensors:
       # V2X Custom transceiver
       - <<: *v2x_custom
@@ -177,7 +175,6 @@ other_vehicles:
 #    □ vehicle_01/v2x_custom/ contains messages from vehicle_02
 #    □ vehicle_02/v2x_custom/ contains messages from vehicle_01
 #    □ Message format: {"type": "VEHICLE", "name": "vehicle_XX", "location": {...}}
-#    □ RSSI values are reasonable (~-40 to -60 dBm for 20-30m distance)
 #
 # 2. V2I Communication:
 #    □ vehicle_01/v2x_custom/ contains messages from infrastructure_rsu
@@ -186,7 +183,7 @@ other_vehicles:
 #    □ RSSI values vary based on distance (vehicle_01 stronger than vehicle_02)
 #
 # 3. Infrastructure Behavior:
-#    □ infrastructure_rsu directory exists but has no V2X reception data
+#    □ infrastructure_rsu/v2x_custom/ receives messages from both vehicles
 #    □ Vehicles successfully receive Infrastructure broadcast messages
 #    □ Infrastructure sends messages every control step (check logs)
 #

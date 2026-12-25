@@ -51,16 +51,7 @@ source .venv/bin/activate
 
 Install AdditionalMaps 1.0 for the built-in profiles. See the [quick start](../README.md).
 
-**Required packages:**
-- opencv-python > 4.0
-- carla == 1.0
-- numpy < 2.0, >= 1.24.4
-- transforms3d ~= 0.4.2
-- open3d
-- plyfile
-- shapely
-- networkx
-- pyyaml >= 6.0
+See [requirements.txt](../requirements.txt) for core dependencies, including `zstandard` for compressed distance images. Install `matplotlib` separately for the interactive route editor.
 
 ### Step 3: Configure Environment Variables
 
@@ -91,48 +82,28 @@ If you see the CARLA version printed, installation is successful!
 
 ## Quick Start
 
-### 1. Start CARLA Simulator
+### 1. Check a complete capture
 
-First, launch the CARLA server:
-
-```bash
-cd $CARLA_ROOT
-./CarlaUnreal.sh
-```
-
-For off-screen rendering:
+Run from the project root on Linux x86-64 with a ray-tracing GPU and ports 3760–3763 free. The test manages a dedicated off-screen server. The second Python command verifies the same recording offline.
 
 ```bash
-./CarlaUnreal.sh -RenderOffScreen
+out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
+python tests/smoke_all_sensors.py --output "$out" --port 3760
+python tests/smoke_all_sensors.py --verify-only "$out"/record_*
 ```
 
-### 2. Record Data
+Both commands should exit with code 0 and report `passed=true`. Check for 17 sensor types, 20 streams and 400 observations. [Acceptance criteria](SENSOR_ACCEPTANCE.md)
 
-Run the data recorder with a configuration profile:
+### 2. Record your scene
+
+Choose a built-in profile or a custom YAML file. If you already have a dedicated server, omit `--launch-server` and specify `--port`.
 
 ```bash
-# Use default configuration profile
-python3 data_recorder.py
-
-# Use KITTI-style configuration
-python3 data_recorder.py --profile kitti
-
-# Use Argoverse-style configuration
-python3 data_recorder.py --profile argoverse
-
-# Use simple configuration for testing
-python3 data_recorder.py --profile simple
-
-# Use custom YAML configuration file
-python3 data_recorder.py --config my_custom_config.yaml
+python data_recorder.py --profile simple --launch-server
+python data_recorder.py --config my_custom_config.yaml --launch-server
 ```
 
-**Control Options:**
-- The recorder will automatically collect data until the configured frame count is reached
-- Press `Ctrl+C` to stop recording manually
-
-**Output Location:**
-Data will be saved to: `raw_data/record_YYYY_MMDD_HHMM/`
+Recordings go to `raw_data/record_*/` by default. Use `tools/verify_recording.py` to validate the output.
 
 ### 3. Generate Labels
 
@@ -481,25 +452,20 @@ sudo apt-get install graphviz
 brew install graphviz
 ```
 
-### Visualize Point Cloud
+### Visualize Point Clouds
+
+These examples reuse `$out` from the quick start and require a graphical display. Pass a sensor directory, a single LiDAR `.ply` file or a single radar `.csv` frame. The radar viewer skips the pose table.
 
 ```bash
-# Visualize a single file
-python3 tools/viz_lidar.py --type lidar --source raw_data/record_2022_0119_1303/vehicle.tesla.model3_1/000001_lidar.npy
-
-# Visualize all frames (glob mode)
-python3 tools/viz_lidar.py --type lidar --source raw_data/record_2022_0119_1303/vehicle.tesla.model3_1/
+python tools/viz_lidar.py --type lidar --source "$out"/record_*/ego/lidar
+python tools/viz_lidar.py --type lidar --source "$out"/record_*/ego/hss
+python tools/viz_lidar.py --type semantic_lidar --source "$out"/record_*/ego/lidar_semantic
+python tools/viz_lidar.py --type radar --source "$out"/record_*/ego/radar
 ```
 
-**Supported types:**
-- `lidar` - Standard LiDAR point cloud
-- `semantic_lidar` - Semantic LiDAR with class labels
-- `radar` - Radar detection points
+Run `python tools/viz_dvs_camera.py "$out"/record_*/ego/dvs --stats` to count DVS events on a headless machine without Matplotlib.
 
-**Visualization Controls:**
-- Mouse: Rotate and zoom
-- Arrow keys: Navigate between frames (glob mode)
-- `Q`: Quit visualization
+`tools/viz_map.py` displays the current map by default. Passing `--map` changes the world. Use that option only on an idle, dedicated server.
 
 ---
 
@@ -507,36 +473,30 @@ python3 tools/viz_lidar.py --type lidar --source raw_data/record_2022_0119_1303/
 
 ### Raw Data Structure
 
-```
-raw_data/
-└── record_YYYY_MMDD_HHMM/
-    ├── carla_raw_record.log           # CARLA recorder log
-    ├── dataset_info.json              # Dataset metadata
-    ├── master_index.csv               # Global frame index
-    ├── vehicle.tesla.model3_1/
-    │   ├── 000001_image_2.png         # RGB images
-    │   ├── 000001_image_2_semantic.png
-    │   ├── 000001_velodyne.npy        # LiDAR (Nx4: x,y,z,intensity)
-    │   ├── 000001_velodyne_semantic.npy
-    │   ├── 000001_radar_front.npy
-    │   ├── sensor_index.csv           # Per-actor sensor index
-    │   ├── image_2/
-    │   │   └── poses.csv              # Camera poses
-    │   ├── velodyne/
-    │   │   └── poses.csv              # LiDAR poses
-    │   ├── sensor_data.csv            # [Legacy] Sensor poses
-    │   └── vehicle_data.csv           # Vehicle state
-    └── others.world_0/
-        ├── 000001_objects.pkl         # Object labels
-        └── objects_index.csv          # World objects index
-```
+This excerpt comes from the all-sensor test. Actor and sensor names follow the YAML. The ten-digit filename stem is the absolute CARLA frame number. Use `master_index.csv` and each actor’s `sensor_index.csv` to locate files, then align timestamps and poses using `poses.csv`. [Reader examples](RECORDING_READER.md)
 
-**Index Files** (automatically generated):
-- `dataset_info.json` - Dataset metadata (map, weather, sensors, frame rate)
-- `master_index.csv` - Global frame-level index with data availability flags
-- `sensor_index.csv` - Per-vehicle sensor data index with file paths
-- `objects_index.csv` - World objects index with object counts
-- `{sensor_name}/poses.csv` - Per-sensor pose data (transform, rotation)
+```text
+record_YYYY_MMDD_HHMM/
+├── capture.yaml
+├── dataset_info.json
+├── master_index.csv
+├── ego/
+│   ├── sensor_index.csv
+│   ├── vehicle_status.csv
+│   ├── rgb/
+│   │   ├── 0000010231.png
+│   │   ├── camera_info.csv
+│   │   ├── sensor_metadata.json
+│   │   └── poses.csv
+│   ├── fisheye_distance/0000010231.zst
+│   ├── lidar/0000010231.ply
+│   ├── lidar_semantic/0000010231.ply
+│   ├── hss/0000010231.ply
+│   └── radar/0000010231.csv
+└── others.world_0/
+    ├── 0000010231.pkl
+    └── objects_index.csv
+```
 
 ### Labeled Dataset Structure (KITTI Format)
 
@@ -555,24 +515,14 @@ dataset/
                 └── velodyne/      # Point clouds (.bin)
 ```
 
-### Coordinate Systems
+### Coordinate Systems and File Formats
 
-**Important**: All raw data uses a **right-hand coordinate system**:
-- **X**: Forward
-- **Y**: Right
-- **Z**: Up
+Recorded vehicle and LiDAR axes point forward, left and up. Optical camera axes point right, down and forward. Native CARLA route points use a rightward Y axis.
 
-**KITTI Format**: Uses camera coordinate system (X: right, Y: down, Z: forward)
-
-**Transformation**: Automatic conversion happens during the labeling process.
-
-### File Formats
-
-- **Images**: PNG format (RGB, semantic segmentation)
-- **LiDAR**: NumPy `.npy` files (Nx4: x, y, z, intensity)
-- **Semantic LiDAR**: NumPy `.npy` files (Nx6: x, y, z, cos_angle, object_idx, tag)
-- **Radar**: NumPy `.npy` files (Nx4: x, y, z, velocity)
-- **Labels**: Pickle `.pkl` files (raw) or text files (KITTI/YOLO)
+- RGB and instance images use PNG. Each [lossless ZST](RT_DISTANCE_STORAGE.md) image decodes to float32 ray distances in metres.
+- Rotating and HSS LiDAR use PLY with x, y, z and intensity. Semantic LiDAR uses PLY with x, y, z, cos_angle, obj_idx and obj_tag.
+- Each radar CSV contains x, y, z, depth, velocity, azimuth and altitude.
+- World labels use PKL. Only open trusted recordings. See [sensor acceptance](SENSOR_ACCEPTANCE.md) for details.
 
 ---
 
@@ -580,10 +530,7 @@ dataset/
 
 ### Issue: `ModuleNotFoundError: No module named 'carla'`
 
-**Solution:**
-1. Verify CARLA_ROOT is set: `echo $CARLA_ROOT`
-2. Check the CARLA Python API is accessible
-3. Ensure the .egg file matches your Python version
+Activate the environment with `source .venv/bin/activate` and check that `python -V` shows 3.12. Follow the installation steps to install the cp312 wheel from the CARLA 1.0 package into that environment.
 
 ### Issue: Connection refused to CARLA server
 

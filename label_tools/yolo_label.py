@@ -20,19 +20,20 @@ from core.recording_index import LabelFrames, inside, select_sensor, sensor_cata
 from label_tools.recordings import export_rigs, output_key, pose_transform, recording_path
 
 RGB_TYPES = {'sensor.camera.rgb', 'sensor.camera.rt_lens'}
+SEMANTIC_TYPES = {'sensor.camera.semantic_segmentation'}
 
 
 def gather_yolo_data(record_name, vehicle_name, rgb_camera_name=None, semantic_camera_name=None):
     """Pair calibrated RGB and semantic palette observations on the committed world clock."""
     root = recording_path(record_name)
     sensors = sensor_catalog(root).get(vehicle_name, {})
-    if not any(t == 'sensor.camera.semantic_segmentation' for t in sensors.values()):
+    if SEMANTIC_TYPES.isdisjoint(sensors.values()):
         raise ValueError(f'{vehicle_name}: YOLO requires a pixel-aligned semantic palette camera. '
                          'Instance reference images require separate projection and decoding.')
     rig = inside(root, vehicle_name)
     if semantic_camera_name is None and 'image_2_semantic' in sensors:
         semantic_camera_name = 'image_2_semantic'
-    semantic = select_sensor(sensors, semantic_camera_name, {'sensor.camera.semantic_segmentation'}, 'Semantic camera')
+    semantic = select_sensor(sensors, semantic_camera_name, SEMANTIC_TYPES, 'Semantic camera')
     seg_meta = json.loads((inside(rig, semantic) / 'sensor_metadata.json').read_text())
     choices = {}
     for name, kind in sensors.items():
@@ -156,7 +157,7 @@ def main():
 
     yolo_label_tool = YoloLabelTool()
     try:
-        for run, actor in export_rigs(args.record, args.vehicle, RGB_TYPES):
+        for run, actor in export_rigs(args.record, args.vehicle, RGB_TYPES, paired_types=SEMANTIC_TYPES):
             rawdata = gather_yolo_data(run, actor, args.rgb_camera, args.semantic_camera)
             print(f'Process {run} - {actor}')
             yolo_label_tool.process(rawdata)

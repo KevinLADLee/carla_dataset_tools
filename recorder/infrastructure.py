@@ -159,8 +159,8 @@ class Infrastructure(PseudoActor):
                 sensor.send_text(message)
                 if self._control_step_count % 10 == 1:  # Log every 10 calls
                     logger.info(f"✓ Infrastructure '{self.name}' sent V2X message: {message[:60]}...")
-            except Exception as e:
-                logger.error(f"❌ Failed to send V2X message from '{self.name}': {e}")
+            except Exception as exc:
+                raise RuntimeError(f"{self.name}/{sensor.name}: V2X send failed: {exc}") from exc
 
     def _generate_v2x_message(self):
         """
@@ -199,9 +199,8 @@ class Infrastructure(PseudoActor):
         """
         Save infrastructure status to disk.
 
-        Currently, infrastructure actors do not save persistent data to disk.
-        This method saves metadata on first call and is kept for interface
-        compatibility with the Actor base class.
+        Save static metadata once and acknowledge the rig on every sampled
+        frame, even when it is only used as a traffic spawn origin.
 
         Args:
             frame_id: Absolute CARLA frame ID
@@ -215,6 +214,7 @@ class Infrastructure(PseudoActor):
         
         if debug:
             logger.debug(f"Infrastructure status recorded: uid={self.uid} name={self.name}")
+        return {'name': self.name, 'type': 'infrastructure'}
     
     def save_infrastructure_metadata(self):
         """

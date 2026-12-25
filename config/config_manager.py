@@ -13,7 +13,8 @@ from typing import Dict, Any, Optional
 import yaml
 
 from config.capture import CaptureRequest
-from config.sensor_catalog import MESSAGE_TYPES, RT_TYPES, SENSOR_ATTRIBUTES as BLUEPRINT_ATTRIBUTES, rt_lens_attributes
+from config.sensor_catalog import (MESSAGE_TYPES, RAW_TYPES, RT_TYPES, SENSOR_ATTRIBUTES as BLUEPRINT_ATTRIBUTES,
+                                   rt_lens_attributes)
 from config.traffic import pedestrian_population, validate_pedestrians, validate_traffic, vehicle_population, walker_name
 from config.validation import ConfigValidationError, check_fields, check_name, check_seed, number
 
@@ -54,6 +55,10 @@ def pedestrian_seed(config):
 def with_actor_names(config):
     """Assign stable output directory names before creating either actors or their manifest."""
     actors = config.get('actors', [])
+    for i, actor in enumerate(actors):
+        # World writer identity, directory and master CSV flag, respectively.
+        if actor.get('name') in ('others.world', 'others.world_0', 'others.world_objects'):
+            raise ConfigValidationError(f"actors[{i}].name {actor['name']!r} is reserved for world snapshots")
     if all('name' in actor for actor in actors):
         return config
     reserved = {actor['name'] for actor in actors if 'name' in actor}
@@ -500,6 +505,15 @@ class ConfigManager:
             check_fields(sensor, fields, path)
             if sensor_type in RT_TYPES:
                 rt_lens_attributes(sensor)
+
+        # Raw sidecars and primary files share the same per-actor CSV.
+        for sensor in sensors:
+            name = sensor['name']
+            if sensor['type'] in RAW_TYPES and f'{name}_raw' in names:
+                raise ConfigValidationError(
+                    f"actors[{actor_index}].sensors: {name!r} and '{name}_raw' both write "
+                    f"'{name}_raw_file' in sensor_index.csv. Rename one sensor."
+                )
 
     def list_profiles(self) -> list:
         """

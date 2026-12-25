@@ -102,11 +102,13 @@ class VerifyRecordingTests(unittest.TestCase):
             'ego_vehicle/rgb_front': 2, 'ego_vehicle/lidar_roof': 2, 'ego_vehicle/gps': 2,
         })
 
-    def add_roadside_gps(self):
+    def add_roadside_gps(self, spawn_point=None, mount=None):
         """Reuse the same sensor name on another rig with its own clock and values."""
         cfg = json.loads(self.archive.read_bytes())
         gps = next(s for s in cfg['actors'][0]['sensors'] if s['name'] == 'gps')
-        cfg['actors'].append(dict(name='pole', type='infrastructure', spawn_point={}, sensors=[gps]))
+        pole_gps = dict(gps, spawn_point=mount or {})
+        cfg['actors'].append(dict(name='pole', type='infrastructure', sensors=[pole_gps],
+                                  spawn_point={} if spawn_point is None else spawn_point))
         self.request.write_text(json.dumps(cfg))
         self.archive.write_bytes(self.request.read_bytes())
         self.meta['config_sha256'] = hashlib.sha256(self.request.read_bytes()).hexdigest()
@@ -275,6 +277,37 @@ class VerifyRecordingTests(unittest.TestCase):
             file.write_text(original.replace(before, after))
             self.assertIn('frame 12', self.verify()['error'])
             file.write_text(original)
+
+    def test_vehicle_gnss_pose_is_checked_even_without_a_metadata_transform(self):
+        poses = self.rig / 'gps/poses.csv'
+        poses.write_text(poses.read_text().replace('12,1.1,0', '12,1.1,0.015'))
+        result = self.verify()
+        self.assertIn('ego_vehicle/gps at frame 12: inconsistent sensor mount', result['error'])
+        self.assertEqual(result['last_verified_frame'], 10)
+
+    def test_rotated_roadside_mount_uses_the_rig_and_sensor_poses(self):
+        pole = self.add_roadside_gps(spawn_point=dict(x=5, y=-20, z=3, yaw=90),
+                                     mount=dict(x=2, z=1, pitch=-5, yaw=-10))
+        poses = [dict(frame=f, timestamp=t, x=5, y=-18, z=4, roll=0, pitch=-5, yaw=80)
+                 for f, t in [(10, 1.), (12, 1.1)]]
+        table(pole / 'gps/poses.csv', poses)
+        self.verify(passed=True)
+        poses[-1]['yaw'] = 90
+        table(pole / 'gps/poses.csv', poses)
+        self.assertIn('pole/gps at frame 12: inconsistent sensor mount', self.verify()['error'])
+
+    def test_roadside_spawn_index_uses_carla_coordinates_from_metadata(self):
+        pole = self.add_roadside_gps(spawn_point=0)
+        metadata = dict(infrastructure_name='pole', coordinate_system='carla_world_left_handed',
+                        location=dict(x=2, y=5, z=6), rotation=dict(roll=2, pitch=3, yaw=-4))
+        (pole / 'infrastructure_metadata.json').write_text(json.dumps(metadata))
+        poses = [dict(frame=f, timestamp=t, x=2, y=-5, z=6, roll=2, pitch=-3, yaw=4)
+                 for f, t in [(10, 1.), (12, 1.1)]]
+        table(pole / 'gps/poses.csv', poses)
+        self.verify(passed=True)
+        poses[0]['y'] = 5
+        table(pole / 'gps/poses.csv', poses)
+        self.assertIn('pole/gps at frame 10: inconsistent sensor mount', self.verify()['error'])
 
     def test_first_snapshot_must_have_at_least_the_claimed_vehicles(self):
         config = json.loads(self.request.read_bytes())

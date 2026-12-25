@@ -60,6 +60,7 @@ class CaptureBatchTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / 'batch'
         self.enterContext(patch.object(runtime, 'LOCK_DIR', self.root.parent / 'ports'))
+        self.online = self.enterContext(patch.object(batch, 'reachable', return_value=True))
         self.source = str(fixture.root)
         self.request = str(fixture.request)
         self.plan = self.root / 'batch_plan.json'
@@ -97,7 +98,10 @@ class CaptureBatchTests(unittest.TestCase):
         self.assertEqual(discover_recordings(self.root), [self.root / j['recording'] for j in (first, second)])
         self.assertTrue(verify_batch(self.root)['passed'])
         Path(self.request).unlink()
+        self.online.reset_mock()
+        self.online.return_value = False
         self.assertEqual(self.invoke(), state)
+        self.online.assert_not_called()
         self.assertEqual(len(self.launches), 3)
 
     def test_library_resume_inherits_serial_settings_before_first_state(self):
@@ -187,7 +191,10 @@ class CaptureBatchTests(unittest.TestCase):
         with patch.object(batch.Scheduler, 'finish', side_effect=RuntimeError('crash')):
             pending = self.invoke('ok', count=1, flags=['--max-attempts', '1'], code=1)
         self.assertEqual(pending['jobs'][0]['status'], 'running')
+        self.online.reset_mock()
+        self.online.return_value = False
         current = self.invoke()
+        self.online.assert_not_called()
         attempt, = current['jobs'][0]['attempts']
         self.assertTrue(attempt['recovered'])
         self.assertEqual(attempt['exit_code'], 0)
@@ -212,6 +219,23 @@ class CaptureBatchTests(unittest.TestCase):
         self.assertEqual(self.invoke(code=1)['status'], 'paused')
         self.assertEqual(self.invoke('ok', flags=['--min-free-gib', '1'])['status'], 'complete')
 
+    def test_external_outage_pauses_before_retry_or_claiming_the_next_job(self):
+        self.online.side_effect = [True, False]
+        state = self.invoke('timeout', count=2, code=1)
+        self.assertEqual(state['status'], 'paused')
+        self.assertIn('No reachable CARLA instance', state['error'])
+        self.assertEqual([j['status'] for j in state['jobs']], ['retrying', 'pending'])
+        self.assertEqual([len(j['attempts']) for j in state['jobs']], [1, 0])
+        self.assertFalse(self.publication.exists())
+
+        self.online.side_effect = None
+        self.online.return_value = False
+        self.assertEqual(self.invoke(code=1)['jobs'], state['jobs'])
+        self.online.return_value = True
+        resumed = self.invoke('ok', 'ok')
+        self.assertEqual([len(j['attempts']) for j in resumed['jobs']], [2, 1])
+        self.assertTrue(verify_batch(self.root)['passed'])
+
     def test_restore_nondefault_target_from_batch_directory(self):
         flags = ['--host', 'localhost', '--launch-server', 'stock', '--gib-per-sim-hour', '12']
         with patch.object(batch.shutil, 'disk_usage', return_value=SimpleNamespace(free=2**30)):
@@ -221,6 +245,7 @@ class CaptureBatchTests(unittest.TestCase):
         with redirect_stdout(self.output):
             self.assertEqual(main([str(self.root)], command_factory=self.command), 0)
         self.assertEqual(self.servers, [('localhost', self.port, 'stock')])
+        self.online.assert_not_called()
 
     def test_interrupt_before_recorder_start_preserves_last_available_slot(self):
         save = batch.Scheduler.save

@@ -47,33 +47,44 @@ def load_kitti_label(label_path: str) -> List[Dict]:
     Returns:
         List of dictionaries containing parsed label information
     """
-    if not os.path.exists(label_path):
-        return []
-
     labels = []
-    try:
-        with open(label_path, 'r') as f:
-            for line_num, line in enumerate(f, 1):
-                parts = line.strip().split()
-                if len(parts) < 15:
-                    continue
-
-                label = {
+    with open(label_path, encoding='utf-8') as stream:
+        for line_num, line in enumerate(stream, 1):
+            parts = line.split()
+            if not parts:
+                continue
+            try:
+                if len(parts) not in (15, 16):
+                    raise ValueError('expected 15 fields and an optional score')
+                values = list(map(float, parts[1:]))
+                if not np.isfinite(values).all():
+                    raise ValueError('non-finite label value')
+                labels.append({
                     'type': parts[0],
-                    'truncated': float(parts[1]),
+                    'truncated': values[0],
                     'occluded': int(parts[2]),
-                    'alpha': float(parts[3]),
-                    'bbox_2d': [float(x) for x in parts[4:8]],
-                    'dimensions': [float(x) for x in parts[8:11]],  # h, w, l
-                    'location': [float(x) for x in parts[11:14]],   # x, y, z in camera coords
-                    'rotation_y': float(parts[14]),
-                    'line_num': line_num
-                }
-                labels.append(label)
-        return labels
-    except Exception as e:
-        print(f"Warning: Failed to parse label file {label_path}: {e}")
-        return []
+                    'alpha': values[2],
+                    'bbox_2d': values[3:7],
+                    'dimensions': values[7:10],
+                    'location': values[10:13],
+                    'rotation_y': values[13],
+                    'line_num': line_num,
+                })
+            except ValueError as exc:
+                raise ValueError(f'{label_path}:{line_num}: {exc}') from exc
+    return labels
+
+
+def _read_image(path):
+    image = cv2.imread(path)
+    if image is None:
+        raise OSError(f'Failed to load image {path}')
+    return image
+
+
+def _save_image(path, image):
+    if not cv2.imwrite(path, image):
+        raise OSError(f'Failed to save image {path}')
 
 
 def validate_bbox(bbox_2d: List[float], image_width: int, image_height: int) -> Dict:
@@ -253,20 +264,8 @@ def visualize_single_image(image_path: str, label_path: str,
         filter_types: List of object types to display
         save_path: Optional path to save annotated image
     """
-    # Load image
-    if not os.path.exists(image_path):
-        print(f"Error: Image not found: {image_path}")
-        return
-
-    image = cv2.imread(image_path)
-    if image is None:
-        print(f"Error: Failed to load image: {image_path}")
-        return
-
-    # Load labels
+    image = _read_image(image_path)
     labels = load_kitti_label(label_path)
-    if not labels:
-        print(f"Warning: No labels found in {label_path}")
 
     # Draw bboxes
     annotated, stats = draw_bbox_on_image(image, labels, show_details, filter_types)
@@ -299,7 +298,7 @@ def visualize_single_image(image_path: str, label_path: str,
 
     # Save or display
     if save_path:
-        cv2.imwrite(save_path, annotated)
+        _save_image(save_path, annotated)
         print(f"Saved annotated image to: {save_path}")
     else:
         cv2.imshow('KITTI 2D BBox Visualization', annotated)
@@ -326,8 +325,7 @@ def visualize_directory(image_dir: str, label_dir: str,
     # Get sorted list of images
     image_files = sorted(glob.glob(os.path.join(image_dir, "*.png")))
     if not image_files:
-        print(f"Error: No PNG images found in {image_dir}")
-        return
+        raise ValueError(f'No PNG images found in {image_dir}')
 
     print(f"Found {len(image_files)} images")
 
@@ -342,13 +340,7 @@ def visualize_directory(image_dir: str, label_dir: str,
         frame_id = os.path.splitext(os.path.basename(image_path))[0]
         label_path = os.path.join(label_dir, f"{frame_id}.txt")
 
-        # Load image
-        image = cv2.imread(image_path)
-        if image is None:
-            print(f"Warning: Failed to load image: {image_path}")
-            continue
-
-        # Load labels
+        image = _read_image(image_path)
         labels = load_kitti_label(label_path)
 
         # Draw bboxes
@@ -362,7 +354,7 @@ def visualize_directory(image_dir: str, label_dir: str,
         # Save or display
         if save_dir:
             save_path = os.path.join(save_dir, f"{frame_id}_annotated.png")
-            cv2.imwrite(save_path, annotated)
+            _save_image(save_path, annotated)
             print(f"Saved {idx + 1}/{len(image_files)}: {save_path}")
         else:
             cv2.imshow('KITTI 2D BBox Visualization', annotated)
@@ -388,21 +380,12 @@ def main():
         epilog="""
 Examples:
   # Visualize single image
-  python viz_kitti_2d_bbox.py --image dataset/kitti_object/training/image_2/000001.png \\
+  python tools/viz_kitti_2d_bbox.py --image dataset/kitti_object/training/image_2/000001.png \\
                                --label dataset/kitti_object/training/label_2/000001.txt
 
-  # Visualize directory (animation)
-  python viz_kitti_2d_bbox.py --image-dir dataset/kitti_object/training/image_2 \\
-                               --label-dir dataset/kitti_object/training/label_2
-
-  # Filter specific object types
-  python viz_kitti_2d_bbox.py --image-dir ... --label-dir ... --filter Car,Pedestrian
-
-  # Save annotated images
-  python viz_kitti_2d_bbox.py --image-dir ... --label-dir ... --save output_dir
-
-  # Adjust animation speed
-  python viz_kitti_2d_bbox.py --image-dir ... --label-dir ... --fps 30
+  # Read image_2 and label_2 from the training directory
+  python tools/viz_kitti_2d_bbox.py --kitti-dir dataset/kitti_object/training --fps 10
+  python tools/viz_kitti_2d_bbox.py --kitti-dir dataset/kitti_object/training --filter Car,Pedestrian --save output_dir
         """
     )
 
@@ -417,13 +400,21 @@ Examples:
     parser.add_argument('--filter', type=str,
                        help='Comma-separated list of object types to display (e.g., Car,Pedestrian)')
     parser.add_argument('--save', type=str,
-                       help='Directory to save annotated images')
+                       help='Output image file in single mode, directory in batch mode')
     parser.add_argument('--fps', type=int, default=10,
                        help='Frames per second for directory animation (default: 10)')
 
     args = parser.parse_args()
+    if args.fps <= 0:
+        parser.error('--fps must be positive')
 
-    # Validate arguments
+    try:
+        _run(args)
+    except (OSError, ValueError, cv2.error) as exc:
+        parser.error(str(exc))
+
+
+def _run(args):
     if args.image and args.label:
         # Single image mode
         visualize_single_image(

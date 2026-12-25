@@ -296,8 +296,8 @@ class Vehicle(Actor):
                 sensor.send_text(message)
                 if self._control_step_count % 10 == 1:
                     logger.info(f"✓ Vehicle '{self.name}' sent V2X message: {message[:60]}...")
-            except Exception as e:
-                logger.error(f"❌ Failed to send V2X message from vehicle '{self.name}': {e}")
+            except Exception as exc:
+                raise RuntimeError(f"{self.name}/{sensor.name}: V2X send failed: {exc}") from exc
 
     def control_step(self):
         """

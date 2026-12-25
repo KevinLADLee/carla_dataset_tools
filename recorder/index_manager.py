@@ -185,12 +185,12 @@ class IndexManager:
             actor_type = actor_info.get('type')
             if actor_type == 'sensor':
                 master_entry[f'has_{actor_name}'] = actor_info.get('file') is not None
-            elif actor_type == 'vehicle':
+            elif actor_type in ('vehicle', 'infrastructure'):
                 master_entry[f'has_{actor_name}'] = True
             elif actor_type == 'world':
                 master_entry[f'has_{actor_name}_objects'] = actor_info.get('objects_count', 0) > 0
 
-            if actor_type == 'vehicle' or actor_name.startswith(('vehicle_', 'ego')):
+            if actor_type in ('vehicle', 'infrastructure') or actor_name.startswith(('vehicle_', 'ego')):
                 vehicle_rows[actor_name] = self._vehicle_row(frame_id, timestamp, actor_info)
             elif actor_type == 'world':
                 world_rows.append(self._world_row(frame_id, timestamp, actor_info))
@@ -241,7 +241,10 @@ class IndexManager:
             for field in ('file', 'raw_file', 'raw_sha256', 'points_count', 'event_count',
                           'detection_count', 'message_count'):
                 if field in sensor_info:
-                    index_entry[f'{sensor_name}_{field}'] = sensor_info[field]
+                    column = f'{sensor_name}_{field}'
+                    if column in index_entry:
+                        raise ValueError(f'Frame {frame_id}: duplicate sensor_index.csv column {column}')
+                    index_entry[column] = sensor_info[field]
 
         # Vehicle state is stored in vehicle_status.csv
         # No need to duplicate in sensor_index.csv

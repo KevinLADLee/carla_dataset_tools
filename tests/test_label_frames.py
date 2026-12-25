@@ -10,8 +10,9 @@ import cv2
 import numpy as np
 
 from core.recording_index import LabelFrames, discover_recordings
-from label_tools.kitti_objects_label import gather_rawdata_to_dataframe
-from label_tools.yolo_label import YoloLabelTool, gather_yolo_data
+from label_tools.kitti_objects_label import KITTI_LIDAR, KITTI_RGB, gather_rawdata_to_dataframe
+from label_tools.recordings import export_rigs
+from label_tools.yolo_label import SEMANTIC_TYPES, YoloLabelTool, gather_yolo_data
 from tools.preview_recording import latest
 from tools.viz_instance_segmentation import extract_instances
 
@@ -62,6 +63,24 @@ class LabelReaderTests(unittest.TestCase):
 
     def reader(self):
         return LabelFrames(self.run, 'ego_vehicle', self.names, world=True)
+
+    def test_automatic_export_requires_the_second_sensor_on_the_same_rig(self):
+        self.manifest['sensors'].update({
+            'roadside/rgb': dict(parent='roadside', type=self.names['rgb']),
+            'other/rgb': dict(parent='other', type=self.names['rgb']),
+            'other/laser': dict(parent='other', type=self.names['hss']),
+        })
+        (self.run / 'dataset_info.json').write_text(json.dumps(self.manifest))
+        for types, expected in [(KITTI_LIDAR, ['ego_vehicle', 'other']), (SEMANTIC_TYPES, ['ego_vehicle'])]:
+            with self.subTest(types=types), patch('sys.stderr'):
+                selected = export_rigs(self.run, 'all', KITTI_RGB, paired_types=types)
+                self.assertEqual([name for _, name in selected], expected)
+                with self.assertRaisesRegex(ValueError, 'roadside.*missing required sensor'):
+                    list(export_rigs(self.run, 'roadside', KITTI_RGB, paired_types=types))
+        del self.manifest['sensors']['sem']
+        (self.run / 'dataset_info.json').write_text(json.dumps(self.manifest))
+        with patch('sys.stderr'), self.assertRaisesRegex(ValueError, 'no suitable rig'):
+            list(export_rigs(self.run, 'all', KITTI_RGB, paired_types=SEMANTIC_TYPES))
 
     def test_absolute_frame_and_clock_for_both_exporters(self):
         for rows in (gather_yolo_data(self.run, 'ego_vehicle'), gather_rawdata_to_dataframe(self.run, 'ego_vehicle')):

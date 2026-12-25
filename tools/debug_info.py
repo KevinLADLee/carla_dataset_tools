@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import argparse
 import time
 import carla
 import sys
@@ -38,9 +39,11 @@ def show_spawn_points(world: carla.World, debug_helper: carla.DebugHelper):
 
 
 def main():
-    host = '127.0.0.1'
-    port = 2000
-    carla_client = carla.Client(host, port)
+    parser = argparse.ArgumentParser(description='Show spawn points and print the spectator pose.')
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('-p', '--port', type=int, default=2000)
+    args = parser.parse_args()
+    carla_client = carla.Client(args.host, args.port)
     carla_client.set_timeout(2.0)
     carla_world = carla_client.get_world()
     debug = carla_world.debug
@@ -54,7 +57,8 @@ def main():
             print(carla_transform_to_transform(carla_transform))
             time.sleep(0.1)
     except KeyboardInterrupt:
-        carla_client.reload_world()
+        # This observer does not own the world or any of its actors.
+        return
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ def interrupt(root, scheduler):
     raise RuntimeError(f'Could not interrupt {INTERRUPT_JOB}. See {root / "initial.log"}')
 
 
-def run(root, name, command, *, kill=False):
+def run(root, name, command, *, kill=False, expected_code=0):
     log = root / (name + '.log')
     save(root / (name + '.command.json'), command)
     start = time.monotonic()
@@ -103,7 +103,7 @@ def run(root, name, command, *, kill=False):
                 process.wait()
     save(root / (name + '.result.json'), dict(pid=process.pid, exit_code=code,
          interrupted_recording=interrupted, elapsed_seconds=time.monotonic() - start))
-    check(code == (-signal.SIGKILL if kill else 0), f'{name} exited {code}. See {log}')
+    check(code == (-signal.SIGKILL if kill else expected_code), f'{name} exited {code}. See {log}')
     return interrupted
 
 
@@ -235,10 +235,20 @@ def main():
         probe.bind(('127.0.0.1', 8000))
     port = ['--port', str(args.port)]
     replay = [sys.executable, 'tools/capture_batch.py', str(batch)]
+    # Reserve the RPC address without listening. No other service can receive
+    # this request, and the frozen queue must keep every attempt available.
+    with socket.socket() as offline:
+        offline.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        offline.bind(('127.0.0.1', args.port))
+        run(root, 'offline', [*replay, *map(str, configs), *port], expected_code=1)
+        paused = read(batch / 'batch_state.json')
+        save(root / 'offline_state.json', paused)
+        check(paused['status'] == 'paused' and 'No reachable CARLA' in paused['error']
+              and len(paused['jobs']) == len(configs) and not any(j['attempts'] for j in paused['jobs'])
+              and not inventory(batch)['attempts'], 'Offline batch spent a recorder attempt')
     with launch(server, '127.0.0.1', args.port, 'capture'):
         start = time.monotonic()
-        run(root, 'initial', [sys.executable, str(Path(__file__).resolve()), '--inject',
-                              str(batch), *map(str, configs), *port], kill=True)
+        run(root, 'initial', [sys.executable, str(Path(__file__).resolve()), '--inject', str(batch)], kill=True)
         # Make the original source paths unavailable for the restart and no-op replay.
         submitted = (root / 'configs').rename(root / 'submitted')
         configs = [submitted / path.name for path in configs]

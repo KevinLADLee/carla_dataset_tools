@@ -183,7 +183,8 @@ def draw_instance_annotations(image, instances, output_path=None, show_legend=Tr
 
     # Save results
     if output_path:
-        cv.imwrite(output_path, cv.cvtColor(annotated_image, cv.COLOR_RGB2BGR))
+        if not cv.imwrite(output_path, cv.cvtColor(annotated_image, cv.COLOR_RGB2BGR)):
+            raise OSError(f"Could not write {output_path}")
         print(f"\nAnnotated image saved to: {output_path}")
 
     return annotated_image
@@ -199,20 +200,17 @@ def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_b
         filter_background: Whether to filter background objects (roads, sidewalks, etc.)
     """
     if not os.path.exists(image_path):
-        print(f"Error: Image file does not exist: {image_path}")
-        return
+        raise FileNotFoundError(f"Image file does not exist: {image_path}")
 
     print(f"Analyzing image: {image_path}")
 
     # Read image (BGRA format)
     image = cv.imread(image_path, cv.IMREAD_UNCHANGED)
     if image is None:
-        print(f"Error: Unable to read image file: {image_path}")
-        return
+        raise ValueError(f"Unable to read image file: {image_path}")
 
-    if len(image.shape) != 3 or image.shape[2] != 4:
-        print(f"Error: Incorrect image format, expected BGRA format, actual: {image.shape}")
-        return
+    if image.ndim != 3 or image.shape[2] != 4 or image.dtype != np.uint8:
+        raise ValueError(f"Expected BGRA8 instance mask: {image_path}")
 
     height, width = image.shape[:2]
     print(f"Image size: {width}x{height}")
@@ -225,7 +223,6 @@ def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_b
 
     if not instances:
         print("No instances detected")
-        return
 
     # Generate output file paths
     if output_dir:
@@ -286,14 +283,14 @@ def analyze_instance_image(image_path, output_dir=None, show_plot=True, filter_b
 
             plt.tight_layout()
             plt.show()
-        except Exception as e:
-            print(f"Error displaying image: {e}")
+        except ImportError as exc:
+            raise ValueError("Plotting requires matplotlib. Use --no-plot for file output.") from exc
 
 def main():
     parser = argparse.ArgumentParser(description='CARLA Instance Segmentation Image Analysis Tool')
     parser.add_argument('input', help='Input instance segmentation image path')
     parser.add_argument('-o', '--output', help='Output directory path')
-    parser.add_argument('--no-plot', action='store_true', help='do not showmatplotlibimage window')
+    parser.add_argument('--no-plot', action='store_true', help='Disable the interactive Matplotlib window')
     parser.add_argument('--include-background', action='store_true', help='include background objects (roads, buildings, etc.), filter background by default')
     parser.add_argument('-v', '--verbose', action='store_true', help='verbose output')
 
@@ -312,7 +309,10 @@ def main():
     print()
 
     filter_background = not args.include_background
-    analyze_instance_image(args.input, args.output, not args.no_plot, filter_background, args.min_pixels)
+    try:
+        analyze_instance_image(args.input, args.output, not args.no_plot, filter_background, args.min_pixels)
+    except (OSError, ValueError, cv.error) as exc:
+        parser.error(str(exc))
 
 if __name__ == '__main__':
     main()

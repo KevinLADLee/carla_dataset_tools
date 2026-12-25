@@ -51,16 +51,7 @@ source .venv/bin/activate
 
 内置地图需要安装 AdditionalMaps 1.0。安装命令见[快速开始](../README_CN.md)。
 
-**所需包:**
-- opencv-python > 4.0
-- carla == 1.0
-- numpy < 2.0, >= 1.24.4
-- transforms3d ~= 0.4.2
-- open3d
-- plyfile
-- shapely
-- networkx
-- pyyaml >= 6.0
+核心依赖见 [requirements.txt](../requirements.txt)，包括读取压缩距离图的 `zstandard`。使用交互式路线编辑器时另装 `matplotlib`。
 
 ### 步骤 3: 配置环境变量
 
@@ -91,48 +82,28 @@ python -c "from importlib.metadata import version; print(version('carla'))"
 
 ## 快速开始
 
-### 1. 启动 CARLA 模拟器
+### 1. 验证一次完整采集
 
-首先,启动 CARLA 服务器:
-
-```bash
-cd $CARLA_ROOT
-./CarlaUnreal.sh
-```
-
-离屏渲染模式
+在 Linux x86-64 上从项目根目录运行。测试自动启停独占的离屏服务，需预留 3760–3763 端口和支持光追的 GPU。第二条 Python 命令只回读刚才的录制。
 
 ```bash
-./CarlaUnreal.sh -RenderOffScreen
+out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
+python tests/smoke_all_sensors.py --output "$out" --port 3760
+python tests/smoke_all_sensors.py --verify-only "$out"/record_*
 ```
 
-### 2. 录制数据
+两次均应返回 0 且报告 `passed=true`。核对 17 类、20 路、400 条观测。[验收标准](SENSOR_ACCEPTANCE.md)
 
-使用配置文件运行数据记录器:
+### 2. 录制自己的场景
+
+按需选择内置配置或自定义 YAML。使用已启动的独占服务时，省略 `--launch-server` 并指定 `--port`。
 
 ```bash
-# 使用默认配置文件
-python3 data_recorder.py
-
-# 使用 KITTI 风格配置
-python3 data_recorder.py --profile kitti
-
-# 使用 Argoverse 风格配置
-python3 data_recorder.py --profile argoverse
-
-# 使用简单配置进行测试
-python3 data_recorder.py --profile simple
-
-# 使用自定义 YAML 配置文件
-python3 data_recorder.py --config my_custom_config.yaml
+python data_recorder.py --profile simple --launch-server
+python data_recorder.py --config my_custom_config.yaml --launch-server
 ```
 
-**控制选项:**
-- 记录器将自动收集数据,直到达到配置的帧数
-- 按 `Ctrl+C` 手动停止录制
-
-**输出位置:**
-数据将保存到: `raw_data/record_YYYY_MMDD_HHMM/`
+默认在 `raw_data/record_*/` 保存结果。用 `tools/verify_recording.py` 核对本次输出。
 
 ### 3. 生成标签
 
@@ -485,23 +456,18 @@ brew install graphviz
 
 ### 可视化点云
 
-```bash
-# 可视化单个文件
-python3 tools/viz_lidar.py --type lidar --source raw_data/record_2022_0119_1303/vehicle.tesla.model3_1/000001_lidar.npy
+以下示例沿用快速开始的 `$out`，需要图形桌面。可传入传感器目录、单帧 LiDAR 的 `.ply` 或单帧雷达的 `.csv`。雷达目录中的位姿表会自动跳过。
 
-# 可视化所有帧 (glob 模式)
-python3 tools/viz_lidar.py --type lidar --source raw_data/record_2022_0119_1303/vehicle.tesla.model3_1/
+```bash
+python tools/viz_lidar.py --type lidar --source "$out"/record_*/ego/lidar
+python tools/viz_lidar.py --type lidar --source "$out"/record_*/ego/hss
+python tools/viz_lidar.py --type semantic_lidar --source "$out"/record_*/ego/lidar_semantic
+python tools/viz_lidar.py --type radar --source "$out"/record_*/ego/radar
 ```
 
-**支持的类型:**
-- `lidar` - 标准激光雷达点云
-- `semantic_lidar` - 带类别标签的语义激光雷达
-- `radar` - 雷达检测点
+在无图形桌面的机器上，可用 `python tools/viz_dvs_camera.py "$out"/record_*/ego/dvs --stats` 统计 DVS 事件，无需安装 Matplotlib。
 
-**可视化控制:**
-- 鼠标: 旋转和缩放
-- 方向键: 在帧之间导航 (glob 模式)
-- `Q`: 退出可视化
+`tools/viz_map.py` 默认查看当前地图。显式指定 `--map` 会切换世界，只在独占且空闲的服务上使用。
 
 ---
 
@@ -509,36 +475,30 @@ python3 tools/viz_lidar.py --type lidar --source raw_data/record_2022_0119_1303/
 
 ### 原始数据结构
 
-```
-raw_data/
-└── record_YYYY_MMDD_HHMM/
-    ├── carla_raw_record.log           # CARLA 记录器日志
-    ├── dataset_info.json              # 数据集元数据
-    ├── master_index.csv               # 全局帧索引
-    ├── vehicle.tesla.model3_1/
-    │   ├── 000001_image_2.png         # RGB 图像
-    │   ├── 000001_image_2_semantic.png
-    │   ├── 000001_velodyne.npy        # 激光雷达 (Nx4: x,y,z,强度)
-    │   ├── 000001_velodyne_semantic.npy
-    │   ├── 000001_radar_front.npy
-    │   ├── sensor_index.csv           # 单车传感器索引
-    │   ├── image_2/
-    │   │   └── poses.csv              # 相机位姿
-    │   ├── velodyne/
-    │   │   └── poses.csv              # 激光雷达位姿
-    │   ├── sensor_data.csv            # [Legacy] 传感器位姿
-    │   └── vehicle_data.csv           # 车辆状态
-    └── others.world_0/
-        ├── 000001_objects.pkl         # 对象标签
-        └── objects_index.csv          # 世界对象索引
-```
+下例节选自全传感器短测。主体和传感器目录取自 YAML。文件名中的十位数字为 CARLA 绝对帧号。按 `master_index.csv` 和各主体的 `sensor_index.csv` 定位文件，再用 `poses.csv` 对齐时间戳和位姿。[离线读取示例](RECORDING_READER.md)
 
-**索引文件** (自动生成):
-- `dataset_info.json` - 数据集元数据 (地图、天气、传感器、帧率)
-- `master_index.csv` - 全局帧级索引，带数据可用性标志
-- `sensor_index.csv` - 单车传感器数据索引，带文件路径
-- `objects_index.csv` - 世界对象索引，带对象计数
-- `{sensor_name}/poses.csv` - 单传感器位姿数据 (位置、旋转)
+```text
+record_YYYY_MMDD_HHMM/
+├── capture.yaml
+├── dataset_info.json
+├── master_index.csv
+├── ego/
+│   ├── sensor_index.csv
+│   ├── vehicle_status.csv
+│   ├── rgb/
+│   │   ├── 0000010231.png
+│   │   ├── camera_info.csv
+│   │   ├── sensor_metadata.json
+│   │   └── poses.csv
+│   ├── fisheye_distance/0000010231.zst
+│   ├── lidar/0000010231.ply
+│   ├── lidar_semantic/0000010231.ply
+│   ├── hss/0000010231.ply
+│   └── radar/0000010231.csv
+└── others.world_0/
+    ├── 0000010231.pkl
+    └── objects_index.csv
+```
 
 ### 标注数据集结构 (KITTI 格式)
 
@@ -557,24 +517,14 @@ dataset/
                 └── velodyne/      # 点云 (.bin)
 ```
 
-### 坐标系统
+### 坐标系统与文件格式
 
-**重要**: 所有原始数据使用**右手坐标系**:
-- **X**: 前方
-- **Y**: 右侧
-- **Z**: 上方
+录制的车体和 LiDAR 坐标为 X 前、Y 左、Z 上。相机使用 X 右、Y 下、Z 前的光学坐标。原生 CARLA 路线点采用 Y 向右的约定。
 
-**KITTI 格式**: 使用相机坐标系 (X: 右, Y: 下, Z: 前)
-
-**转换**: 在标注过程中自动进行转换。
-
-### 文件格式
-
-- **图像**: PNG 格式 (RGB, 语义分割)
-- **激光雷达**: NumPy `.npy` 文件 (Nx4: x, y, z, 强度)
-- **语义激光雷达**: NumPy `.npy` 文件 (Nx6: x, y, z, cos角度, 对象索引, 标签)
-- **雷达**: NumPy `.npy` 文件 (Nx4: x, y, z, 速度)
-- **标签**: Pickle `.pkl` 文件 (原始) 或文本文件 (KITTI/YOLO)
+- RGB 和实例图保存为 PNG。光追距离图以单帧 [ZST](RT_DISTANCE_STORAGE.md) 无损保存，读取为米制 float32 射线距离。
+- 旋转 LiDAR 和 HSS 使用 PLY，包含 x、y、z、intensity。语义 LiDAR 的 PLY 包含 x、y、z、cos_angle、obj_idx、obj_tag。
+- 雷达逐帧保存 CSV，含 x、y、z、depth、velocity、azimuth、altitude。
+- 世界标签为 PKL，只读取可信录制。各传感器的编码和验收见[传感器总表](SENSOR_ACCEPTANCE.md)。
 
 ---
 
@@ -582,10 +532,7 @@ dataset/
 
 ### 问题: `ModuleNotFoundError: No module named 'carla'`
 
-**解决方案:**
-1. 验证 CARLA_ROOT 已设置: `echo $CARLA_ROOT`
-2. 检查 CARLA Python API 可访问
-3. 确保 .egg 文件与您的 Python 版本匹配
+用 `source .venv/bin/activate` 激活项目环境，确认 `python -V` 为 3.12。按安装步骤把 CARLA 1.0 发行包内的 cp312 wheel 安装到同一环境。
 
 ### 问题: 连接 CARLA 服务器被拒绝
 

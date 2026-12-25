@@ -20,8 +20,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import carla
-import matplotlib.pyplot as plt
-from matplotlib.patches import Circle
 import numpy as np
 
 
@@ -29,6 +27,8 @@ class RouteEditor:
     """Interactive route editor with matplotlib UI"""
 
     def __init__(self, args):
+        import matplotlib.pyplot as plt
+        self.plt = plt
         self.args = args
         self.carla_client = carla.Client(args.host, args.port, worker_threads=1)
         self.world = self.carla_client.get_world()
@@ -168,9 +168,9 @@ class RouteEditor:
             self.waypoints.append(wp_dict)
 
             # Draw waypoint circle (larger and more visible)
-            circle = Circle((wp_dict['x'], -wp_dict['y']), 3.0,
-                          color='red', linewidth=2, fill=True,
-                          alpha=0.7, zorder=10, picker=True)
+            circle = self.plt.Circle((wp_dict['x'], -wp_dict['y']), 3.0,
+                                     color='red', linewidth=2, fill=True,
+                                     alpha=0.7, zorder=10, picker=True)
             self.ax.add_patch(circle)
             self.waypoint_circles.append(circle)
 
@@ -341,7 +341,7 @@ class RouteEditor:
             self._save_and_exit()
         elif event.key == 'escape':
             print("Cancelled. No route saved.")
-            plt.close(self.fig)
+            self.plt.close(self.fig)
         elif event.key == 'ctrl+z' or event.key == 'cmd+z':
             # Undo last waypoint
             if len(self.waypoints) > 0:
@@ -405,15 +405,15 @@ class RouteEditor:
         if self.is_loop:
             print("\nNote: This is a LOOP route - vehicle will return to start and repeat.")
 
-        plt.close(self.fig)
+        self.plt.close(self.fig)
 
     def run(self):
         """Start the interactive editor"""
-        plt.axis('equal')
-        plt.tight_layout()
+        self.plt.axis('equal')
+        self.plt.tight_layout()
         print(f"\nRoute editor ready for map: {self.map_name}")
         print("Click on the map to add waypoints...")
-        plt.show()
+        self.plt.show()
 
 
 def main():
@@ -456,10 +456,15 @@ Examples:
         editor.run()
     except KeyboardInterrupt:
         print('\nCancelled by user.')
+    except ModuleNotFoundError as e:
+        if e.name == 'matplotlib':
+            argparser.error('Route editing requires matplotlib. Install it with pip install matplotlib.')
+        raise
     except Exception as e:
         print(f'\nError: {e}')
         import traceback
         traceback.print_exc()
+        sys.exit(1)
 
 
 if __name__ == '__main__':

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 
 import argparse
-import glob
+import csv
 import os.path
 import sys
 import time
@@ -10,12 +10,14 @@ from functools import cache
 from pathlib import Path
 from typing import Optional, Tuple
 
+import cv2
 import numpy as np
 import open3d as o3d
 from plyfile import PlyData
 
 sys.path.append(Path(__file__).parent.parent.as_posix())
 from core.semantic_palette import PALETTE_RGB, UNKNOWN_RGB
+from core.verification.nonvisual import RADAR_FIELDS
 from param import ROOT_PATH
 
 INTENSITY_MIN = 0.01
@@ -25,8 +27,9 @@ LABEL_COLORS = PALETTE_RGB / 255.0  # Open3D uses RGB floats in [0, 1].
 
 @cache
 def intensity_colormap():
-    from matplotlib import pyplot as plt
-    colors = np.array(plt.get_cmap('inferno').colors)
+    """OpenCV returns BGR bytes. Open3D expects normalized RGB values."""
+    levels = np.arange(256, dtype=np.uint8).reshape(-1, 1)
+    colors = cv2.applyColorMap(levels, cv2.COLORMAP_INFERNO)[:, 0, ::-1] / 255.0
     return np.linspace(0.0, 1.0, len(colors)), colors
 
 
@@ -49,6 +52,22 @@ class PointcloudType(Enum):
     SEMANTIC_LIDAR = 1
     RADAR = 2
     KITTI = 3  # KITTI format with labels
+
+
+def load_radar_csv(path) -> np.ndarray:
+    """Read sensor-local XYZ without re-projecting the recorded polar angles."""
+    with Path(path).open(encoding='utf-8', newline='') as stream:
+        rows = csv.reader(stream)
+        if next(rows, None) != RADAR_FIELDS:
+            raise ValueError(f'Unexpected radar CSV header in {path}')
+        values = np.asarray(list(rows), dtype=np.float64)
+    if not len(values):
+        return np.empty((0, 3), dtype=np.float64)
+    if values.shape[1] != len(RADAR_FIELDS):
+        raise ValueError(f'Unexpected radar column count in {path}')
+    if not np.isfinite(values).all():
+        raise ValueError(f'Non-finite radar observation in {path}')
+    return values[:, :3]
 
 
 def load_kitti_bin(bin_path: str) -> np.ndarray:
@@ -266,17 +285,25 @@ class LidarVisualizer:
         self.source = source
         self.pcd = o3d.geometry.PointCloud()
 
+    def _load_frame(self, path):
+        if self.pointcloud_type == PointcloudType.RADAR:
+            cloud = load_radar_csv(path)
+        elif path.suffix == '.ply':
+            cloud = load_ply_lidar(str(path))
+        elif path.suffix == '.bin':
+            cloud = load_kitti_bin(str(path))
+        else:
+            raise ValueError(f'Unsupported point cloud file: {path}')
+        if not self.numpy_to_o3d(cloud):
+            raise ValueError(f'Cannot display {path} as {self.pointcloud_type.name}')
+
     def visualize(self):
         """Visualize point cloud data with optional 3D bounding boxes."""
         # Single file mode
-        if self.source.endswith('.ply') or self.source.endswith('.bin'):
+        source = Path(self.source)
+        if source.is_file():
             try:
-                if self.source.endswith('.ply'):
-                    raw_pcd = load_ply_lidar(self.source)
-                else:  # .bin file
-                    raw_pcd = load_kitti_bin(self.source)
-
-                self.numpy_to_o3d(raw_pcd)
+                self._load_frame(source)
 
                 # Load labels if KITTI type
                 geometries = [self.pcd]
@@ -291,43 +318,38 @@ class LidarVisualizer:
 
         # Directory mode - animate through frames
         else:
+            if self.pointcloud_type == PointcloudType.RADAR:
+                # poses.csv and other tables are not radar packets.
+                files = sorted((p for p in source.glob('*.csv') if p.stem.isdecimal()),
+                               key=lambda p: int(p.stem))
+            else:
+                pattern = '*.bin' if self.pointcloud_type == PointcloudType.KITTI else '*.ply'
+                files = sorted(source.glob(pattern))
+            if not files:
+                raise ValueError(f"No point cloud files found in {self.source}")
+
             vis = o3d.visualization.Visualizer()
-            vis.create_window(window_name='Carla Lidar')
+            if not vis.create_window(window_name='Carla Lidar'):
+                raise RuntimeError('Cannot open the Open3D window')
             vis.get_render_option().point_size = 1
             vis.get_render_option().show_coordinate_frame = True
             self.add_open3d_axis(vis)
-
-            # Get file list based on type
-            if self.pointcloud_type == PointcloudType.KITTI:
-                files = sorted(glob.glob(f"{self.source}/*.bin"))
-            else:
-                files = sorted(glob.glob(f"{self.source}/*.ply"))
-
-            if not files:
-                print(f"No point cloud files found in {self.source}")
-                vis.destroy_window()
-                return
 
             print(f"Found {len(files)} files to visualize")
 
             # Track geometries for updates
             bbox_geometries = []
-            frame = 0
-
-            for file in files:
-                try:
-                    # Load point cloud
-                    if file.endswith('.ply'):
-                        raw_pcd = load_ply_lidar(file)
-                    else:  # .bin file
-                        raw_pcd = load_kitti_bin(file)
-
-                    self.numpy_to_o3d(raw_pcd)
+            added = False
+            try:
+                for file in files:
+                    self._load_frame(file)
 
                     # Add or update point cloud
-                    if frame == 0:
+                    if not added and self.pcd.has_points():
                         vis.add_geometry(self.pcd)
-                    vis.update_geometry(self.pcd)
+                        added = True
+                    if added:
+                        vis.update_geometry(self.pcd)
 
                     # Handle bounding boxes for KITTI
                     if self.pointcloud_type == PointcloudType.KITTI:
@@ -342,16 +364,12 @@ class LidarVisualizer:
                             vis.add_geometry(bbox, reset_bounding_box=False)
                             bbox_geometries.append(bbox)
 
-                    vis.poll_events()
+                    if not vis.poll_events():
+                        break
                     vis.update_renderer()
                     time.sleep(0.1)
-                    frame += 1
-
-                except Exception as e:
-                    print(f"Error processing file {file}: {e}")
-                    continue
-
-            vis.destroy_window()
+            finally:
+                vis.destroy_window()
 
     def _load_kitti_labels_for_file(self, point_cloud_path: str) -> list:
         """Load KITTI labels corresponding to a point cloud file.
@@ -407,9 +425,12 @@ class LidarVisualizer:
         Returns:
             True if successful, False otherwise
         """
-        if numpy_cloud is None or len(numpy_cloud) == 0:
-            print("Warning: Empty point cloud data")
+        if numpy_cloud is None:
             return False
+        if len(numpy_cloud) == 0:
+            # A valid zero-return packet must not display the previous frame.
+            self.pcd.clear()
+            return True
 
         try:
             if self.pointcloud_type == PointcloudType.LIDAR or self.pointcloud_type == PointcloudType.KITTI:
@@ -487,13 +508,16 @@ def main():
         epilog="""
 Examples:
   # Visualize raw CARLA lidar data (single file)
-  python visualize_lidar.py --type lidar --source raw_data/record_XXX/vehicle/000001_lidar.ply
+  python tools/viz_lidar.py --type lidar --source raw_data/record_XXX/ego_vehicle/lidar/0000000001.ply
+
+  # Visualize radar frames (or pass a single numbered CSV)
+  python tools/viz_lidar.py --type radar --source raw_data/record_XXX/ego/radar
 
   # Visualize KITTI format with 3D bboxes (single file)
-  python visualize_lidar.py --type kitti --source dataset/record_XXX/vehicle/kitti_object/training/velodyne/000001.bin
+  python tools/viz_lidar.py --type kitti --source dataset/record_XXX/vehicle/kitti_object/training/velodyne/000001.bin
 
   # Visualize KITTI format directory (animation with bboxes)
-  python visualize_lidar.py --type kitti --source dataset/record_XXX/vehicle/kitti_object/training/velodyne
+  python tools/viz_lidar.py --type kitti --source dataset/record_XXX/vehicle/kitti_object/training/velodyne
         """
     )
     argparser.add_argument(
@@ -506,7 +530,7 @@ Examples:
         '--source',
         type=str,
         required=True,
-        help='File (.ply/.bin) or folder containing point clouds to visualize'
+        help='File (.ply/.bin/radar .csv) or folder containing point clouds to visualize'
     )
 
     args = argparser.parse_args()

@@ -1,6 +1,7 @@
 """Select on-disk CARLA runs and sensor rigs for label export."""
 
 from pathlib import Path
+import sys
 
 from core.geometry import Transform, Location, Rotation
 from core.publication import discover_recordings
@@ -28,16 +29,28 @@ def output_key(root):
         return root.name
 
 
-def export_rigs(name, vehicle, sensor_types):
+def export_rigs(name, vehicle, sensor_types, *, paired_types=None):
+    """Discover complete sensor pairs per recording. Never hide a failed calibration or file read."""
     root = recording_path(name)
     runs = discover_recordings(root)
     if not runs:
         raise ValueError(f'No complete recording in {root}')
     for run in runs:
         catalog = sensor_catalog(run)
-        actors = [actor for actor, sensors in catalog.items() if set(sensors.values()) & sensor_types]
-        if vehicle != 'all':
-            actors = [vehicle] if vehicle in actors else []
+        actors = []
+        for actor, sensors in catalog.items():
+            if vehicle != 'all' and actor != vehicle:
+                continue
+            kinds = set(sensors.values())
+            if not kinds & sensor_types:
+                continue
+            if paired_types and not kinds & paired_types:
+                message = f'{run}/{actor}: missing required sensor from {sorted(paired_types)}'
+                if vehicle != 'all':
+                    raise ValueError(message)
+                print(f'Skipping {message}', file=sys.stderr)
+                continue
+            actors.append(actor)
         if not actors:
             raise ValueError(f'{run}: no suitable rig for {vehicle!r}')
         for actor in actors:

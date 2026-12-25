@@ -49,13 +49,6 @@ def walker_name(index):
     return f'walker_{index + 1:04d}'
 
 
-def require_background(config, source):
-    """File requests and population overrides require all vehicles. Preserve older profile behaviour."""
-    vehicles = config.get('other_vehicles', {})
-    return (source == 'file' or 'radius_m' in vehicles or 'seed' in vehicles
-            or bool(config.get('pedestrians', {}).get('count')))
-
-
 def _check_population(spec, section, extra_fields):
     check_fields(spec, {'count', 'radius_m', 'seed'} | extra_fields, section)
     number(spec.get('count', 0), f'{section}.count', minimum=0, integer=True)
