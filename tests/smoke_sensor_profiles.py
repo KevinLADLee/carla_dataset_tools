@@ -22,11 +22,13 @@ from smoke_recording import ROOT, OUTPUT, read_rows, verify_recording
 
 sys.path.insert(0, str(ROOT))
 from config.config_manager import ConfigManager
+from config.sensor_catalog import RT_TYPES
 from param import FRAME_TIMEOUT_SECONDS
 from recorder.actor_factory import ActorFactory
 from recorder.world import WorldActor
 from core.geometry import Transform, Location, Rotation
 from tests.sensor_acceptance_nonvisual import verify_static_radar
+from tests.smoke_all_sensors import CONFIG as ALL_SENSORS
 from tests.validate_occlusion_recording import Box
 from tests.validate_sensor_recording import validate_recording
 
@@ -152,6 +154,11 @@ def verify_existing_rigs(port, manager):
         config = manager.load_profile(name)
         config['recording']['frame_total'] = 3
         config['other_vehicles'] = {'count': 0, 'spawn_points': []}
+        if name == 'full_sensors_test':
+            # Reuse the matched optical triplet in this temporary three-frame request.
+            fixture = manager.load_config(ALL_SENSORS)
+            ego = next(a for a in fixture['actors'] if a['name'] == 'ego')
+            config['actors'][0]['sensors'].extend(s for s in ego['sensors'] if s['type'] in RT_TYPES)
         with TemporaryDirectory() as temp:
             path = Path(temp) / f'{name}.yaml'
             path.write_text(yaml.safe_dump(config))

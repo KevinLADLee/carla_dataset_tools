@@ -8,12 +8,13 @@ import random
 import carla
 
 from config.config_manager import ConfigManager
+from config.sensor_catalog import RT_DISTANCE, RT_INSTANCE, RT_RGB, RT_TYPES, rt_lens_attributes
 from config.traffic import Population, vehicle_population
 from core.geometry import Location, Rotation, Transform
 from recorder.carla_transform import transform_to_carla_transform
 from recorder.camera import (
     DepthCamera, InstanceSegmentationCamera, OpticalFlowCamera, RayTracedLensCamera,
-    RgbCamera, SemanticSegmentationCamera,
+    RayTracedLensDistanceCamera, RayTracedLensInstanceCamera, RgbCamera, SemanticSegmentationCamera,
 )
 from recorder.dvs_camera import DVSCamera
 from recorder.gnss import GNSS
@@ -30,7 +31,9 @@ logger = logging.getLogger(__name__)
 
 SENSOR_WRITERS = {
     'sensor.camera.rgb': RgbCamera,
-    'sensor.camera.rt_lens': RayTracedLensCamera,
+    RT_RGB: RayTracedLensCamera,
+    RT_DISTANCE: RayTracedLensDistanceCamera,
+    RT_INSTANCE: RayTracedLensInstanceCamera,
     'sensor.camera.depth': DepthCamera,
     'sensor.camera.semantic_segmentation': SemanticSegmentationCamera,
     'sensor.camera.instance_segmentation': InstanceSegmentationCamera,
@@ -189,10 +192,7 @@ class ActorFactory:
 
         blueprint = self.blueprint_lib.find(sensor_type)
 
-        attributes = sensor_info
-        if sensor_type == 'sensor.camera.rt_lens':
-            attributes = {'samples_per_pixel': 64, 'enable_denoiser': True,
-                          'post_process_profile': 'AutomotiveHDR', **sensor_info}
+        attributes = rt_lens_attributes(sensor_info) if sensor_type in RT_TYPES else sensor_info
         for key, value in attributes.items():
             if key in ('type', 'name', 'spawn_point'):
                 continue

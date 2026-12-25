@@ -6,7 +6,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 from config.config_manager import ConfigManager
+from core.rt_lens import RTLensFrame
 from tests import smoke_all_sensors as smoke
 
 
@@ -24,6 +27,34 @@ class AllSensorsTests(unittest.TestCase):
         self.assertEqual(streams, self.types)
         self.assertEqual({kind for key, kind in streams.items() if key.startswith('ego/')},
                          ConfigManager.VALID_SENSOR_TYPES)
+
+    def test_rt_fixture_shares_calibration_but_keeps_geometry_unfiltered(self):
+        request, _ = smoke.preflight()
+        ego = next(a for a in request.config['actors'] if a['name'] == 'ego')
+        sensors = {s['type']: s for s in ego['sensors']}
+        rgb = sensors[smoke.RT_RGB]
+        self.assertEqual((rgb['samples_per_pixel'], rgb['enable_denoiser']), (64, True))
+        for kind in (smoke.RT_DISTANCE, smoke.RT_INSTANCE):
+            sensor = sensors[kind]
+            self.assertEqual((sensor['samples_per_pixel'], sensor['enable_denoiser']), (1, False))
+            self.assertNotIn('post_process_profile', sensor)
+            for field in ('spawn_point', 'camera_model', 'image_size_x', 'image_size_y', 'fov',
+                          'theta_max_deg', 'fx', 'fy', 'cx', 'cy', 'distortion_coeffs', 'sensor_tick'):
+                self.assertEqual(sensor[field], rgb[field], (kind, field))
+
+    def test_rt_signals_need_varied_hits_and_matching_sky(self):
+        frame = RTLensFrame(
+            frame=12, timestamp=1., pose={}, rgb=np.array([[[1, 2, 3], [50, 40, 30]]], np.uint8),
+            distance_m=np.array([[5., 15.]], np.float32), semantic=np.array([[14, 1]], np.uint8),
+            instance=np.array([[37, 39]], np.uint16), max_translation_m=0., max_rotation_error=0.)
+        stats = dict(frames=0, pixels=0, sky_mismatches=0, min_sky_agreement=1.,
+                     max_translation_m=0., max_rotation_error=0.)
+        self.assertEqual(smoke.rt_signals(frame, stats), dict.fromkeys(smoke.RT_TYPES, 1))
+        frame.semantic[0, 1], frame.instance[0, 1] = 11, 65535
+        with self.assertRaisesRegex(ValueError, 'frame 12'):
+            smoke.rt_signals(frame, stats)
+        frame.distance_m[0, 1] = 100000.
+        self.assertEqual(smoke.rt_signals(frame, stats), dict.fromkeys(smoke.RT_TYPES, 0))
 
     def test_uncovered_new_blueprint_fails_preflight(self):
         new_type = 'sensor.other.future'

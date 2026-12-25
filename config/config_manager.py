@@ -13,7 +13,7 @@ from typing import Dict, Any, Optional
 import yaml
 
 from config.capture import CaptureRequest
-from config.sensor_catalog import MESSAGE_TYPES, SENSOR_ATTRIBUTES as BLUEPRINT_ATTRIBUTES
+from config.sensor_catalog import MESSAGE_TYPES, RT_TYPES, SENSOR_ATTRIBUTES as BLUEPRINT_ATTRIBUTES, rt_lens_attributes
 from config.traffic import pedestrian_population, validate_pedestrians, validate_traffic, vehicle_population, walker_name
 from config.validation import ConfigValidationError, check_fields, check_name, check_seed, number
 
@@ -498,6 +498,8 @@ class ConfigManager:
 
             fields = set(self.SENSOR_ATTRIBUTES[sensor_type]) | {'type', 'name', 'spawn_point'}
             check_fields(sensor, fields, path)
+            if sensor_type in RT_TYPES:
+                rt_lens_attributes(sensor)
 
     def list_profiles(self) -> list:
         """

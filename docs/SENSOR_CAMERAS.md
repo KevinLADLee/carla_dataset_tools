@@ -19,6 +19,10 @@ DVS 的逐帧位姿及相对父级外参采用相机光学坐标（X 向右、Y 
 | `sensor.camera.optical_flow` | `carla.OpticalFlowImage` 的每像素 `(u,v)` 以 H×W×2 float32 原样写到 `raw/F.npy`。发行版的原始范围为 [-2, 2]。在当前像素取值，换算为左上角原点、向右向下为正的“本帧位置减上一帧位置”时，使用 `(u × W / 2, −v × H / 2)`。两个轴的符号与尺度经独立 RGB 特征实测。原有 `F.png` 每个分量用两字节量化。验收原始文件形状、精度、有限值与范围，解开 PNG 后与原始数据逐像素对比，容差为一个量化步长 `4/65535` 加浮点舍入余量。[像素换算](../core/optical_flow.py) · [光流](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#optical-flow-camera) |
 | `sensor.camera.dvs` | `carla.DVSEventArray` 对每次已到达的回调写 `F.npy`。记录为无对齐填充的 13 字节结构：`x,y` 为 uint16 像素坐标，`t` 为 int64 仿真纳秒，`pol` 为布尔值，正极性表示变亮。逐条核对坐标边界、事件时间非负且单调不减、最晚事件不晚于本次测量（允许浮点时间戳舍入）、极性字节为 0 或 1。空事件回调可产生结构正确的零行文件。静止场景和首帧可以完全没有回调，单看文件无法区分静默和传输丢失。[DVS](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#dvs-camera) |
 | `sensor.camera.rt_lens` | `carla.Image` 的鱼眼 RGB 以 BGRA8 写到 `F.png`。检查模型名称、畸变系数、蓝图归一化内参和标定来源。显式设置时 `fx,cx` 乘 W，`fy,cy` 乘 H，`fy` 的自动值沿用像素 `fx`；以 FOV 自动确定时保存来源与 FOV。当前投影场景覆盖项目配置的显式 Kannala–Brandt 模型。[光线追踪镜头](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera) |
+| `sensor.camera.rt_lens_distance` | `carla.DistanceImage` 采用[逐帧无损压缩](RT_DISTANCE_STORAGE.md)写入 `F.zst`，回读为 H×W float32，并核对压缩前的原始字节摘要。保留旧归档 `F.npy` 的读取路径。保存沿射线的欧氏距离。中心和离轴平面区域的中位误差均须 ≤0.15 m。无命中天空保留 100000 m。[官方定义](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#ray-traced-lens-distance-camera) |
+| `sensor.camera.rt_lens_instance` | `carla.Image` 的 BGRA8 无损写入 `F.png`。类别取 R，实例键为 B×256+G，仅在同一 episode 内关联。天空为 (11, 65535)。同类双车内部区域各有至少 99% 的像素对应同一实例，两车实例键不同且连续四帧稳定。[官方定义](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#ray-traced-lens-instance-camera) |
+
+光追三路共用镜头标定和光学坐标。见[同机位读取、受控物理参考、六机位实录及成本](RT_LENS.md)。
 
 ## CARLA 1.0 语义色表
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import cv2
 
+from config.sensor_catalog import RT_INSTANCE
 from core.index_checkpoint import inside, verify_checkpoint
 from core.instances import instance_ids
 
@@ -137,7 +138,8 @@ class LabelFrames:
 
     def instance_mask(self, frame, sensor):
         """Read a selected reference camera at the given world frame. Return class tags and uint16 instance codes."""
-        if sensor not in self.directories or self.sensor_types[sensor] != 'sensor.camera.instance_segmentation':
+        if sensor not in self.directories or self.sensor_types[sensor] not in (
+                'sensor.camera.instance_segmentation', RT_INSTANCE):
             raise ValueError(f'{sensor}: select a raw instance segmentation sensor')
         path = self.read(frame)['files'][sensor]
         raw = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)

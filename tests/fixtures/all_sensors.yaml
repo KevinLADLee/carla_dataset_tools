@@ -14,6 +14,24 @@ sensor_templates:
     image_size_y: 480
     fov: 90.0
     sensor_tick: 0.0
+  rt_lens: &rt_lens
+    # The explicit Town10HD calibration keeps every corner ray inside the FOV.
+    spawn_point: {x: 1.6, z: 1.7}
+    image_size_x: 640
+    image_size_y: 480
+    camera_model: kannala_brandt
+    fov: 170.0
+    theta_max_deg: 85.0
+    fx: 0.40
+    fy: 0.5333333333
+    cx: 0.5
+    cy: 0.5
+    distortion_coeffs: "0.03,0.001,0,0"
+    sensor_tick: 0.0
+  rt_geometry: &rt_geometry
+    <<: *rt_lens
+    samples_per_pixel: 1
+    enable_denoiser: false
   spinning: &spinning
     spawn_point: {z: 2.4}
     channels: 32
@@ -60,20 +78,14 @@ actors:
         negative_threshold: 0.1
         refractory_period_ns: 1000000
         use_log: true
-      - name: fisheye
+      - <<: *rt_lens
+        name: fisheye
         type: sensor.camera.rt_lens
-        spawn_point: {x: 1.6, z: 1.7}
-        image_size_x: 640
-        image_size_y: 480
         samples_per_pixel: 64
         enable_denoiser: true
         post_process_profile: AutomotiveHDR
-        camera_model: kannala_brandt
-        fx: 0.33
-        fy: 0.44
-        cx: 0.5
-        cy: 0.5
-        distortion_coeffs: "0.083092,0.011121,0.008587,0.000854"
+      - {<<: *rt_geometry, name: fisheye_distance, type: sensor.camera.rt_lens_distance}
+      - {<<: *rt_geometry, name: fisheye_instance, type: sensor.camera.rt_lens_instance}
       - {<<: *spinning, name: lidar, type: sensor.lidar.ray_cast}
       - {<<: *spinning, name: lidar_semantic, type: sensor.lidar.ray_cast_semantic}
       - name: hss

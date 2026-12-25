@@ -13,9 +13,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from config.capture import RecorderOptions
 from config.config_manager import ConfigManager
+from config.sensor_catalog import RT_DISTANCE, RT_INSTANCE, RT_RGB, RT_TYPES
 from core.batch_plan import atomic_json
 from core.instances import instance_ids
 from core.recording_reader import RecordingReader
+from core.rt_lens import RTLens
 from core.verification import CAMERA_TYPES, NONVISUAL_TYPES, verify_recording
 from core.verification.cameras import depth_metres
 from core.verification.checks import check
@@ -32,7 +34,7 @@ UNITS = {DVS: 'events', RADAR: 'detections', CAM: 'messages', CUSTOM: 'messages'
 OTHER_BLUEPRINTS = {
     'sensor.camera.' + suffix for suffix in (
         'normals', 'rgb_fisheye', 'depth_fisheye', 'semantic_segmentation_fisheye',
-        'instance_segmentation_fisheye', 'rt_lens_distance', 'rt_lens_instance')
+        'instance_segmentation_fisheye')
 } | {'sensor.other.' + suffix for suffix in (
     'collision', 'lane_invasion', 'obstacle', 'autoware_gnss', 'vehicle_status', 'rss')}
 
@@ -80,6 +82,32 @@ def messages(path, peers, received, custom):
     return len(packet['messages'])
 
 
+def rt_signals(frame, stats):
+    """Check the common ray grid. Sky alone must never make an empty image pass."""
+    valid, sky = frame.valid, frame.sky
+    mismatches = int(np.count_nonzero(sky != ~valid))
+    agreement = 1 - mismatches / valid.size
+    check(agreement >= .999, f'RT sky and distance disagree at frame {frame.frame}: '
+                            f'{mismatches}/{valid.size} pixels')
+    stats['frames'] += 1
+    stats['pixels'] += valid.size
+    stats['sky_mismatches'] += mismatches
+    stats['min_sky_agreement'] = min(stats['min_sky_agreement'], agreement)
+    stats['max_translation_m'] = max(stats['max_translation_m'], frame.max_translation_m)
+    stats['max_rotation_error'] = max(stats['max_rotation_error'], frame.max_rotation_error)
+    hit = valid & ~sky
+
+    def varies(values):
+        samples = values[hit]
+        return samples.size > 0 and samples.min() < samples.max()
+
+    return {
+        RT_RGB: int(varies(cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2GRAY))),
+        RT_DISTANCE: int(varies(frame.distance_m)),
+        RT_INSTANCE: int(varies(frame.instance) and varies(frame.semantic)),
+    }
+
+
 def signal(kind, name, obs, row):
     """Fixture-specific activity checks after the production decoder validated each file."""
     if kind in (LIDAR, SEMANTIC, HSS):
@@ -100,7 +128,7 @@ def signal(kind, name, obs, row):
         values = instance_ids(image)
     elif kind == 'sensor.camera.semantic_segmentation':
         values = image[:, :, 2]
-    elif kind in ('sensor.camera.rgb', 'sensor.camera.rt_lens'):
+    elif kind == 'sensor.camera.rgb':
         values = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
     else:
         raise ValueError(f'No signal check for {kind}')
@@ -109,7 +137,12 @@ def signal(kind, name, obs, row):
 
 def check_content(run, streams):
     stations = radio_peers(run)
+    names = {s['type']: key.split('/')[1] for key, s in streams.items() if s['type'] in RT_TYPES}
+    lens = RTLens(run, 'ego', names[RT_RGB], names[RT_DISTANCE], names[RT_INSTANCE]) if names else None
+    stats = dict(frames=0, pixels=0, sky_mismatches=0, min_sky_agreement=1.,
+                 max_translation_m=0., max_rotation_error=0.)
     for group in run.frame_groups():
+        signals = rt_signals(lens.read(group.actors['ego'].observations), stats) if lens else {}
         for parent, actor in group.actors.items():
             for name, obs in actor.observations.items():
                 key = f'{parent}/{name}'
@@ -120,7 +153,9 @@ def check_content(run, streams):
                 offset = abs(float(obs.pose['timestamp']) - group.timestamp)
                 stream['max_offset_s'] = max(stream['max_offset_s'], offset)
                 try:
-                    if kind in stations:
+                    if kind in signals:
+                        n = signals[kind]
+                    elif kind in stations:
                         peers = {i: p for i, p in stations[kind].items() if p != parent}
                         received = stream.setdefault('messages_from', dict.fromkeys(peers.values(), 0))
                         n = messages(obs.path, peers, received, kind == CUSTOM)
@@ -141,6 +176,7 @@ def check_content(run, streams):
         elif missing:
             stream.setdefault('error', f'{key}: no messages from {missing}')
         stream['status'] = 'failed' if 'error' in stream else 'passed'
+    return stats
 
 
 def evaluate(recording):
@@ -166,7 +202,8 @@ def evaluate(recording):
               'Unexpected streams or observation totals')
         check(verified['config_sha256'] == request.sha256, 'Fixture changed during verification')
         streams = report['streams']
-        check_content(RecordingReader(recording), streams)
+        report['rt_lens'] = check_content(RecordingReader(recording), streams)
+        check(report['rt_lens']['frames'] == FRAMES, 'Expected 20 RT frame triples')
         report['max_offset_s'] = max(s['max_offset_s'] for s in streams.values())
         errors = [s['error'] for s in streams.values() if 'error' in s]
         check(not errors, ' | '.join(errors))

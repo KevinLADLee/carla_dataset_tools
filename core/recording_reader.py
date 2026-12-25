@@ -17,11 +17,12 @@ from core.types import ObjectLabel, WorldLabels
 
 @dataclass(frozen=True)
 class Observation:
-    """Primary file, world pose, optional raw image/flow and per-frame aggregate CSV row."""
+    """Indexed file and pose, with optional raw sidecar, CSV data and pre-encoding digest."""
     path: Path
     pose: dict
     raw_path: Path | None
     data: dict | None
+    raw_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ def _observation(directory, kind, index, pose, data, frame):
             raise ValueError('non-finite pose')
     except (KeyError, ValueError) as exc:
         raise ValueError(f'{label} at frame {frame}: invalid pose ({exc})') from exc
-    return Observation(path, pose, raw, data)
+    return Observation(path, pose, raw, data, raw_sha256=index.get(name + '_raw_sha256'))
 
 
 class _ActorTables:

@@ -2,6 +2,8 @@
 
 在仓库根目录运行 Python，传入单段录制目录。读取器使用录制时的配置、绝对帧号和仿真时间，不需要连接服务端。批次可用 `core.recording_index.discover_recordings(batch)` 找出完整录制，再逐段打开。
 
+同机位的光追 RGB、射线距离和实例图可用 [`RTLens` 联合读取](RT_LENS.md#配置和数据读取)。读取器会核对三路标定、文件帧号、时间戳和实测位姿。距离图按单帧解压，自动比对原始数据摘要。只需要单路距离时见[单帧读取示例](RT_DISTANCE_STORAGE.md#数据格式与读取)。
+
 ```python
 from core.recording_reader import RecordingReader
 

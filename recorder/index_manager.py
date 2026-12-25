@@ -24,6 +24,7 @@ from typing import Dict, Any
 from datetime import datetime
 
 from config.config_manager import with_actor_names
+from config.sensor_catalog import RT_TYPES
 from core.frame_sources import SOURCE_INDEX, frame_source
 from core.index_checkpoint import interrupted_status, write_manifest
 
@@ -118,10 +119,10 @@ class IndexManager:
                 if sensor_type.startswith('sensor.camera'):
                     entry['width'] = sensor_cfg.get('image_size_x', 800)
                     entry['height'] = sensor_cfg.get('image_size_y', 600)
-                    if sensor_type == 'sensor.camera.rt_lens':
+                    if sensor_type in RT_TYPES:
                         entry['camera_model'] = sensor_cfg.get('camera_model', 'perspective')
                     # With explicit intrinsics, the ray-traced lens derives coverage from the lens model.
-                    if sensor_type != 'sensor.camera.rt_lens' or float(sensor_cfg.get('fx', 0)) <= 0:
+                    if sensor_type not in RT_TYPES or float(sensor_cfg.get('fx', 0)) <= 0:
                         entry['fov'] = sensor_cfg.get('fov', 90.0)
                 elif sensor_type == 'sensor.lidar.hss_lidar':
                     for key in ('channels', 'range', 'horizontal_fov', 'horizontal_resolution',
@@ -237,7 +238,8 @@ class IndexManager:
         # Add sensor data
         sensors_info = actor_info.get('sensors', {})
         for sensor_name, sensor_info in sensors_info.items():
-            for field in ('file', 'raw_file', 'points_count', 'event_count', 'detection_count', 'message_count'):
+            for field in ('file', 'raw_file', 'raw_sha256', 'points_count', 'event_count',
+                          'detection_count', 'message_count'):
                 if field in sensor_info:
                     index_entry[f'{sensor_name}_{field}'] = sensor_info[field]
 

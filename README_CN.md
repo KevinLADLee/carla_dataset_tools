@@ -8,9 +8,9 @@
 
 用于 [CARLA 仿真器](https://carla.org/) 的数据采集和标注工具。本工具包提供了高效的流水线,用于生成高质量的自动驾驶数据集,支持多种传感器类型和标准数据集格式。
 
-本分支只支持 **CARLA 1.0**。13 个内置配置覆盖四张地图。15 种传感器通过实录解码验收，包括鱼眼 RGB、混合固态 LiDAR 和 DVS。[验收标准与复跑命令](TODO.md)
+本分支只支持 **CARLA 1.0**。13 个内置配置覆盖四张地图。17 种传感器通过实录解码验收，包括[光追鱼眼 RGB、距离与实例相机](docs/RT_LENS.md)、混合固态 LiDAR 和 DVS。[验收标准与复跑命令](TODO.md) · [RT 距离图无损压缩与性能对比](docs/RT_DISTANCE_STORAGE.md)
 
-从项目根目录运行 `.venv/bin/python tests/smoke_all_sensors.py`，自动启动本地服务，在同一仿真秒内录制全部 15 类传感器并逐帧验收，输出 JSON 报告。[运行要求与离线复验](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
+从项目根目录运行 `.venv/bin/python tests/smoke_all_sensors.py`，自动启动本地服务，在同一仿真秒内录制全部 17 类传感器并逐帧验收，输出 JSON 报告。[运行要求与离线复验](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
 
 车辆位姿和世界标签使用右手坐标系。相机位姿采用右、下、前的光学坐标轴，新录制的 DVS 也遵循此约定。路线文件和路侧单元的 `infrastructure_metadata.json` 使用 CARLA 原生坐标。[坐标核对与旧实录注意事项](docs/CARLA_1_0_REVIEW.md)
 

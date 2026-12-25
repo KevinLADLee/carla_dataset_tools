@@ -16,6 +16,7 @@ LINE = (49, 67, 73)
 ORANGE = (255, 125, 68)
 MINT = (109, 233, 205)
 NAMES = {'rt_lens': 'Ray-traced RGB', 'rgb': 'RGB camera', 'depth': 'Depth',
+         'rt_lens_distance': 'Ray distance (log, 0–100 m)', 'rt_lens_instance': 'Ray-traced instance IDs',
          'semantic_segmentation': 'Semantic classes', 'instance_segmentation': 'Instance IDs',
          'optical_flow': 'Optical flow', 'dvs': 'Event camera', 'imu': 'Inertial measurement',
          'gnss': 'Satellite navigation', 'v2x': 'Cooperative awareness', 'v2x_custom': 'V2X messages',
@@ -52,6 +53,18 @@ def flow_rgb(flow):
     mag, angle = cv2.cartToPolar(flow[:, :, 0], flow[:, :, 1], angleInDegrees=True)
     hsv = np.stack([np.uint8(angle / 2), np.full(mag.shape, 210, np.uint8),
                     np.uint8(255 * np.clip(mag * 10, 0, 1))], axis=-1)
+    return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
+
+
+def distance_rgb(metres):
+    """Use the same fixed log scale for each frame and view."""
+    levels = np.uint8(255 * np.clip(np.log1p(metres) / np.log(101), 0, 1))
+    return cv2.cvtColor(cv2.applyColorMap(levels, cv2.COLORMAP_MAGMA), cv2.COLOR_BGR2RGB)
+
+
+def instance_rgb(tags, ids):
+    hue = ((ids.astype(np.uint32) * 61 + tags.astype(np.uint32) * 19) % 180).astype(np.uint8)
+    hsv = np.stack([hue, np.full_like(hue, 170), np.full_like(hue, 215)], axis=-1)
     return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
 
 
@@ -196,7 +209,10 @@ def panel(canvas, draw, run, stream, value, box, i, progress):
         image = Image.new('RGB', (w, h), PANEL)
         factor = min(w / sw, h / sh)
         fit = (max(1, round(sw * factor)), max(1, round(sh * factor)))
-        resized = cv2.resize(value, fit, interpolation=cv2.INTER_AREA if factor < 1 else cv2.INTER_LINEAR)
+        interpolation = cv2.INTER_AREA if factor < 1 else cv2.INTER_LINEAR
+        if stream.kind == 'rt_lens_instance':
+            interpolation = cv2.INTER_NEAREST
+        resized = cv2.resize(value, fit, interpolation=interpolation)
         image.paste(Image.fromarray(resized), ((w-fit[0])//2, (h-fit[1])//2))
     text(draw, x, y-30, title, 21, WHITE, 'bold')
     text(draw, x+w, y-25, tag, 15, MUTED, 'mono', 'rt')

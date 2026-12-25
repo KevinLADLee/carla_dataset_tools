@@ -8,9 +8,9 @@
 
 Data collection and labeling tools for [CARLA Simulator](https://carla.org/). This toolkit provides an efficient pipeline for generating high-quality autonomous driving datasets with support for multiple sensor types and standard dataset formats.
 
-This branch targets **CARLA 1.0**. The 13 shipped profiles span four maps. Live tests validate 15 sensor types, including fisheye RGB, HSS LiDAR and DVS. [Acceptance criteria and commands](TODO.md)
+This branch targets **CARLA 1.0**. The 13 shipped profiles span four maps. Live tests validate 17 sensor types, including [ray-traced fisheye RGB, distance and instance cameras](docs/RT_LENS.md), HSS LiDAR and DVS. [Acceptance criteria and commands](TODO.md) · [Lossless RT distance storage and benchmarks](docs/RT_DISTANCE_STORAGE.md)
 
-Run `.venv/bin/python tests/smoke_all_sensors.py` to start a dedicated local server, capture all 15 supported sensor types together for one simulated second and verify every frame. The command emits a JSON report. [Setup and offline replay](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
+Run `.venv/bin/python tests/smoke_all_sensors.py` to start a dedicated local server, capture all 17 supported sensor types together for one simulated second and verify every frame. The command emits a JSON report. [Setup and offline replay](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
 
 Vehicle poses and world labels use right-handed coordinates. Camera poses use optical axes (right, down, forward), including new DVS recordings. Route files and the RSU's `infrastructure_metadata.json` use native CARLA coordinates. [Coordinate checks and existing recordings](docs/CARLA_1_0_REVIEW.md)
 

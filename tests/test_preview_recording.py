@@ -8,7 +8,9 @@ import unittest
 import cv2
 import numpy as np
 
-from tools.preview_recording import Recording, render
+from config.sensor_catalog import RT_DISTANCE, RT_DISTANCE_FORMAT
+from core.rt_distance import write_distance
+from tools.preview_recording import Recording, layout, render
 
 
 class PreviewTests(unittest.TestCase):
@@ -65,3 +67,47 @@ class PreviewTests(unittest.TestCase):
         path.write_text(path.read_text().replace('23,2.1', '23,2.3'))
         with self.assertRaisesRegex(ValueError, 'misaligned.*frame 23'):
             Recording(self.root).read(1)
+
+    def test_compressed_distance_preview_checks_digest_and_masks_sky(self):
+        self.manifest['sensors'] = {'stand/distance': dict(type=RT_DISTANCE, parent='stand')}
+        (self.root / 'dataset_info.json').write_text(json.dumps(self.manifest))
+        folder = self.rig / 'distance'
+        folder.mkdir()
+        metadata = dict(camera_info=dict(height=1, width=3), data_format=RT_DISTANCE_FORMAT)
+        (folder / 'sensor_metadata.json').write_text(json.dumps(metadata))
+        distances = np.array([[5., 120., 100000.]], np.float32)
+        digest = write_distance(folder / '0000000021.zst', distances)
+        index = self.rig / 'sensor_index.csv'
+        index.write_text('frame,timestamp,distance_file,distance_raw_sha256\n'
+                         f'21,2.0,0000000021.zst,{digest}\n')
+        images, _ = Recording(self.root).read(0)
+        expected = layout.distance_rgb(distances)
+        expected[0, 2] = layout.BG
+        np.testing.assert_array_equal(images[0], expected)
+        index.write_text(index.read_text().replace(digest, '0' * 64))
+        with self.assertRaisesRegex(ValueError, 'distance, frame 21.*SHA-256'):
+            Recording(self.root).read(0)
+
+    def test_rt_distance_and_instance_use_full_ids_and_mask_sky(self):
+        for name in ('distance', 'instance'):
+            self.manifest['sensors'][name] = {'type': f'sensor.camera.rt_lens_{name}', 'parent': 'stand'}
+            folder = self.rig / name
+            folder.mkdir()
+            (folder / 'sensor_metadata.json').write_text(json.dumps({'camera_info': {'height': 1, 'width': 3}}))
+        (self.root / 'dataset_info.json').write_text(json.dumps(self.manifest))
+        (self.rig / 'sensor_index.csv').write_text('frame,timestamp,distance_file,instance_file\n'
+                                                   '21,2.0,0000000021.npy,0000000021.png\n')
+        path = self.rig / 'distance/0000000021.npy'
+        np.save(path, np.array([[5, 120, 100000]], np.float32))
+        pixels = np.array([[[1, 8, 14, 255], [2, 8, 14, 255], [255, 255, 11, 255]]], np.uint8)
+        self.assertTrue(cv2.imwrite(str(self.rig / 'instance/0000000021.png'), pixels))
+        run = Recording(self.root, primary='distance', secondary='instance')
+        values, _ = run.read(0)
+        for image in values:
+            self.assertEqual(image.shape, (1, 3, 3))
+            self.assertEqual(image.dtype, np.uint8)
+            self.assertEqual(len(np.unique(image[0], axis=0)), 3)
+            np.testing.assert_array_equal(image[0, 2], layout.BG)
+        np.save(path, np.zeros((1, 3), np.float64))
+        with self.assertRaisesRegex(ValueError, 'distance, frame 21.*float32'):
+            run.read(0)

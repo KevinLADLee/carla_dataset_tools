@@ -10,3 +10,4 @@ plyfile
 pillow>=10.1
 imageio-ffmpeg>=0.5,<1
 psutil>=5.9
+zstandard>=0.22,<1

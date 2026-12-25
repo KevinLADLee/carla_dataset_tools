@@ -7,9 +7,11 @@ import numpy as np
 import transforms3d
 import math
 
-from recorder.sensor import Sensor
+from config.sensor_catalog import RT_DISTANCE_FORMAT, RT_INSTANCE_FORMAT
 from core.geometry import Transform, Rotation
+from core.rt_distance import write_distance
 from recorder.carla_transform import carla_transform_to_transform
+from recorder.sensor import Sensor
 
 # Camera constants
 CARLA_IMAGE_CHANNELS = 4  # BGRA format: Blue, Green, Red, Alpha
@@ -139,7 +141,16 @@ class RgbCamera(CameraBase):
         super().__init__(uid, name, base_save_dir, parent, carla_actor, color_converter)
 
 
-class RayTracedLensCamera(RgbCamera):
+class RayTracedLensCamera(CameraBase):
+    """Shared optical calibration for RGB, metric ray distance and instance images."""
+    data_format = None
+
+    def save_camera_info(self, save_dir):
+        extra = {'pose_axes': 'x_right_y_down_z_forward'}
+        if self.data_format is not None:
+            extra['data_format'] = self.data_format
+        super().save_camera_info(save_dir, extra)
+
     def get_camera_info(self):
         attrs = self.carla_actor.attributes
         width, height = int(attrs['image_size_x']), int(attrs['image_size_y'])
@@ -160,6 +171,27 @@ class RayTracedLensCamera(RgbCamera):
         else:
             info['intrinsics_source'] = 'fov'
         return info
+
+
+class RayTracedLensDistanceCamera(RayTracedLensCamera):
+    """Preserve the native float32 distance in metres, including sky misses."""
+    data_format = RT_DISTANCE_FORMAT
+
+    def save_to_disk_impl(self, save_dir, sensor_data):
+        distance = np.frombuffer(sensor_data.raw_data, dtype=np.float32).reshape(
+            sensor_data.height, sensor_data.width)
+        filename = f"{sensor_data.frame:010d}.{self.data_format['file_format']}"
+        digest = write_distance(Path(save_dir) / filename, distance)
+        result = {'success': True, 'file': filename, 'raw_sha256': digest}
+        if self.is_first_frame():
+            self.save_camera_info(save_dir)
+            result['camera_info'] = self.get_camera_info()
+        return result
+
+
+class RayTracedLensInstanceCamera(RayTracedLensCamera):
+    """Store unmodified BGRA channels with the same lens model as the paired RGB."""
+    data_format = RT_INSTANCE_FORMAT
 
 
 class SemanticSegmentationCamera(CameraBase):

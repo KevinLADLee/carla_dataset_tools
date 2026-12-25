@@ -19,9 +19,12 @@ from plyfile import PlyData
 ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
+from config.sensor_catalog import RT_DISTANCE_FORMAT, RT_INSTANCE_FORMAT
 from core.instances import instance_ids
 from core.publication import discover_recordings
 from core.recording_index import at_frame, committed_limit, indexed, inside, table
+from core.rt_distance import read_indexed_distance
+from core.verification.cameras import depth_metres, read_instance
 
 if __package__:
     from . import _preview_layout as layout
@@ -34,7 +37,8 @@ else:
     from _crossing_preview import CrossingReplay
     from _surround_ipm import SurroundIPM, optical_pose
 
-PRIORITY = ('rt_lens', 'rgb', 'hss_lidar', 'ray_cast', 'ray_cast_semantic', 'semantic_segmentation',
+PRIORITY = ('rt_lens', 'rgb', 'hss_lidar', 'ray_cast', 'ray_cast_semantic',
+            'rt_lens_distance', 'rt_lens_instance', 'semantic_segmentation',
             'instance_segmentation', 'depth', 'radar', 'optical_flow', 'dvs', 'imu', 'gnss', 'v2x', 'v2x_custom')
 SPATIAL = {'hss_lidar', 'ray_cast', 'ray_cast_semantic', 'radar'}
 
@@ -82,19 +86,26 @@ class Stream:
         if self.kind == 'optical_flow' and index.get(self.name + '_raw_file'):
             flow = np.load(observation('_raw_file'), allow_pickle=False)
             return layout.flow_rgb(flow)
+        if self.kind in ('rt_lens_distance', 'rt_lens_instance'):
+            info = self.metadata['camera_info']
+            h, w = info['height'], info['width']
+            if self.kind == 'rt_lens_distance':
+                metres = read_indexed_distance(path, h, w, index.get(self.name + '_raw_sha256'))
+                sky = metres == RT_DISTANCE_FORMAT['miss_value']
+                image = layout.distance_rgb(metres)
+            else:
+                tags, ids = read_instance(path, h, w)
+                sky = (tags == RT_INSTANCE_FORMAT['miss_class']) & (ids == RT_INSTANCE_FORMAT['miss_instance'])
+                image = layout.instance_rgb(tags, ids)
+            image[sky] = layout.BG
+            return image
         image = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
         if image is None:
             raise ValueError(f'Could not decode {path}')
         if self.kind == 'depth':
-            b, g, r = (image[:, :, k].astype(np.float32) for k in range(3))
-            metres = (r + 256 * g + 65536 * b) * (1000 / 16777215)
-            return cv2.cvtColor(cv2.applyColorMap(np.uint8(255 * np.clip(np.log1p(metres) / np.log(101), 0, 1)),
-                                                  cv2.COLORMAP_MAGMA), cv2.COLOR_BGR2RGB)
+            return layout.distance_rgb(depth_metres(image))
         if self.kind == 'instance_segmentation':
-            ids = instance_ids(image).astype(np.uint32)
-            hue = ((ids * 61 + image[:, :, 2].astype(np.uint32) * 19) % 180).astype(np.uint8)
-            return cv2.cvtColor(np.stack([hue, np.full_like(hue, 170), np.full_like(hue, 215)], axis=-1),
-                                cv2.COLOR_HSV2RGB)
+            return layout.instance_rgb(image[:, :, 2], instance_ids(image))
         if self.kind == 'optical_flow':
             hi = image[:, :, ::2].astype(np.uint16)
             return layout.flow_rgb(((hi << 8) | image[:, :, 1::2]).astype(np.float32) * (4 / 65535) - 2)
