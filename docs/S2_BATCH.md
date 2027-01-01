@@ -6,33 +6,24 @@ Run ordered jobs on one dedicated CARLA 1.0 world and publish one verified take 
 
 ## Run and resume
 
-Start in the repository root. Use an empty batch directory. Reserve four consecutive ports to launch a server per attempt. This example submits two self-contained requests.
+Free ports 3650–3653 and run this from the repository root. It records half a second each in sunny Town01 and rainy Town02 at night, then verifies both jobs offline.
 
 ```sh
-mkdir -p raw_data
-work=$(mktemp -d "$PWD/raw_data/queue-XXXXXXXX")
-.venv/bin/python tools/config_capture.py "$work/day.yaml" --from-config config/examples/long_capture.yaml --duration 0.5 --map Town01_Opt --weather ClearNoon
-.venv/bin/python tools/config_capture.py "$work/night.yaml" --from-config config/examples/long_capture.yaml --duration 0.5 --map Town02_Opt --weather HardRainNight
-batch="$work/batch"
-.venv/bin/python tools/capture_batch.py "$batch" "$work/day.yaml" "$work/night.yaml" --port 3650 --launch-server --max-attempts 2
+bash docs/examples/batch_demo.sh serial
 ```
 
-To reuse one [dedicated Epic server](../AGENTS.md), replace `--port 3650 --launch-server` with `--host 127.0.0.1 --port 2000`. Each request reloads the map, weather and actors, then restores the world. Per-user locks cover the batch, RPC and Traffic Manager ports (external 8000, managed RPC + 3). Isolate other users, remote clients and direct recorders yourself.
+The [script](examples/batch_demo.sh) creates a fresh directory under `raw_data/` containing `day.yaml`, `night.yaml` and `batch/`. Look for exit 0, `batch/batch_acceptance.json` and `"passed": true`. Each invocation starts a new batch.
 
-Check progress from another shell, resume after the lock clears (wait up to 180 s here), then verify offline. Require exit 0, a published manifest and independent `passed=true`.
+For the **same batch**, copy the commands printed before recording. Use `--status` in another terminal to check progress, `--wait-lock 180` after interruption to resume and `--batch --workers 2` to repeat verification.
 
-```sh
-.venv/bin/python tools/capture_batch.py "$batch" --status
-.venv/bin/python tools/capture_batch.py "$batch" --wait-lock 180
-.venv/bin/python tools/verify_recording.py "$batch" --batch --workers 2
-```
+By default, each attempt starts and stops a dedicated server. Append `--external` to reuse a [dedicated Epic server](../AGENTS.md) on localhost port 2000. Each request reloads the map, weather and actors, then restores the world. Per-user locks cover the batch, RPC and Traffic Manager ports (external 8000, managed RPC + 3). Isolate other users, remote clients and direct recorders yourself.
 
 ### Before a job starts
 
-- Validate all requests offline. Freeze `route.from_file` dependencies first. Order defines job IDs, so identical YAML may appear twice. Until the initialization journal exists, resubmit inputs after interruption. Thereafter the directory suffices. Resubmitted bytes and order must match.
+- Validate all requests offline. Freeze `route.from_file` dependencies first. The [example](../config/profiles/route_example.yaml) already uses inline waypoints. Substitute your own source and choose a new output path. Order defines job IDs, so identical YAML may appear twice. Until the initialization journal exists, resubmit inputs after interruption. Thereafter the directory suffices. Resubmitted bytes and order must match.
 
 ```sh
-.venv/bin/python tools/config_capture.py frozen.yaml --from-config original.yaml
+uv run tools/config_capture.py raw_data/frozen.yaml --from-config config/profiles/route_example.yaml
 ```
 
 - The journal persists until the first state write. Resume inherits server address, launch mode and space limits unless overridden. `--max-attempts` includes the first run and stays fixed (default 2). `--retry-delay` defaults to 2 s.
@@ -67,12 +58,12 @@ Jobs move from `pending` to `running`, optionally through `retrying`, then `comp
 
 ## Live acceptance · 2026-12-16
 
-Use a fresh path and free ports 3650–3653 and 8000. The test starts and stops a dedicated server with visibility corrections. Only the test injects failures. Add `--per-cell 2` for eight jobs.
+Use a fresh path and free ports 3650–3653 and 8000. The test starts and stops a dedicated server with visibility corrections. Only the test injects failures. The first command runs 100 jobs by default. Add `--per-cell 2` for eight. Run the next two checks only after it succeeds.
 
 ```sh
-.venv/bin/python tests/smoke_capture_batch.py raw_data/audits/s2_replay --port 3650
-.venv/bin/python tools/verify_recording.py raw_data/audits/s2_replay/batch --batch
-.venv/bin/python tests/test_sensor_data_format.py --data-dir raw_data/audits/s2_replay/batch
+uv run tests/smoke_capture_batch.py raw_data/s2-check --port 3650
+uv run tools/verify_recording.py raw_data/s2-check/batch --batch
+uv run tests/test_sensor_data_format.py --data-dir raw_data/s2-check/batch
 ```
 
 RTX 4090, Linux, matching CARLA 1.0 wheel. Each [job](../config/examples/long_capture.yaml) captured one vehicle, 320 × 240 RGB and 16-channel LiDAR for 10 ticks at 20 Hz, committing every two groups. Each cell repeated one request (96 distinct hashes).

@@ -4,16 +4,13 @@
 
 ## Repeat the test
 
-Use Linux, CARLA 1.0 and its matching wheel. This [profile](../config/examples/long_capture.yaml) runs Town01_Opt offscreen at Epic quality with seed 17. Traffic Manager drives one ego vehicle with front RGB (320 × 240) and rotating LiDAR (16 channels, 100,000 points/s, 20 Hz). From the repository root, reserve ports 3470–3473 for a dedicated server and use a new directory.
+From the repository root on Linux, use CARLA 1.0 with the matching wheel. Free ports 3470–3473 and allow room for a simulated hour (11.49 GiB in the run below).
 
 ```sh
-mkdir -p raw_data
-audit=$(mktemp -d "$PWD/raw_data/s1-XXXXXXXX")
-.venv/bin/python tools/capture_metrics.py --output "$audit/metrics.json" --data-dir "$audit/takes" \
-  -- .venv/bin/python -u data_recorder.py --port 3470 --launch-server \
-  --config config/examples/long_capture.yaml --output-root "$audit/takes" >"$audit/recording.log" 2>&1
-.venv/bin/python tests/validate_long_capture.py "$audit"/takes/record_*
+bash docs/examples/long_capture.sh record
 ```
+
+The [script](examples/long_capture.sh) starts a dedicated server, records, then checks all 72,000 groups. Find `recording.log`, `metrics.json` and `takes/` in the new directory printed under `raw_data/`. The [profile](../config/examples/long_capture.yaml) uses Town01_Opt, Epic offscreen and seed 17. Traffic Manager drives one vehicle with front RGB (320 × 240) and rotating LiDAR (16 channels, 100,000 points/s, 20 Hz).
 
 ## Acceptance and results · 2026-12-15
 
@@ -36,23 +33,28 @@ audit=$(mktemp -d "$PWD/raw_data/s1-XXXXXXXX")
 
 Every `recording.index_segment_frames` complete groups (default 200), the recorder appends and syncs three CSV levels. It atomically replaces `dataset_info.json` with the segment number, last frame and each index's committed byte count and cumulative SHA-256. Hashes cover indexes only. Decode payloads separately.
 
-1. Inspect read-only first. Mark only a stopped recorder's `running` manifest. Recovery rejects locked or complete recordings and corrupt indexes and marks the take `partial` (`failed` if empty).
+1. Run the read-only check. When prompted, paste the stopped recording’s directory containing `dataset_info.json`.
 
 ```sh
-.venv/bin/python tools/recover_recording.py "$audit"/takes/record_*
-# Run only after the recorder exits and only if the manifest still says running.
-.venv/bin/python tools/recover_recording.py "$audit"/takes/record_* --mark-interrupted
+bash docs/examples/long_capture.sh inspect
 ```
+
+Only if the recorder has exited and the report still shows `running`, append `--mark-interrupted` to the printed `uv run` command. It marks the take `partial` (`failed` if empty) and rejects locked or complete recordings and corrupt indexes.
 
 2. Open the verified prefix with [RecordingReader](RECORDING_READER.md) and `allow_partial=True`. Labels and playback also ignore the untouched tail. Recapture in a new directory. Recovery cannot resume world state. Host power loss remains untested.
 
 ## Fault tests
 
-Free port 8000 and the server ports. Each case signals only its own subprocesses.
+Run the offline checks first.
 
 ```sh
-.venv/bin/python -m unittest tests.test_index_checkpoint tests.test_recording_reader tests.test_capture_barrier
-.venv/bin/python tests/smoke_capture_recovery.py "$audit/faults" --port 3470
+uv run -m unittest tests.test_index_checkpoint tests.test_recording_reader tests.test_capture_barrier
+```
+
+For live recovery, free ports 3470–3473 and 8000. Use a new output path on each run. Each case signals only its own subprocesses.
+
+```sh
+uv run tests/smoke_capture_recovery.py raw_data/s1-faults --port 3470
 ```
 
 - [Preflight](#evidence-1) committed 601 groups (8480–9080) as 200 + 200 + 200 + 1. Removing RGB or LiDAR at 8680 identified the frame and sensor. Both neighbors remained readable. A 50 ms pose shift, swapped images and truncated master index all failed.

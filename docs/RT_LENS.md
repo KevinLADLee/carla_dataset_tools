@@ -21,11 +21,13 @@ Choose streams individually. Copy the [six-view](../config/examples/town10hd_rt_
 
 Use 1 spp for geometry without denoising or RGB effects. Give the [reader](../core/rt_lens.py) explicit names. It checks calibration, poses, files and timing. Share `frame_groups()` across views. Use false color only for preview.
 
+Run this in a notebook or script at the repository root. When prompted, paste the trusted [recording directory](#reproduce) containing `dataset_info.json`.
+
 ```python
 from core.recording_reader import RecordingReader
 from core.rt_lens import RTLens
 
-run = RecordingReader(recording_directory)
+run = RecordingReader(input("RT recording directory: ").strip())
 ego = "ego_vehicle"
 lens = RTLens(run, ego, "fisheye_front", "distance_front", "instance_front")
 print(lens.camera_info)
@@ -36,22 +38,26 @@ for frame in run.frames(ego, lens.names, world=False):
 
 ## Reproduce
 
-Follow [setup](../AGENTS.md). Use a fresh directory and four free consecutive ports per server, one at a time. For just the 19-stream recording and preview, set `RUN` to the resulting recording path.
+After [setup](USER_GUIDE.md#installation), run from the repository root with a ray-tracing GPU and ports 3470–3473 free. The [example](examples/scene.sh) records 19 streams, verifies all 60 frame groups and renders front distance and instance images side by side.
 
 ```sh
-.venv/bin/python data_recorder.py --config config/examples/town10hd_rt_lens.yaml --launch-server
-.venv/bin/python tools/preview_recording.py "$RUN" --primary distance_front --secondary instance_front
+bash docs/examples/scene.sh lens
 ```
+
+Open `preview.mp4` in the printed directory. The full regression below runs on ports 3710–3713, then 3720–3723. Run one command at a time and choose new output names when repeating.
 
 The [A/B test](../tests/smoke_rt_lens.py) supports separate `--stage capture` and `--stage audit` on trusted archives with the same code and config. Check request hash, inventory and frames in `verified.json`. The [static test](../tests/smoke_rt_reference.py) uses the production writer. See [all-sensor checks](SENSOR_ACCEPTANCE.md#one-second-regression-for-all-supported-sensors).
 
 ```sh
-set -e
-py=.venv/bin/python
-out="raw_data/rt-lens-$(date +%Y%m%d-%H%M%S)"
-"$py" tests/smoke_rt_lens.py "$out" --port 3710
-"$py" tests/smoke_rt_reference.py "$out/reference" --port 3720
-"$py" tests/smoke_all_sensors.py --port 3710 --output "$out/all"
+uv run tests/smoke_rt_lens.py raw_data/lens-ab
+```
+
+```sh
+uv run tests/smoke_rt_reference.py raw_data/lens-reference
+```
+
+```sh
+uv run tests/smoke_all_sensors.py --port 3710
 ```
 
 ## Town10HD results

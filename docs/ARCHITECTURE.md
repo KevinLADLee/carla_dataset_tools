@@ -44,7 +44,13 @@ flowchart LR
 
 ## Single captures and scene control
 
-Run at the repository root with dedicated ports. Omit `launch_server` for an existing server.
+From the repository root, run the [three-frame example](examples/scene.sh) with a ray-tracing GPU and ports 3470–3473 free.
+
+```sh
+bash docs/examples/scene.sh config/profiles/fisheye_hss.yaml
+```
+
+The Python equivalent uses ports 3670–3673. Omit `launch_server` for an existing dedicated server.
 
 ```python
 from pathlib import Path
@@ -60,6 +66,7 @@ directory = DataRecorder(options).record(request)
 report = verify_recording(directory, source)
 if not report["passed"]:
     raise RuntimeError(report["error"])
+print(directory, report["verified_frame_groups"])
 ```
 
 Keep requests read-only. For a named request, pass `profile="simple"` at load and omit `source` at verification. Legacy `start_record` still works.
@@ -74,15 +81,16 @@ Only the main thread temporarily handles SIGINT/SIGTERM and restores handlers. [
 
 ## Submit and resume batches directly
 
-Start with an empty directory, self-contained YAML and two running dedicated servers. For serial runs replace `ports` with `port=3670`.
+The [parallel demo](S2_PARALLEL.md#usage) prepares two short requests automatically. The Python example uses two bundled files and needs a ray-tracing GPU. Start with an empty output directory. Reserve ports 3670–3673 and 3680–3683 for two managed servers. To run serially, replace `ports` with `port=3670` and omit `start_interval`.
 
 ```python
 from batch import BatchOptions, batch_status, run_batch
 from core.verification import verify_batch
 
 root = "raw_data/demo_batch"
-options = BatchOptions(ports=(3670, 3680), start_interval=4)
-code = run_batch(root, ["day.yaml", "night.yaml"], options=options)
+inputs = ["config/examples/capture.yaml", "config/profiles/fisheye_hss.yaml"]
+options = BatchOptions(ports=(3670, 3680), launch_server="capture", start_interval=4)
+code = run_batch(root, inputs, options=options)
 print(code, batch_status(root)["counts"])
 if code == 0:
     print(verify_batch(root)["passed"])
@@ -91,8 +99,10 @@ if code == 0:
 To resume, reuse the original pool, omit inputs and allow 180 s for locks.
 
 ```python
-options = BatchOptions(wait_lock=180)
-code = run_batch(root, options=options)
+from batch import BatchOptions, run_batch
+
+code = run_batch("raw_data/demo_batch", options=BatchOptions(wait_lock=180))
+print(code)
 ```
 
 `command_factory(config, options)` may wrap `options.command(config)`. Preserve request, output, ports, attempt ID and manifest. Only CLI defaults to `handle_signals=True` and drains running jobs before pausing.
@@ -117,7 +127,7 @@ Initialization, lock or plan errors raise exceptions. Return 0 only on completio
 4. Set [criteria](SENSOR_ACCEPTANCE.md), run the architecture tests and capture live with negative controls.
 
 ```sh
-.venv/bin/python -m unittest tests.test_architecture
+uv run -m unittest tests.test_architecture
 ```
 
 ## Offline deployment

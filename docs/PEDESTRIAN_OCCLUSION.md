@@ -4,13 +4,13 @@
 
 ## Scene and rerun instructions
 
-Start Town10HD_Opt offscreen with [blocking GPU readback](https://carla-ue5.readthedocs.io/en/latest/core_rt_lens/) and one ticking client. Run at the repository root and substitute the recorded directory.
+After [setup](USER_GUIDE.md#installation), run from the repository root with a ray-tracing GPU and ports 3470–3473 free.
 
 ```sh
-.venv/bin/python data_recorder.py --profile pedestrian_occlusion
-.venv/bin/python tests/validate_occlusion_recording.py raw_data/record_YYYY_MMDD_HHMM
-.venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --occlusion --full
+bash docs/examples/scene.sh occlusion
 ```
+
+The [example](examples/scene.sh) starts a dedicated offscreen server with [blocking GPU readback](https://carla-ue5.readthedocs.io/en/latest/core_rt_lens/). It verifies 480 frame groups and checks occlusions before rendering `occlusion_preview.mp4`. Keep other clients off this server.
 
 - [Traffic](https://carla-ue5.readthedocs.io/en/latest/core_actors/) includes a parked van, two named moving vehicles with status logs and two extra spawns. Traffic Manager targets 8 km/h (`tm_speed_kmh`). Check actual speed in vehicle status. Two controlled pedestrians start on the same side at different points and speeds. Identify them by actor ID even with shared blueprints.
 - [Sensors](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/) pair six 640 × 480 Kannala–Brandt fisheyes at 64 samples/pixel with 1200 × 900 pinhole instance cameras (125° horizontal). HSS logs raw PLY and pose per frame.

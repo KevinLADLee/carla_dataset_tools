@@ -4,13 +4,13 @@
 
 ## 场景与复跑
 
-Town10HD_Opt 离屏[阻塞回读](https://carla-ue5.readthedocs.io/en/latest/core_rt_lens/)，单客户端推进。仓库根目录替换路径复跑。
+按[安装指南](USER_GUIDE_CN.md#安装)准备好光追显卡，确认端口 3470–3473 空闲，在仓库根目录运行。
 
 ```sh
-.venv/bin/python data_recorder.py --profile pedestrian_occlusion
-.venv/bin/python tests/validate_occlusion_recording.py raw_data/record_YYYY_MMDD_HHMM
-.venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --occlusion --full
+bash docs/examples/scene.sh occlusion
 ```
+
+[示例](examples/scene.sh)自动启停独立离屏服务，启用[阻塞回读](https://carla-ue5.readthedocs.io/en/latest/core_rt_lens/)。验证 480 个帧组并检查遮挡后，生成 `occlusion_preview.mp4`。请勿让其他客户端接入。
 
 - [交通](https://carla-ue5.readthedocs.io/en/latest/core_actors/)含停靠厢车、两辆具名行驶车和两辆背景车。Traffic Manager 目标 8 km/h（`tm_speed_kmh`），实速查各车状态表。两名受控行人同侧异点异速出发，同蓝图按 ID 区分。
 - [六机位](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/)各含 640×480 Kannala–Brandt 鱼眼（64 样本/像素）和 1200×900 针孔实例相机（水平125°）。HSS 逐帧存 PLY 和位姿。

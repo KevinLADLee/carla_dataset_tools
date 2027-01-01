@@ -29,18 +29,13 @@ traffic_lights: {red_time: 3.0, green_time: 15.0, yellow_time: 1.0, record_state
 
 ## 复跑与核验
 
-根目录留连续四端口。[S2](S2_BATCH_CN.md)同配置。
+[安装](USER_GUIDE_CN.md#安装)后，准备光追显卡，预留端口 3690–3693，在仓库根目录运行。
 
 ```sh
-set -e
-py=.venv/bin/python
-cfg=config/examples/town10hd_flow.yaml
-"$py" tools/config_validate.py "$cfg"
-mkdir -p raw_data
-out=$(mktemp -d "$PWD/raw_data/flow-XXXXXXXX")
-"$py" data_recorder.py --config "$cfg" --output-root "$out" --port 3690 --launch-server
-"$py" tools/verify_recording.py "$out"/record_* --config "$cfg"
+bash docs/examples/traffic.sh flow
 ```
+
+[脚本](examples/traffic.sh)先检查 YAML，再启动独立服务录制 480 帧，最后按原始 YAML 验证。每次运行都会打印 `raw_data/` 下的新目录。[S2](S2_BATCH_CN.md) 也可使用同一份配置。
 
 须 `passed=true` 且 `status=complete`。中断仅核已提交组。按主索引对齐。
 

@@ -59,22 +59,13 @@ At each front reappearance, `return_02` had zero hits above 18 cm from the box f
 
 ## Repeat
 
-At repository root set `CARLA_ROOT` per [AGENTS.md](../AGENTS.md), enable GPU rendering and reserve 3670–3673, 3680–3683 and 3690–3693. Use fresh directories and the original 100-job snapshot. The fault test kills its own first server and scheduler.
+[Set up CARLA](../AGENTS.md) with GPU rendering and free ports 3670–3673, 3680–3683 and 3690–3693. Run from the repository root. Allow several hours. During the parallel fault test the harness kills its own first server and scheduler.
 
 ```sh
-set -e
-py=.venv/bin/python
-out=$(mktemp -d "$PWD/raw_data/audits/post-refactor-XXXXXXXX")
-src=raw_data/audits/s2_20261216/full/batch
-for mode in probe parallel; do
-    "$py" tests/smoke_parallel_batch.py "$mode" "$src" "$out/$mode" --port 3670
-    "$py" tests/validate_parallel_batch.py "$out/$mode"
-done
-"$py" tools/town10hd_batch.py "$out/town" --port 3690 --reappearance --stage capture
-"$py" tools/town10hd_batch.py "$out/town" --port 3690 --reappearance --stage audit
-"$py" tools/verify_recording.py "$out/town" --batch --workers 3
-"$py" tests/check_reappearance_faults.py "$out"/town/west_avenue/record_*
+bash docs/examples/parallel_checks.sh post-refactor
 ```
+
+The [script](examples/parallel_checks.sh) freezes 100 [S2 requests](S2_PARALLEL.md#repeat-the-comparison) locally. For an exact replay, append the trusted original batch directory. The script runs the probe and parallel checks before starting the three Town10HD routes. It audits those recordings, verifies the published batch using three workers and tests reappearance faults on the west route. Find `probe/`, `parallel/` and `town/` in the new directory printed under `raw_data/`.
 
 Separate local checks and outputs stay outside Git. [World tracks](#evidence-24) · [Faults](#evidence-25) · [Active jobs](#evidence-26) · [Summary](#evidence-27)
 

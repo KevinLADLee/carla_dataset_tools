@@ -37,42 +37,59 @@ Decimal MB, ratio NPY/candidate. Median throughput uses raw MiB from encode thro
 
 Each [file](../core/rt_distance.py) (e.g. `0000009303.zst`) holds one checksummed Zstd frame. Decompression gives NPY v1 uint8 planes (4,H,W), least significant first. Treat float32 bits as little-endian uint32. Keep each row's first value, subtract the left neighbor elsewhere, then reverse by prefix sums modulo 2³². Preserve signed zero, subnormals and 100000 m misses. No prediction in floating point, quantization or interframe dependency.
 
+Use a notebook or script at the repository root. Paste the [19-stream recording directory](RT_LENS.md#reproduce) at the prompt to decode its 31st frame.
+
 ```python
 from core.recording_reader import RecordingReader
 from core.rt_distance import read_indexed_distance
 
-run = RecordingReader(recording_directory)
+run = RecordingReader(input("RT recording directory: ").strip())
 ego, name = "ego_vehicle", "distance_front"
 info = run.calibration(ego, name)["camera_info"]
 sample = run.read(run.first_frame + 30, ego, [name], world=False)
 obs = sample.observations[name]
 metres = read_indexed_distance(obs.path, info["height"], info["width"], obs.raw_sha256)
+print(metres.shape, metres.dtype)
 ```
 
 [Joint reads](RT_LENS.md#configuration-and-data-access) and previews compare `<sensor>_raw_sha256` against contiguous callback bytes without headers. Batch file hashes remain independent. Without the index, `read_distance(path, height, width)` misses valid same-size swaps.
 
 ## Reproduce
 
-Use [CARLA 1.0](../AGENTS.md), new outputs, an available core and four free consecutive ports. Only the [benchmark](../tests/benchmark_rt_distance.py) requires LZ4 and six legacy NPY streams for 60 frames. The [live test](../tests/smoke_rt_storage.py) computes NPY bytes independently. Split `--stage capture` and `--stage audit` on the same path if needed.
-
-Check the original configuration before reproducing the run.
+**Live check.** After [setup](USER_GUIDE.md#installation), use a ray-tracing GPU with ports 3740–3743 and 3750–3753 free. Run each command separately from the repository root, choosing new output names for repeats.
 
 ```sh
-printf '%s  %s\n' dd04cfcd7be06c507120b9ff22f34fd0e63a82239476baa4dbe8444e696806bf \
-    config/examples/town10hd_rt_lens.yaml | sha256sum -c -
+uv run tests/smoke_rt_storage.py raw_data/rt-storage
+```
+
+The [test](../tests/smoke_rt_storage.py) computes the NPY size independently. Check `raw_data/rt-storage/report.json`. You can split `--stage capture` and `--stage audit` on the same path. Run the sensor and static checks next.
+
+```sh
+uv run tests/smoke_all_sensors.py --port 3740
 ```
 
 ```sh
-set -e
-uv pip install --python .venv/bin/python 'zstandard>=0.22,<1' 'lz4>=4.3,<5'
-py=.venv/bin/python
-old=raw_data/audits/rt_lens_20261222/comparison/triplets/takes/record_2026_1222_1436
-out="raw_data/rt-distance-$(date +%Y%m%d-%H%M%S)"
-taskset -c 4 "$py" tests/benchmark_rt_distance.py "$old" "$out/benchmark"
-taskset -c 4 "$py" tests/benchmark_rt_distance.py "$old" "$out/indexed" --indexed
-"$py" tests/smoke_rt_storage.py "$out/town10" --port 3740
-"$py" tests/smoke_all_sensors.py --output "$out/all" --port 3740
-"$py" tests/smoke_rt_reference.py "$out/reference" --port 3750
+uv run tests/smoke_rt_reference.py raw_data/rt-reference --port 3750
+```
+
+**Optional legacy benchmark.** The [benchmark](../tests/benchmark_rt_distance.py) needs a trusted original NPY recording with six 640 × 480 distance streams and 60 frames. Use its directory in place of `raw_data/legacy`. The live test produces ZST. Use an available CPU in place of core 4 if needed.
+
+```sh
+uv pip install 'lz4>=4.3,<5'
+```
+
+```sh
+taskset -c 4 uv run tests/benchmark_rt_distance.py raw_data/legacy raw_data/codecs
+```
+
+```sh
+taskset -c 4 uv run tests/benchmark_rt_distance.py raw_data/legacy raw_data/indexed --indexed
+```
+
+For comparison with the original experiment, check that the following prints `dd04cfcd7be06c507120b9ff22f34fd0e63a82239476baa4dbe8444e696806bf`.
+
+```sh
+sha256sum config/examples/town10hd_rt_lens.yaml
 ```
 
 ## Live results, 2026-12-25

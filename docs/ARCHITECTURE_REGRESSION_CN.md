@@ -46,16 +46,19 @@ Linux CARLA 1.0、CPython 3.12。保持命令、退出码、格式、物理、�
 
 ## 复跑
 
-独占服务跑[基础测试](../TODO.md)（`tests/smoke_recording.py`、`tests/smoke_sensor_profiles.py`）、[光流](CONTROLLED_MOTION_CN.md)及[双灯](YOLO_TRAFFIC_LIGHTS_CN.md)后停服。托管批次预留 3670–3673、3680–3683 和 8000。`original` 指向本地 100 项计划。
+先在仓库根目录运行离线测试。
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
-out=$(mktemp -d "$PWD/raw_data/architecture-XXXXXXXX")
-original=raw_data/audits/s2_parallel_20261218/single/batch
-.venv/bin/python tests/smoke_capture_batch.py "$out/serial" --per-cell 2 --port 3670
-.venv/bin/python tests/smoke_parallel_batch.py probe "$original" "$out/parallel" --port 3670
-.venv/bin/python tests/validate_parallel_batch.py "$out/parallel"
+uv run -m unittest discover -s tests
 ```
+
+用独占服务运行[基础测试](../TODO.md)（`tests/smoke_recording.py`、`tests/smoke_sensor_profiles.py`）、[光流](CONTROLLED_MOTION_CN.md)及[双灯](YOLO_TRAFFIC_LIGHTS_CN.md)。停服后再执行下一步，预留端口 3670–3673、3680–3683 和 8000。
+
+```sh
+bash docs/examples/parallel_checks.sh architecture
+```
+
+[脚本](examples/parallel_checks.sh)先执行含超时和调度器恢复的八项串行任务，再执行八项并行预检。每次在 `raw_data/` 下新建目录并在本地冻结 [S2 请求](S2_PARALLEL_CN.md#复跑对照)。若已有可信的 100 项计划，可在命令末尾追加其批次目录。结果见 `serial/result.json` 和 `probe/result.json`。
 
 ## 本地证据
 

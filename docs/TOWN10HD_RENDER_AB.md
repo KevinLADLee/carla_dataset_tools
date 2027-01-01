@@ -4,24 +4,13 @@
 
 ## Repeat the test
 
-Ensure `raw_data/` exists at the repository root. From there run production QA twice on one GPU, sequentially with fresh outputs and dedicated servers. Use the same westbound Town10HD_Opt scene, actors, route, seed, weather, Epic settings, 64 samples/pixel and blocking fisheye readback.
+After [setup](USER_GUIDE.md#installation), reserve ports 3108–3111 and run from the repository root on a ray-tracing GPU.
 
 ```bash
-audit=$(mktemp -d -p raw_data town10-render-XXXXXX)
-py=.venv/bin/python
-"$py" tests/validate_render_reappearance.py scene "$audit/scene.yaml"
-targets=(parked_target crossing_01 crossing_02 return_01 return_02 traffic_sedan traffic_suv)
-for mode in stock capture; do
-    "$py" tools/occlusion_qa.py record --config "$audit/scene.yaml" --output-root "$audit/$mode" \
-        --port 3108 --launch-server "$mode" \
-        --visibility-probes ego_vehicle/instance_front_left "${targets[@]}" \
-        --visibility-probes ego_vehicle/instance_front "${targets[@]}"
-    OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=2 "$py" tests/validate_occlusion_recording.py "$audit/$mode"/record_*
-    "$py" tests/validate_render_reappearance.py audit "$audit/$mode"/record_*
-done
-"$py" tests/check_reappearance_faults.py "$audit/capture"/record_*
-"$py" tests/compare_town_render.py "$audit/stock"/record_* "$audit/capture"/record_* "$audit/comparison.json"
+bash docs/examples/town10hd_render.sh
 ```
+
+The [script](examples/town10hd_render.sh) runs stock and corrected rendering in sequence on separate servers. Both use the same westbound Town10HD_Opt scene, actors, route, seed, weather, Epic quality, 64 samples/pixel and blocking fisheye readback. Find `comparison.json` in the new directory printed under `raw_data/`.
 
 `--launch-server` applies three corrections by default. Pass `stock` for the control. Archive the isolated `Saved/Config/Linux/Engine.ini`, launch arguments and SHA-256. Operators manage `external` servers. Batch capture freezes the rendering hash for resume.
 

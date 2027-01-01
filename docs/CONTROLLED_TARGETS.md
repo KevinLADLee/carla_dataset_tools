@@ -46,33 +46,19 @@ Both corrected runs used [all three settings](../config/rendering/visibility.ini
 
 ## Rerun
 
-Replay locally from the repository root without a server.
+**Terminal 1.** From the repository root start a dedicated Low server with ports 3060–3062 free. The launcher copies [visibility settings](../config/rendering/visibility.ini) into a new Unreal user directory so the template stays intact. Wait for the map to load.
 
 ```sh
-audit=raw_data/audits/controlled-targets-ujoaPu
-.venv/bin/python tests/smoke_color_depth.py "$audit/color-depth/take03"
-.venv/bin/python tests/smoke_vehicle_instance_occlusion.py "$audit/occlusion/take03"
-.venv/bin/python tests/smoke_vehicle_instance_occlusion.py "$audit/occlusion/take04"
-.venv/bin/python tests/smoke_v2x_range.py "$audit/v2x/record02" --inject-faults
-.venv/bin/python tests/smoke_v2x_range.py "$audit/v2x/widen37"
+bash docs/examples/targets.sh server
 ```
 
-For live occlusion, use an isolated render directory. Keep the original template because Unreal may rewrite its copy.
+**Terminal 2.** From the same root record the color and depth targets, two occlusion runs and both V2X ranges in sequence. The cameras need rendering. The 35 m check also injects faults into temporary copies.
 
 ```sh
-render_dir=$(mktemp -d)
-install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engine.ini"
-../CARLA_1.0/Carla-1.0-Linux-Shipping/CarlaUnreal.sh -RenderOffScreen -quality-level=Low -nosound -carla-rpc-port=3060 "-UserDir=$render_dir"
+bash docs/examples/targets.sh record
 ```
 
-In another shell, use fresh output paths. Reserve each listed port for a dedicated server or run sequentially on one port. Cameras require rendering. V2X can run without it.
-
-```sh
-.venv/bin/python tests/smoke_vehicle_instance_occlusion.py raw_data/repeat-occlusion --record --port 3060
-.venv/bin/python tests/smoke_color_depth.py raw_data/repeat-color-depth --record --port 3040
-.venv/bin/python tests/smoke_v2x_range.py raw_data/repeat-v2x-35 --record --inject-faults --port 3080
-.venv/bin/python tests/smoke_v2x_range.py raw_data/repeat-v2x-37 --record --widen-range --port 3080
-```
+Each invocation creates a new directory under `raw_data/` and prints its `Replay offline` command. Stop the server with Ctrl+C in terminal 1. Copy that command to recheck all five saved tests without a server.
 
 ## Local evidence
 

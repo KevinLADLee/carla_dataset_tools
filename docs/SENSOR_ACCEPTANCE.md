@@ -8,22 +8,21 @@ The recorder supports **17 of 28** Linux blueprints enumerated with the matching
 
 ## One-second regression for all supported sensors
 
-After [setup](../AGENTS.md) run from the repository root. The test starts and stops a dedicated Epic offscreen server on ports 3700–3703. Change the base with `--port`.
+After [setup](USER_GUIDE.md#installation), run from the repository root with a ray-tracing GPU. The test starts and stops an Epic offscreen server on ports 3700–3703. Change the base port with `--port`.
 
 ```sh
-.venv/bin/python tests/smoke_all_sensors.py
+uv run tests/smoke_all_sensors.py
 ```
 
 Look under `raw_data/all-sensors-*` for `capture.log`, the recording and `report.json`. Require exit 0 and `passed=true` on JSON stdout. On exit 1 inspect `error` and, when available, `failure_reason` and `last_verified_frame`.
 
-Alternatively use a new output directory and replay offline. Only replay trusted local data. The YAML must match the [fixture](../tests/fixtures/all_sensors.yaml) byte-for-byte. Use `tools/verify_recording.py` for other inputs.
+To save an offline report too, use this command instead. It makes a fresh recording, checks the original configuration and saves the replay results in `replay.json`.
 
 ```sh
-set -e
-out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
-.venv/bin/python tests/smoke_all_sensors.py --output "$out" --port 3700
-.venv/bin/python tests/smoke_all_sensors.py --verify-only "$out"/record_* > "$out/replay.json"
+bash docs/examples/sensors.sh all
 ```
+
+For existing trusted recordings, use the [offline check](USER_GUIDE.md#test-all-sensors). The YAML must match the [fixture](../tests/fixtures/all_sensors.yaml) byte for byte. For other inputs, use the [general verifier](USER_GUIDE.md#inspect-a-recording).
 
 ### Pass criteria
 
@@ -91,12 +90,27 @@ Require CLI capture, offline decoding, controlled tests and negative cases befor
 
 ## Rerun
 
-Run sequentially on a dedicated server. Replace the recording path for the final offline command. Corruption returns nonzero with frame, sensor or file and cause.
+Run the offline tests from the repository root.
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/python tests/smoke_sensor_profiles.py --port 2000
-.venv/bin/python tests/smoke_sensor_reference.py --port 2000
-.venv/bin/python data_recorder.py --config config/examples/capture.yaml --port 2000
-.venv/bin/python tests/validate_sensor_recording.py raw_data/record_YYYY_MMDD_HHMM --config config/examples/capture.yaml
+uv run -m unittest discover -s tests
+```
+
+**Terminal 1.** Reserve ports 2000–2003 and Traffic Manager port 8000. Start a dedicated server and wait for `Ready`.
+
+```sh
+uv run docs/examples/server.py
+```
+
+**Terminal 2.** Run these tests one at a time. They switch maps and need exclusive recording access. Press Ctrl+C in terminal 1 when finished.
+
+```sh
+uv run tests/smoke_sensor_profiles.py
+uv run tests/smoke_sensor_reference.py
+```
+
+After shutdown, reserve ports 3700–3703. This command starts its own server, records the [Town12 rainy night](../config/examples/capture.yaml) and checks every frame. Verification failures return nonzero and identify the frame, file or sensor and cause.
+
+```sh
+bash docs/examples/sensors.sh sample
 ```

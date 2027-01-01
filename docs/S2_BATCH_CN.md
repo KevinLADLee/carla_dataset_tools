@@ -6,33 +6,24 @@
 
 ## 运行和恢复
 
-从仓库根目录向空批次目录提交两份自包含请求。预留连续四端口供每次尝试独立启停服务。
+预留端口 3650–3653，在仓库根目录运行以下命令。示例在 Town01 晴天和 Town02 雨夜各录制半秒，然后离线核验两项任务。
 
 ```sh
-mkdir -p raw_data
-work=$(mktemp -d "$PWD/raw_data/queue-XXXXXXXX")
-.venv/bin/python tools/config_capture.py "$work/day.yaml" --from-config config/examples/long_capture.yaml --duration 0.5 --map Town01_Opt --weather ClearNoon
-.venv/bin/python tools/config_capture.py "$work/night.yaml" --from-config config/examples/long_capture.yaml --duration 0.5 --map Town02_Opt --weather HardRainNight
-batch="$work/batch"
-.venv/bin/python tools/capture_batch.py "$batch" "$work/day.yaml" "$work/night.yaml" --port 3650 --launch-server --max-attempts 2
+bash docs/examples/batch_demo.sh serial
 ```
 
-复用[独占 Epic 服务](../AGENTS.md)时把 `--port 3650 --launch-server` 换成 `--host 127.0.0.1 --port 2000`。各项重载地图、天气和主体，结束后恢复世界。批次、RPC 和 Traffic Manager 端口（外部 8000，托管 RPC + 3）按本机用户加锁。其他用户、远端和直接录制器须另行隔离。
+[脚本](examples/batch_demo.sh)每次在 `raw_data/` 下新建目录，内含 `day.yaml`、`night.yaml` 和 `batch/`。成功时命令返回 0，生成 `batch/batch_acceptance.json` 并报告 `"passed": true`。再次运行会新建批次。
 
-另开终端查进度。恢复时示例最多等锁 180 秒，最后离线核验。须调度退出 0、清单已发布且独立核验 `passed=true`。
+操作**同一批次**时，直接复制录制前打印的命令。另开终端用 `--status` 查进度，中断后用 `--wait-lock 180` 恢复，用 `--batch --workers 2` 离线复验。
 
-```sh
-.venv/bin/python tools/capture_batch.py "$batch" --status
-.venv/bin/python tools/capture_batch.py "$batch" --wait-lock 180
-.venv/bin/python tools/verify_recording.py "$batch" --batch --workers 2
-```
+默认每次尝试都单独启停服务。若在本机端口 2000 已有[独占 Epic 服务](../AGENTS.md)，可在命令末尾加 `--external` 复用。各项重载地图、天气和主体，结束后恢复世界。批次、RPC 和 Traffic Manager 端口（外部 8000，托管 RPC + 3）按本机用户加锁。其他用户、远端和直接录制器须另行隔离。
 
 ### 领取任务前
 
-- 离线校验全部请求，先内嵌 `route.from_file`。按顺序编号，允许重复。初始化日志写入前中断须重交，之后只需目录。重交时原始字节和顺序须一致。
+- 离线校验全部请求，先内嵌 `route.from_file` 指向的路线。[示例](../config/profiles/route_example.yaml)已内联路线点，可换成自己的源文件，输出须用新路径。按顺序编号，允许重复。初始化日志写入前中断须重交，之后只需目录。重交时原始字节和顺序须一致。
 
 ```sh
-.venv/bin/python tools/config_capture.py frozen.yaml --from-config original.yaml
+uv run tools/config_capture.py raw_data/frozen.yaml --from-config config/profiles/route_example.yaml
 ```
 
 - 日志保留至首次状态落盘。恢复沿用服务地址、启动模式和空间门槛，可显式覆盖。`--max-attempts` 含首次且固定，默认 2。`--retry-delay` 默认 2 秒。
@@ -67,12 +58,12 @@ batch="$work/batch"
 
 ## 实机验收 · 2026-12-16
 
-用新路径，预留 3650–3653 和 8000。测试独占启停带可见性修正的服务，仅在测试内注入故障。加 `--per-cell 2` 可跑八项。
+用新路径，预留 3650–3653 和 8000。测试独占启停带可见性修正的服务，仅在测试内注入故障。首条命令默认跑 100 项，加 `--per-cell 2` 可跑八项。成功后再执行后两条检查。
 
 ```sh
-.venv/bin/python tests/smoke_capture_batch.py raw_data/audits/s2_replay --port 3650
-.venv/bin/python tools/verify_recording.py raw_data/audits/s2_replay/batch --batch
-.venv/bin/python tests/test_sensor_data_format.py --data-dir raw_data/audits/s2_replay/batch
+uv run tests/smoke_capture_batch.py raw_data/s2-check --port 3650
+uv run tools/verify_recording.py raw_data/s2-check/batch --batch
+uv run tests/test_sensor_data_format.py --data-dir raw_data/s2-check/batch
 ```
 
 RTX 4090、Linux、CARLA 1.0 配套 wheel。[每项](../config/examples/long_capture.yaml)单车、320 × 240 RGB、16 线 LiDAR，20 Hz 录 10 步，每两组提交。每格一对重复请求，共 96 个不同哈希。

@@ -12,15 +12,16 @@
 
 ## 红绿互换
 
-至少 40 帧，每相 ≥20 帧。每次录制后用输出目录名替换 `RUN`。
+**终端 1。** 在仓库根目录启动独占服务，预留端口 2940–2943 和交通管理器端口 8000。等到出现 `Ready`。
 
 ```sh
-.venv/bin/python tests/record_yolo_traffic_lights.py --port 2940 --output-root raw_data/yolo_lights
-# Set RUN to the directory name printed at the end of the recording script, e.g. record_2026_1205_2215.
-RUN=record_2026_1205_2215
-.venv/bin/python label_tools/yolo_label.py -r "raw_data/yolo_lights/$RUN" -v junction -c rgb -s semantic
-.venv/bin/python tests/validate_yolo_traffic_lights.py "raw_data/yolo_lights/$RUN" \
-    "dataset/yolo_lights/$RUN/junction/yolo" --output "raw_data/yolo_lights/$RUN/evaluation"
+uv run docs/examples/server.py --port 2940
+```
+
+**终端 2。** 在同一目录录制并检查红绿灯互换。要求每相至少 20 帧、共至少 40 帧，本例每相录制 40 帧。脚本会验证传感器数据、导出 YOLO 标注并打印 `evaluation/acceptance.json` 的路径。
+
+```sh
+bash docs/examples/yolo_lights.sh swap
 ```
 
 2026-12-05 固定机位 ClearNight，20 Hz，1832659–1832738 帧，1832699 互换。同源误分由 122（`fcabebb`）降至 0。共 160 框，红绿各 80 框完全重合，时差 0 µs。标志框 140、85 px² 均过小。
@@ -36,19 +37,10 @@ RUN=record_2026_1205_2215
 
 按灯和天气用 RGB 复核类别 9。取各相后半段异奇偶帧作参考，选框中间三分之一内黄熄亮差最大的 32 个实例像素。参考均值须相差 ≥15 级（8 位灰度）。逐帧存亮度与阈值，黄灯须高于中点，熄灭须低于中点。
 
-```sh
-.venv/bin/python tests/record_yolo_traffic_lights.py --port 2940 --four-state ClearNoon --output-root raw_data/yolo_four/day
-.venv/bin/python tests/record_yolo_traffic_lights.py --port 2940 --four-state ClearNight --output-root raw_data/yolo_four/night
+在终端 2 运行以下命令，依次录制并检查 `ClearNoon` 和 `ClearNight`。每次录制都会在 `raw_data/` 下新建目录，并将标注导出到 `dataset/`。结束后在终端 1 按 Ctrl+C 关闭服务。
 
-# Daytime example. For night, set PERIOD to night and WEATHER to ClearNight and use the nighttime RUN.
-PERIOD=day
-WEATHER=ClearNoon
-RUN=record_2026_1205_2222
-RUN_PATH="yolo_four/$PERIOD/$RUN"
-.venv/bin/python tests/validate_sensor_recording.py "raw_data/$RUN_PATH"
-.venv/bin/python label_tools/yolo_label.py --record "raw_data/$RUN_PATH" -v junction -c rgb -s semantic
-.venv/bin/python tests/validate_yolo_traffic_lights.py "raw_data/$RUN_PATH" "dataset/$RUN_PATH/junction/yolo" \
-    --four-state "$WEATHER" --output "raw_data/$RUN_PATH/evaluation"
+```sh
+bash docs/examples/yolo_lights.sh four
 ```
 
 `boxes.csv` 存两框、类别、ID、时间与 IoU。`transitions.csv` 的 `boundary_offset` 取 −1、0、1，`role` 标明换相或保持。`acceptance.json` 汇总框数、换相帧、最小 IoU 与亮度参考。

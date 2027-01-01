@@ -12,15 +12,16 @@ Use a dedicated CARLA 1.0 server in Town02_Opt. Freeze separate, visible signal 
 
 ## Red/green swap
 
-Record ≥40 frames, ≥20 per phase. Replace `RUN` with the printed directory name after each capture.
+**Terminal 1.** From the repository root start a dedicated server. Reserve ports 2940–2943 and Traffic Manager port 8000. Wait for `Ready`.
 
 ```sh
-.venv/bin/python tests/record_yolo_traffic_lights.py --port 2940 --output-root raw_data/yolo_lights
-# Set RUN to the directory name printed at the end of the recording script, e.g. record_2026_1205_2215.
-RUN=record_2026_1205_2215
-.venv/bin/python label_tools/yolo_label.py -r "raw_data/yolo_lights/$RUN" -v junction -c rgb -s semantic
-.venv/bin/python tests/validate_yolo_traffic_lights.py "raw_data/yolo_lights/$RUN" \
-    "dataset/yolo_lights/$RUN/junction/yolo" --output "raw_data/yolo_lights/$RUN/evaluation"
+uv run docs/examples/server.py --port 2940
+```
+
+**Terminal 2.** From the same root record the swap. The test needs ≥40 frames, ≥20 per phase. This example records 40 per phase, checks the sensors, exports YOLO labels and prints the path to `evaluation/acceptance.json`.
+
+```sh
+bash docs/examples/yolo_lights.sh swap
 ```
 
 On 2026-12-05, fixed ClearNight at 20 Hz covered 1832659–1832738, swapping both lights at 1832699. On identical inputs, errors fell from 122 (`fcabebb`) to 0. All 160 boxes matched exactly, 80 per color, 0 µs skew. Signs at 140 and 85 px² fell below threshold.
@@ -36,19 +37,10 @@ Run each weather separately at 20 Hz, fixed 2560 × 600. Require 108 frames matc
 
 Distinguish class 9 states in raw RGB by light and weather. Use opposite-parity references from each phase's second half. Within the box's middle third, choose the 32 instance pixels with greatest yellow/off contrast. Reference means must differ by ≥15 grayscale levels (8-bit). Save brightness and threshold per frame. Yellow must exceed the midpoint and off must fall below it.
 
-```sh
-.venv/bin/python tests/record_yolo_traffic_lights.py --port 2940 --four-state ClearNoon --output-root raw_data/yolo_four/day
-.venv/bin/python tests/record_yolo_traffic_lights.py --port 2940 --four-state ClearNight --output-root raw_data/yolo_four/night
+With the same server running, use terminal 2 to record and check `ClearNoon` and `ClearNight` in sequence. Each recording gets a fresh folder under `raw_data/` and matching labels under `dataset/`. Press Ctrl+C in terminal 1 when finished.
 
-# Daytime example. For night, set PERIOD to night and WEATHER to ClearNight and use the nighttime RUN.
-PERIOD=day
-WEATHER=ClearNoon
-RUN=record_2026_1205_2222
-RUN_PATH="yolo_four/$PERIOD/$RUN"
-.venv/bin/python tests/validate_sensor_recording.py "raw_data/$RUN_PATH"
-.venv/bin/python label_tools/yolo_label.py --record "raw_data/$RUN_PATH" -v junction -c rgb -s semantic
-.venv/bin/python tests/validate_yolo_traffic_lights.py "raw_data/$RUN_PATH" "dataset/$RUN_PATH/junction/yolo" \
-    --four-state "$WEATHER" --output "raw_data/$RUN_PATH/evaluation"
+```sh
+bash docs/examples/yolo_lights.sh four
 ```
 
 Check `boxes.csv` for both boxes, classes, IDs, time and IoU. In `transitions.csv`, `boundary_offset` spans −1, 0, 1 and `role` identifies changing and steady lights. `acceptance.json` summarizes counts, transition frames, minimum IoU and brightness references.

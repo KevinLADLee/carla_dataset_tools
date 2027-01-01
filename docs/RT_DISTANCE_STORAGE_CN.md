@@ -37,42 +37,59 @@
 
 [文件](../core/rt_distance.py)如 `0000009303.zst`，单帧 Zstd 带校验和。解压为 NPY v1 uint8 字节平面 (4,H,W)，低位先。float32 位模式视作小端 uint32，每行首值保留，其余减左邻，逆向用前缀和，均模 2³²。保留正负零、次正规数及未命中 100000 m。无浮点预测、量化或跨帧依赖。
 
+在仓库根目录用笔记本或脚本运行，按提示粘贴 [19 路录制目录](RT_LENS_CN.md#复跑)，读取第 31 帧。
+
 ```python
 from core.recording_reader import RecordingReader
 from core.rt_distance import read_indexed_distance
 
-run = RecordingReader(recording_directory)
+run = RecordingReader(input("RT recording directory: ").strip())
 ego, name = "ego_vehicle", "distance_front"
 info = run.calibration(ego, name)["camera_info"]
 sample = run.read(run.first_frame + 30, ego, [name], world=False)
 obs = sample.observations[name]
 metres = read_indexed_distance(obs.path, info["height"], info["width"], obs.raw_sha256)
+print(metres.shape, metres.dtype)
 ```
 
 [联合读取](RT_LENS_CN.md#配置和数据读取)和预览核对 `<sensor>_raw_sha256`（连续回调字节，不含头）。批次文件摘要独立。无索引 `read_distance(path, height, width)` 无法识别同尺寸合法替换。
 
 ## 复跑
 
-备好 [CARLA 1.0](../AGENTS.md)、新目录、可用核及连续四端口。仅[基准](../tests/benchmark_rt_distance.py)需 LZ4 和六路 60 帧旧 NPY。[实录](../tests/smoke_rt_storage.py)独算 NPY 容量，同路径可分 `--stage capture` 和 `--stage audit`。
-
-复跑前核对原配置。
+**实录检查。** 按[安装指南](USER_GUIDE_CN.md#安装)准备好光追显卡，预留端口 3740–3743 和 3750–3753。在仓库根目录逐条执行，重跑时换用新目录名。
 
 ```sh
-printf '%s  %s\n' dd04cfcd7be06c507120b9ff22f34fd0e63a82239476baa4dbe8444e696806bf \
-    config/examples/town10hd_rt_lens.yaml | sha256sum -c -
+uv run tests/smoke_rt_storage.py raw_data/rt-storage
+```
+
+[测试](../tests/smoke_rt_storage.py)会独立计算 NPY 容量，结果见 `raw_data/rt-storage/report.json`。也可在同一路径分别运行 `--stage capture` 和 `--stage audit`。再执行全传感器和静态检查。
+
+```sh
+uv run tests/smoke_all_sensors.py --port 3740
 ```
 
 ```sh
-set -e
-uv pip install --python .venv/bin/python 'zstandard>=0.22,<1' 'lz4>=4.3,<5'
-py=.venv/bin/python
-old=raw_data/audits/rt_lens_20261222/comparison/triplets/takes/record_2026_1222_1436
-out="raw_data/rt-distance-$(date +%Y%m%d-%H%M%S)"
-taskset -c 4 "$py" tests/benchmark_rt_distance.py "$old" "$out/benchmark"
-taskset -c 4 "$py" tests/benchmark_rt_distance.py "$old" "$out/indexed" --indexed
-"$py" tests/smoke_rt_storage.py "$out/town10" --port 3740
-"$py" tests/smoke_all_sensors.py --output "$out/all" --port 3740
-"$py" tests/smoke_rt_reference.py "$out/reference" --port 3750
+uv run tests/smoke_rt_reference.py raw_data/rt-reference --port 3750
+```
+
+**可选的旧版基准。** [基准测试](../tests/benchmark_rt_distance.py)需要可信的原始 NPY 录制，含六路 640 × 480 距离图、共 60 帧。将 `raw_data/legacy` 换成该目录。上面的实录检查生成的是 ZST。若 CPU 核 4 不可用，请改用其他空闲核。
+
+```sh
+uv pip install 'lz4>=4.3,<5'
+```
+
+```sh
+taskset -c 4 uv run tests/benchmark_rt_distance.py raw_data/legacy raw_data/codecs
+```
+
+```sh
+taskset -c 4 uv run tests/benchmark_rt_distance.py raw_data/legacy raw_data/indexed --indexed
+```
+
+与原实验对比前，确认以下命令输出的摘要为 `dd04cfcd7be06c507120b9ff22f34fd0e63a82239476baa4dbe8444e696806bf`。
+
+```sh
+sha256sum config/examples/town10hd_rt_lens.yaml
 ```
 
 ## 2026-12-25 实录

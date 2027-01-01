@@ -44,17 +44,23 @@
 
 ## 复跑
 
-[编码测试](../tests/test_camera_acceptance.py)与含 `capture.yaml` 的实录复验。末两条独占 CARLA 服务。
+在仓库根目录运行[离线编码测试](../tests/test_camera_acceptance.py)。如需验证实录和原始 `capture.yaml`，可运行[全传感器测试](SENSOR_ACCEPTANCE_CN.md#全传感器一秒回归)。
 
 ```sh
-.venv/bin/python -m unittest discover -s tests -p test_semantic_palette.py
+uv run -m unittest -v tests.test_semantic_palette tests.test_camera_acceptance
 ```
 
+**终端 1。** 预留端口 2000–2003 和交通管理器端口 8000，启动独占服务并等待 `Ready`。
+
 ```sh
-.venv/bin/python -m unittest -v tests.test_camera_acceptance
-.venv/bin/python tests/validate_sensor_recording.py /path/to/recording
-.venv/bin/python tests/smoke_sensor_profiles.py --port 2000
-.venv/bin/python tests/smoke_sensor_reference.py --port 2000
+uv run docs/examples/server.py
+```
+
+**终端 2。** 以下测试会切换地图，请逐条运行，期间不要并行录制。完成后在终端 1 按 Ctrl+C 关闭服务。
+
+```sh
+uv run tests/smoke_sensor_profiles.py
+uv run tests/smoke_sensor_reference.py
 ```
 
 [路面测试](../tests/smoke_sensor_reference.py)在 Town01_Opt 出生点 1 查五条[射线](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/python_api.md#carla.World.cast_ray)。高 6 m 录九路六帧，末三帧中心 20×20 按深度和静态光流门槛，双掩码道路与主实例各 ≥99%。验点云高度与类别、GNSS [投影](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/python_api.md#carla.Map.transform_to_geolocation)和水平朝东 IMU。
@@ -68,9 +74,10 @@ Town02_Opt 出生点 25 俯视，640×480，步长 0.05 s。双机同步批移�
 
 2026-12-05 帧 514389–514411，七静帧中位零。16 动帧各 171–177 对（共 2,803），最差端点误差中位 0.6051 px。换轴 ≥13.66 px，反号 ≥19.32 px。见 `motion_flow_acceptance.json`、`motion_flow_tracks.csv`。
 
+在上述独占服务运行期间，另开终端执行。此命令会新建录制并自动验证。离线复验时，将 `--output-root raw_data/flow_reference` 换成 `--verify` 和报告所在目录的路径。
+
 ```sh
-.venv/bin/python tests/smoke_motion_flow.py --port 2960 --output-root raw_data/flow_reference
-.venv/bin/python tests/smoke_motion_flow.py --verify raw_data/flow_reference/record_YYYY_MMDD_HHMM
+uv run tests/smoke_motion_flow.py --output-root raw_data/flow_reference
 ```
 
 <a name="surround-view-and-ipm"></a>
@@ -81,9 +88,10 @@ Town02_Opt 出生点 25 俯视，640×480，步长 0.05 s。双机同步批移�
 - 车体系 z=0 投影 20×20 m，车头朝上、左侧朝左，4 cm/px。车身与盲区透明。按角度和边界加权，无效像素不计。3–8 m 环带覆盖 ≥98%、多路 ≥70%。高物有视差。
 - 等距采 19 帧，独立同步俯视针孔深度距平面 ≤5 cm。双向归一化相关搜索 88 cm，分辨率 4 cm。首、中、末段各至少一帧 ≥12 对，达标帧位移中位均 ≤15 cm。各相邻缝及各机离轴 ≥60° 区域累计各 ≥3 对，同限。保留稀疏计数。
 
+单独运行此示例，需光追显卡和空闲端口 3700–3703。脚本自动启停服务、录制环视数据、逐帧验证并将 IPM 检查结果写入 `surround_acceptance.json`。
+
 ```sh
-.venv/bin/python tests/validate_sensor_recording.py raw_data/record_YYYY_MMDD_HHMM
-.venv/bin/python tests/validate_surround_recording.py raw_data/record_YYYY_MMDD_HHMM
+bash docs/examples/sensors.sh surround
 ```
 
 `raw_data/record_2026_1202_0138`，`06c8b71`，RTX 4090 Epic，Town10HD_Opt 帧 710266–710445。行驶 40.53 m，1,080 时间戳吻合。覆盖 100%，多路 76.63%。俯视 649 对，17 帧达标（最差中位 8.94 cm），另两帧各九对。接缝 691 对中位 0–4 cm，离轴 121 对 4.0–5.7 cm。零即同像素。见 `surround_acceptance.json`、`preview.mp4`、`ipm/index.csv`。

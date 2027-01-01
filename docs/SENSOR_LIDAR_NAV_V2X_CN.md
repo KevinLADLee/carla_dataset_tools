@@ -47,9 +47,16 @@
 
 ## 复现与证据
 
+在仓库根目录运行离线测试。
+
 ```sh
-.venv/bin/python -m unittest tests.test_nonvisual_acceptance tests.test_carla1_sensors
-.venv/bin/python tests/validate_sensor_recording.py /path/to/recording --config /path/to/recorded-capture.yaml
+uv run -m unittest tests.test_nonvisual_acceptance tests.test_carla1_sensors
+```
+
+如需实录，准备光追显卡和空闲端口 3700–3703。以下命令自动启停服务，录制一秒，核对[配置](../tests/fixtures/all_sensors.yaml)并离线复验所有传感器。已有可信实录时，可按[用户指南](USER_GUIDE_CN.md#全传感器测试)直接复验。
+
+```sh
+bash docs/examples/sensors.sh all
 ```
 
 解析样本共用前缀 `raw_data/record_2026_1130_`。回归含跨帧、多发方、空雷达、重复摘要、非法标签和高位 ID。

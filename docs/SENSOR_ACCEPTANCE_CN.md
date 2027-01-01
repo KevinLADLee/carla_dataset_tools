@@ -8,22 +8,21 @@ Linux Python 3.12 wheel 支持 **17/28 类**。按[发行版编码](https://gith
 
 ## 全传感器一秒回归
 
-[安装](../AGENTS.md)后在仓库根目录运行。自动启停独占 Epic 离屏服务，端口 3700–3703，`--port` 改起点。
+[安装](USER_GUIDE_CN.md#安装)后从仓库根目录运行，需光追显卡。测试会自动启停 Epic 离屏服务，占用端口 3700–3703，可用 `--port` 修改起始端口。
 
 ```sh
-.venv/bin/python tests/smoke_all_sensors.py
+uv run tests/smoke_all_sensors.py
 ```
 
 `raw_data/all-sensors-*` 含 `capture.log`、实录及 `report.json`。须退出 0 且输出 `passed=true`。退出 1 查 `error` 及可用的 `failure_reason` 与 `last_verified_frame`。
 
-另可指定新目录离线复验可信实录。YAML 须逐字节匹配[短测配置](../tests/fixtures/all_sensors.yaml)，否则用 `tools/verify_recording.py`。
+如需同时保存离线报告，可改用下面的命令。它会新录制一次，自动核对原始配置并将复验结果写入 `replay.json`。
 
 ```sh
-set -e
-out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
-.venv/bin/python tests/smoke_all_sensors.py --output "$out" --port 3700
-.venv/bin/python tests/smoke_all_sensors.py --verify-only "$out"/record_* > "$out/replay.json"
+bash docs/examples/sensors.sh all
 ```
+
+已有可信实录时，用[离线复验命令](USER_GUIDE_CN.md#全传感器测试)。YAML 须逐字节匹配[短测配置](../tests/fixtures/all_sensors.yaml)，其他配置用[通用验证工具](USER_GUIDE_CN.md#检查录制结果)。
 
 ### 短测通过条件
 
@@ -91,12 +90,27 @@ Linux RTX 4090 样本前缀 `raw_data/record_2026_1130_`。
 
 ## 本地复跑
 
-独占服务串行运行。末条改路径离线复验。损坏报非零并标明帧、文件或传感器、原因。
+在仓库根目录运行离线测试。
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/python tests/smoke_sensor_profiles.py --port 2000
-.venv/bin/python tests/smoke_sensor_reference.py --port 2000
-.venv/bin/python data_recorder.py --config config/examples/capture.yaml --port 2000
-.venv/bin/python tests/validate_sensor_recording.py raw_data/record_YYYY_MMDD_HHMM --config config/examples/capture.yaml
+uv run -m unittest discover -s tests
+```
+
+**终端 1。** 预留端口 2000–2003 和交通管理器端口 8000，启动独占服务并等待 `Ready`。
+
+```sh
+uv run docs/examples/server.py
+```
+
+**终端 2。** 以下测试会切换地图，请逐条运行，期间不要并行录制。完成后在终端 1 按 Ctrl+C 关闭服务。
+
+```sh
+uv run tests/smoke_sensor_profiles.py
+uv run tests/smoke_sensor_reference.py
+```
+
+服务关闭后，预留端口 3700–3703。以下命令会启动独立服务，按 [Town12 雨夜配置](../config/examples/capture.yaml)录制并核对每帧。验证失败会返回非零退出码，指出相关帧、文件或传感器及原因。
+
+```sh
+bash docs/examples/sensors.sh sample
 ```

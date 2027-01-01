@@ -4,11 +4,13 @@
 
 ## 复跑
 
-仓库根目录建新批次。每段独占修正服务。[已有服务](../AGENTS.md)省略 `--launch-server`。车人首帧身份用[六机位射线验收](TOWN10HD_CORRECTED_BATCH_CN.md)。
+[安装](USER_GUIDE_CN.md#安装)后，准备光追显卡，预留端口 2000–2003，在仓库根目录运行。共录制三条路线，每条两分钟，各自启动应用渲染修正的独立服务。
 
 ```sh
-.venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected --port 2000 --launch-server
+uv run tools/town10hd_batch.py raw_data/batches/town10hd --launch-server
 ```
+
+重复运行可续录同一批次，重新采集请换新目录。若[已有独立服务](../AGENTS.md#local-environment)，首次运行时省略 `--launch-server`。车人首帧身份用[六机位射线验收](TOWN10HD_CORRECTED_BATCH_CN.md)。
 
 [种子](../config/batches/town10hd.yaml)控制[交管](https://carla-ue5.readthedocs.io/en/latest/python_api/#carlatrafficmanager)、行人导航和车型。BasicAgent 与 GlobalRoutePlanner 目标8 km/h，遵守交通规则，共经横道后驶向各检查点和终点。终点用CARLA坐标，检查点及轨迹用右手系。
 
@@ -45,13 +47,12 @@
 
 ## 标注读取与缺帧测试
 
-列录制，按绝对帧对齐索引和位姿（1 µs），解码世界快照并验缺帧隔离。
+上方批次验收通过后，列出已接受的录制，按绝对帧核对索引和位姿（容差 1 µs），并结合世界快照测试缺帧隔离。
 
 ```sh
-batch=raw_data/batches/town10hd_baseline
-.venv/bin/python tools/preview_recording.py "$batch" --list
-.venv/bin/python data_label.py "$batch" --with-world
-.venv/bin/python tests/validate_label_batch.py "$batch"
+uv run tools/preview_recording.py raw_data/batches/town10hd --list
+uv run data_label.py raw_data/batches/town10hd --with-world
+uv run tests/validate_label_batch.py raw_data/batches/town10hd
 ```
 
 损坏时报流和帧，继续检查后非零退出。临时链接前视图与HSS，每段少一张实例PNG。其余2399帧含缺口后1199帧均匹配源文件及仿真时刻。
@@ -62,11 +63,13 @@ batch=raw_data/batches/town10hd_baseline
 | 东 | 121497 | 259/45322 |
 | 南 | 132370 | 330/37580 |
 
-OpenCV 实例 `G + 256 × B`，类别R。西向左前109700帧，2161有39像素。默认显示单像素，可调 `--min-pixels`。
+如需检查单帧，从验收通过的西向录制目录 `ego_vehicle/instance_front_left/` 中复制一张原始 PNG 到 `raw_data/mask.png`。默认计入单像素，可调 `--min-pixels`。
 
 ```sh
-.venv/bin/python tools/viz_instance_segmentation.py "$batch/west_avenue/record_2026_1205_0140/ego_vehicle/instance_front_left/0000109700.png" --no-plot
+uv run tools/viz_instance_segmentation.py raw_data/mask.png --no-plot
 ```
+
+OpenCV 用 `G + 256 × B` 解码实例码，用 R 解码类别。历史西向录制的左前视图中，第 109700 帧的实例 2161 有 39 个像素。
 
 两个导出器均用 `--record`，要求输入齐全。KITTI需针孔RGB和强度点云。YOLO标志与信号灯需同模型、内参及位姿的RGB和语义色板。本批针孔实例可重投影到Kannala–Brandt鱼眼RGB，直接导出KITTI会提示模型不符。
 

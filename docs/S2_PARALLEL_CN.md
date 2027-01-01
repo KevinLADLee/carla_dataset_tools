@@ -4,20 +4,20 @@
 
 ## 使用方式
 
-沿用 [S2 发布规则](S2_BATCH_CN.md)。在 Linux 同机用独立用户目录启动两个[常驻 Epic 离屏实例](../AGENTS.md)，分别加 `-carla-rpc-port=3670` 和 `-carla-rpc-port=3680`。每个世界只有一个客户端推进时钟。
+在 Linux 上从仓库根目录运行，预留端口 3670–3673、3680–3683 和两台服务所需显存。[示例](examples/batch_demo.sh)用两个独立托管服务运行 [S2 两项短任务](S2_BATCH_CN.md#运行和恢复)，随后离线核验发布结果。
 
 ```sh
-.venv/bin/python tools/capture_batch.py raw_data/pool01 first.yaml second.yaml third.yaml \
-    --ports 3670 3680 --start-interval 4 --max-attempts 2
-.venv/bin/python tools/capture_batch.py raw_data/pool01 --status
-.venv/bin/python tools/capture_batch.py raw_data/pool01 --wait-lock 180
-.venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
+bash docs/examples/batch_demo.sh parallel
 ```
+
+每次运行都会在 `raw_data/` 下新建目录。复制终端打印的命令即可查进度（`--status`）、恢复本批次（`--wait-lock 180`）或复验 `batch/batch_acceptance.json`（`--batch`）。
+
+若使用[常驻 Epic 离屏服务](../AGENTS.md)，在命令末尾加 `--external`。两个服务应使用独立用户目录，分别加 `-carla-rpc-port=3670` 和 `-carla-rpc-port=3680`。每个世界只允许一个客户端推进时钟。
 
 - `--ports` 至少给两个 RPC 端口。每实例连续四端口用于 RPC、流、辅助通信和 Traffic Manager（RPC + 3，外部串行用 8000）。本例占 3670–3673、3680–3683。同机同用户批次锁拒绝冲突。恢复须沿用原实例及顺序。
 - `--launch-server` 每次尝试独立启停服务，否则自行管理外服。空闲即派发，每实例一次一项。`--start-interval` 用秒错开地图加载。磁盘检查累计在途和新任务。
 - 跳过失联服务。临时错误后短暂停派，优先健康实例。无可用服务且无在途尝试时暂停，不扣待办次数。旧录制器退出后才可原端口重启。
-- 调度器退出后执行第 3 条命令。存活录制器持锁。恢复时从计划或初始化日志取设置，等锁后复核已完成段，发现损坏即停。失败尝试另存。全部通过才按输入顺序发布 `batch_acceptance.json`。
+- 调度器退出后再恢复。存活录制器持锁。恢复时从计划或初始化日志取设置，等锁后复核已完成段，发现损坏即停。失败尝试另存。全部通过才按输入顺序发布 `batch_acceptance.json`。
 
 ## 检测串帧
 
@@ -26,24 +26,15 @@
 
 ## 复跑对照
 
-在仓库根目录复用 S2 的 100 份冻结请求，换新输出路径，在同一显卡依次运行。仅并行测试会终止自建服务进程组和调度器。
+需要能用 `nvidia-smi` 采样的单显卡主机，另留端口 8000。这项长时故障测试在并行阶段会终止自建的首个服务进程组及调度器。
 
 ```sh
-source_batch=raw_data/audits/s2_20261216/full/batch
-out=raw_data/audits/s2_pair_replay
-for mode in single probe parallel; do
-    .venv/bin/python tests/smoke_parallel_batch.py "$mode" "$source_batch" "$out/$mode" --port 3670 || break
-    .venv/bin/python tests/validate_parallel_batch.py "$out/$mode" || break
-done
-.venv/bin/python tests/compare_parallel_batch.py "$out/single" "$out/parallel"
+bash docs/examples/parallel_checks.sh compare
 ```
 
-上例比较当前代码。复现历史单服基线须先定义 `out`，本地仍有压缩前提交时执行下列命令，仅给 `single` 录制命令追加 `--code-root "$out/baseline"`。
+[脚本](examples/parallel_checks.sh)在本地冻结 100 份 S2 请求，依次运行并验证单服对照、八项预检及并行复跑。结果在新输出目录的 `parallel/comparison.json`。若要复用 [100 项验收计划](S2_BATCH_CN.md#实机验收--2026-12-16)，在命令末尾加 `raw_data/s2-check/batch`。
 
-```sh
-mkdir -p "$out/baseline"
-git archive 5a1e505 | tar -xf - -C "$out/baseline"
-```
+默认都使用当前代码。若本地有压缩前提交 `5a1e505` 的可信工作副本，可在批次目录后追加该副本路径，复现历史单服基线。仅单服对照会通过 `--code-root` 使用该副本。
 
 ## 实测对照 · 2026-12-18
 

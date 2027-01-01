@@ -4,20 +4,20 @@
 
 ## Usage
 
-Follow [S2 publication rules](S2_BATCH.md). For persistent servers, start two [Epic offscreen instances](../AGENTS.md) on one Linux host with separate user directories. Add `-carla-rpc-port=3670` and `-carla-rpc-port=3680` respectively. Each world needs a single clock owner.
+From the repository root on Linux, reserve ports 3670–3673 and 3680–3683. Allow enough GPU memory for two servers. This [example](examples/batch_demo.sh) runs the [two short S2 jobs](S2_BATCH.md#run-and-resume) on separate managed servers and checks the published results offline.
 
 ```sh
-.venv/bin/python tools/capture_batch.py raw_data/pool01 first.yaml second.yaml third.yaml \
-    --ports 3670 3680 --start-interval 4 --max-attempts 2
-.venv/bin/python tools/capture_batch.py raw_data/pool01 --status
-.venv/bin/python tools/capture_batch.py raw_data/pool01 --wait-lock 180
-.venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
+bash docs/examples/batch_demo.sh parallel
 ```
+
+Each invocation creates a new directory under `raw_data/`. Copy the printed commands to check progress (`--status`), resume this batch (`--wait-lock 180`) or recheck `batch/batch_acceptance.json` (`--batch`).
+
+Append `--external` to use [persistent Epic offscreen servers](../AGENTS.md) instead. Use separate user directories with `-carla-rpc-port=3670` and `-carla-rpc-port=3680` respectively. Only one client may tick each world.
 
 - `--ports` requires at least two RPC endpoints. Reserve four ports each for RPC, streaming, secondary traffic and Traffic Manager (RPC + 3, versus 8000 for external serial runs). Here use 3670–3673 and 3680–3683. Same-user batch locks reject conflicts on this host. Resume requires the original pool and order.
 - `--launch-server` starts and stops a dedicated server per attempt. Otherwise you manage external servers. The scheduler dispatches to idle instances, one attempt each. `--start-interval` staggers map loads in seconds. Disk checks include all active jobs plus the next.
 - Skip unreachable servers. After transient errors, favor healthy instances during cooldown. With no reachable servers or active attempts, pause without spending pending retries. Wait for old recorders to exit before restarting on the same port.
-- Run command 3 after scheduler exit. Surviving recorders hold locks. Resume restores settings from the plan or initialization journal, waits for locks and rechecks finished takes. Stop on invalid completed data. Preserve failed attempts separately. Only full success publishes `batch_acceptance.json` in input order.
+- Resume only after scheduler exit. Surviving recorders hold locks. Resume restores settings from the plan or initialization journal, waits for locks and rechecks finished takes. Stop on invalid completed data. Preserve failed attempts separately. Only full success publishes `batch_acceptance.json` in input order.
 
 ## Detect mixed frames
 
@@ -26,24 +26,15 @@ Follow [S2 publication rules](S2_BATCH.md). For persistent servers, start two [E
 
 ## Repeat the comparison
 
-From the repository root, reuse the 100 frozen S2 requests and a fresh output path. Run modes sequentially on one GPU. Only the parallel test kills its own server group and scheduler.
+On a single GPU with `nvidia-smi`, also free port 8000. This is a long fault test. The parallel stage kills only its own first server group and scheduler.
 
 ```sh
-source_batch=raw_data/audits/s2_20261216/full/batch
-out=raw_data/audits/s2_pair_replay
-for mode in single probe parallel; do
-    .venv/bin/python tests/smoke_parallel_batch.py "$mode" "$source_batch" "$out/$mode" --port 3670 || break
-    .venv/bin/python tests/validate_parallel_batch.py "$out/$mode" || break
-done
-.venv/bin/python tests/compare_parallel_batch.py "$out/single" "$out/parallel"
+bash docs/examples/parallel_checks.sh compare
 ```
 
-The example compares current code. For the historical serial baseline, first define `out` and extract the pre-squash commit if available locally. Only the `single` capture command needs `--code-root "$out/baseline"`.
+The [script](examples/parallel_checks.sh) freezes 100 S2 requests locally, then runs and validates a serial control, eight-job probe and parallel replay in sequence. Find `parallel/comparison.json` in the new output directory. To reuse the [100-job acceptance plan](S2_BATCH.md#live-acceptance--2026-12-16), append `raw_data/s2-check/batch`.
 
-```sh
-mkdir -p "$out/baseline"
-git archive 5a1e505 | tar -xf - -C "$out/baseline"
-```
+Both runs use current code by default. For the historical serial baseline, supply a trusted local checkout of pre-squash commit `5a1e505` after the batch path if available. Only the serial control uses this checkout via `--code-root`.
 
 ## Live comparison · 2026-12-18
 

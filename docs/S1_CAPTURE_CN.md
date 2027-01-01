@@ -4,16 +4,13 @@
 
 ## 复跑
 
-Linux，CARLA 1.0 配套 wheel。[Town01_Opt 配置](../config/examples/long_capture.yaml)用 Epic 离屏、种子 17。Traffic Manager 控制自车，前视 RGB 320 × 240，旋转 LiDAR 16 线、100,000 点/秒、20 Hz。在仓库根目录复跑，预留端口 3470–3473。
+在 Linux 上使用 CARLA 1.0 和配套 wheel，从仓库根目录运行。预留端口 3470–3473 和一小时仿真所需空间（下文实测为 11.49 GiB）。
 
 ```sh
-mkdir -p raw_data
-audit=$(mktemp -d "$PWD/raw_data/s1-XXXXXXXX")
-.venv/bin/python tools/capture_metrics.py --output "$audit/metrics.json" --data-dir "$audit/takes" \
-  -- .venv/bin/python -u data_recorder.py --port 3470 --launch-server \
-  --config config/examples/long_capture.yaml --output-root "$audit/takes" >"$audit/recording.log" 2>&1
-.venv/bin/python tests/validate_long_capture.py "$audit"/takes/record_*
+bash docs/examples/long_capture.sh record
 ```
+
+[脚本](examples/long_capture.sh)启动独立服务，录完后检查全部 72,000 个帧组。终端会打印 `raw_data/` 下的新目录，内含 `recording.log`、`metrics.json` 和 `takes/`。[配置](../config/examples/long_capture.yaml)使用 Town01_Opt、Epic 离屏和种子 17。Traffic Manager 控制自车，前视 RGB 320 × 240，旋转激光雷达 16 线、100,000 点/秒、20 Hz。
 
 ## 验收与实测 · 2026-12-15
 
@@ -36,23 +33,28 @@ audit=$(mktemp -d "$PWD/raw_data/s1-XXXXXXXX")
 
 每段（`recording.index_segment_frames`，默认 200 组）同步追加三级 CSV，原子替换 `dataset_info.json`，发布段号、末帧和各索引已提交字节数及累计 SHA-256。观测另行解码。
 
-1. 先只读检查。仅停录后仍为 `running` 可标记为 `partial`（零帧为 `failed`）。锁定、已完成或索引损坏时拒绝操作。
+1. 先执行只读检查。按提示粘贴停录后含 `dataset_info.json` 的录制目录。
 
 ```sh
-.venv/bin/python tools/recover_recording.py "$audit"/takes/record_*
-# Run only after the recorder exits and only if the manifest still says running.
-.venv/bin/python tools/recover_recording.py "$audit"/takes/record_* --mark-interrupted
+bash docs/examples/long_capture.sh inspect
 ```
+
+仅在录制进程已退出且报告仍显示 `running` 时，才可在打印的 `uv run` 命令末尾加 `--mark-interrupted` 重新执行。工具会标记为 `partial`（零帧为 `failed`）。锁定、已完成或索引损坏时拒绝操作。
 
 2. [读取器](RECORDING_READER_CN.md)加 `allow_partial=True` 仅读已提交前缀。标注和回放也忽略尾部。重录换目录，世界状态不可恢复。断电未测。
 
 ## 故障测试
 
-腾出 8000 和服务端口。各用例仅向自建子进程发信号。
+先运行离线测试。
 
 ```sh
-.venv/bin/python -m unittest tests.test_index_checkpoint tests.test_recording_reader tests.test_capture_barrier
-.venv/bin/python tests/smoke_capture_recovery.py "$audit/faults" --port 3470
+uv run -m unittest tests.test_index_checkpoint tests.test_recording_reader tests.test_capture_barrier
+```
+
+实机恢复测试需预留端口 3470–3473 和 8000，每次改用新输出路径。各用例仅向自建子进程发信号。
+
+```sh
+uv run tests/smoke_capture_recovery.py raw_data/s1-faults --port 3470
 ```
 
 - [预验收](#evidence-1) 8480–9080 帧共 601 组（200 + 200 + 200 + 1）。8680 帧缺 RGB 或 LiDAR 可定位到帧和传感器，邻帧可读。位姿偏移 50 ms、图像索引互换、主索引截断均检出。

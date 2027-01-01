@@ -21,11 +21,13 @@ Town10HD_Opt 独立两次行驶，带交通，ClearNoon，种子 17，Epic 离�
 
 几何用 1 spp，禁降噪和 RGB 后处理。向[读取器](../core/rt_lens.py)指定名称，核对标定、位姿、文件和时间。跨机位共用 `frame_groups()`。伪彩仅供预览。
 
+在仓库根目录用笔记本或脚本运行以下代码。按提示粘贴包含 `dataset_info.json` 的可信[录制目录](#复跑)。
+
 ```python
 from core.recording_reader import RecordingReader
 from core.rt_lens import RTLens
 
-run = RecordingReader(recording_directory)
+run = RecordingReader(input("RT recording directory: ").strip())
 ego = "ego_vehicle"
 lens = RTLens(run, ego, "fisheye_front", "distance_front", "instance_front")
 print(lens.camera_info)
@@ -36,22 +38,26 @@ for frame in run.frames(ego, lens.names, world=False):
 
 ## 复跑
 
-按[环境说明](../AGENTS.md)准备新目录和连续四端口，串行启服。仅录 19 路并预览时，`RUN` 填录制路径。
+按[安装指南](USER_GUIDE_CN.md#安装)准备好光追显卡，预留端口 3470–3473，在仓库根目录运行。[示例](examples/scene.sh)录制 19 路数据，验证 60 个帧组，并排展示前向距离图和实例图。
 
 ```sh
-.venv/bin/python data_recorder.py --config config/examples/town10hd_rt_lens.yaml --launch-server
-.venv/bin/python tools/preview_recording.py "$RUN" --primary distance_front --secondary instance_front
+bash docs/examples/scene.sh lens
 ```
+
+打开终端所示目录中的 `preview.mp4`。以下完整回归依次使用端口 3710–3713、3720–3723。请逐条执行，重跑时更换输出目录名。
 
 [对照](../tests/smoke_rt_lens.py)可分 `--stage capture` 和 `--stage audit`，同版同配置复验可信归档，查请求哈希、清单、帧与 `verified.json`。[静态测试](../tests/smoke_rt_reference.py)复用正式写入器。另见[全传感器](SENSOR_ACCEPTANCE_CN.md#全传感器一秒回归)。
 
 ```sh
-set -e
-py=.venv/bin/python
-out="raw_data/rt-lens-$(date +%Y%m%d-%H%M%S)"
-"$py" tests/smoke_rt_lens.py "$out" --port 3710
-"$py" tests/smoke_rt_reference.py "$out/reference" --port 3720
-"$py" tests/smoke_all_sensors.py --port 3710 --output "$out/all"
+uv run tests/smoke_rt_lens.py raw_data/lens-ab
+```
+
+```sh
+uv run tests/smoke_rt_reference.py raw_data/lens-reference
+```
+
+```sh
+uv run tests/smoke_all_sensors.py --port 3710
 ```
 
 ## Town10HD 结果

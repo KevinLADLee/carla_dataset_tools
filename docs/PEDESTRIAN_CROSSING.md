@@ -4,13 +4,13 @@
 
 ## Repeat the run
 
-Start an [Epic offscreen server](../AGENTS.md). From the repository root, substitute the recording path after capture.
+After [setup](USER_GUIDE.md#installation), run from the repository root with a ray-tracing GPU and ports 3470–3473 free.
 
 ```sh
-.venv/bin/python data_recorder.py --profile pedestrian_crossing
-.venv/bin/python tests/validate_pedestrian_recording.py raw_data/record_YYYY_MMDD_HHMM
-.venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --crossing --full
+bash docs/examples/scene.sh crossing
 ```
+
+The [example](examples/scene.sh) starts and stops an Epic offscreen server, verifies 210 frame groups and checks the crossing. Open `crossing_preview.mp4` in the printed recording directory.
 
 In Town10HD_Opt, keep the ego vehicle stationary (`parked: true`) without background traffic. Set scene crossing probability and navigation seed. Each named `pedestrians.crossings` entry needs a release blueprint, walkable endpoints across the road (right-handed world meters) and speed in m/s. Hold within 0.5 m of arrival.
 

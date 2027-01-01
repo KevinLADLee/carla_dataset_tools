@@ -16,39 +16,31 @@
 
 ### 普通段
 
-仓库根目录同一终端用空闲端口依次录制。末条可选，`occlusion_acceptance.json` 存各镜头可见性与区间。
+[安装](USER_GUIDE_CN.md#安装)后，准备光追显卡和空闲端口 3690–3693。以下两条命令可在仓库根目录独立运行，每次自动启停服务并打印 `raw_data/` 下的新目录。
+
+录制并验证 480 帧，再检查无探针的自然遮挡。
 
 ```sh
-set -e
-py=.venv/bin/python
-cfg=config/examples/town10hd_flow.yaml
-mkdir -p raw_data
-out=$(mktemp -d "$PWD/raw_data/occlusion-qa-XXXXXXXX")
-"$py" tools/config_validate.py "$cfg"
-"$py" data_recorder.py --config "$cfg" --output-root "$out/normal" --port 3690 --launch-server
-"$py" tools/verify_recording.py "$out"/normal/record_* --config "$cfg"
-"$py" tools/occlusion_qa.py audit "$out"/normal/record_* --tracks-only
+bash docs/examples/traffic.sh tracks
 ```
+
+在录制目录的 `occlusion_acceptance.json` 中查看各镜头的可见区间。只需验证完整性时，用[交通流示例](TRAFFIC_FLOW_CN.md#复跑与核验)。
 
 ### 专项段
 
+重新录制带射线的场景，验证全部 480 帧并检查几何重现首帧的身份。
+
 ```sh
-"$py" tools/occlusion_qa.py record --config "$cfg" --output-root "$out/qa" --port 3690
-"$py" tools/verify_recording.py "$out"/qa/record_* --config "$cfg"
-"$py" tools/occlusion_qa.py audit "$out"/qa/record_* --expected-frames 480
+bash docs/examples/traffic.sh probes
 ```
 
-`record` 管理独占修正服务，默认 `ego_vehicle` 全部实例相机看其余具名车及过街行人。可重复 `--visibility-probes CAMERA TARGET ...` 选子集。
+脚本调用 `tools/occlusion_qa.py record` 启动应用渲染修正的独立服务。默认由 `ego_vehicle` 的全部实例相机观测其他具名车辆和过街行人。自定义采集时，可在 `record` 命令中多次指定 `--visibility-probes CAMERA TARGET ...` 选择机位和目标。
 
 [QualityRecorder](../tools/quality/capture.py) 写盘后、提交前调用 `on_sample`，不改步进、脚本、主体或参数。`visibility_rays.jsonl` 逐帧存机位、世界 ID、蓝图、目标和命中。视野外或超65 m记空。
 
 [轨迹](../tools/quality/trajectory.py)和[重现](../tools/quality/reappearance.py)逐段绑码。`reappearance_frames.csv`、`reappearance.json` 分机位记全遮、轮廓和几何首帧、同码像素及HSS框内点。轮廓可早于射线，HSS可无点。
 
-通过后用副本测同类换码与HSS偏时50 ms，核原件哈希及 `negative_controls.json`。
-
-```sh
-"$py" tests/check_reappearance_faults.py "$out"/qa/record_*
-```
+验收通过后，[脚本](examples/traffic.sh)自动在副本上测试同类换码和 HSS 偏时 50 ms，并核对原件哈希。结果见 `negative_controls.json`。
 
 ## Town10HD 实录
 

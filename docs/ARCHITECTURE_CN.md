@@ -44,7 +44,13 @@ flowchart LR
 
 ## 单次采集和场景控制
 
-根目录运行，端口独占。复用服务省略 `launch_server`。
+使用光追显卡，预留端口 3470–3473，在仓库根目录运行[三帧示例](examples/scene.sh)。
+
+```sh
+bash docs/examples/scene.sh config/profiles/fisheye_hss.yaml
+```
+
+等价的 Python 示例使用端口 3670–3673。复用独立服务时省略 `launch_server`。
 
 ```python
 from pathlib import Path
@@ -60,6 +66,7 @@ directory = DataRecorder(options).record(request)
 report = verify_recording(directory, source)
 if not report["passed"]:
     raise RuntimeError(report["error"])
+print(directory, report["verified_frame_groups"])
 ```
 
 请求只读。按名加载传 `profile="simple"`，核验省略 `source`。兼容 `start_record`。
@@ -74,15 +81,16 @@ if not report["passed"]:
 
 ## 直接提交和恢复批次
 
-首跑需空目录、自含 YAML 和两台专用服务。串行把 `ports` 改为 `port=3670`。
+[并行示例](S2_PARALLEL_CN.md#使用方式)会自动生成两段短录制请求。以下 Python 代码使用两份内置配置，需要光追显卡。首次运行需空目录，预留端口 3670–3673 和 3680–3683 自动启停两台服务。串行时把 `ports` 改为 `port=3670`，删除 `start_interval`。
 
 ```python
 from batch import BatchOptions, batch_status, run_batch
 from core.verification import verify_batch
 
 root = "raw_data/demo_batch"
-options = BatchOptions(ports=(3670, 3680), start_interval=4)
-code = run_batch(root, ["day.yaml", "night.yaml"], options=options)
+inputs = ["config/examples/capture.yaml", "config/profiles/fisheye_hss.yaml"]
+options = BatchOptions(ports=(3670, 3680), launch_server="capture", start_interval=4)
+code = run_batch(root, inputs, options=options)
 print(code, batch_status(root)["counts"])
 if code == 0:
     print(verify_batch(root)["passed"])
@@ -91,8 +99,10 @@ if code == 0:
 恢复时沿用原端口池，省略输入，等锁 180 秒。
 
 ```python
-options = BatchOptions(wait_lock=180)
-code = run_batch(root, options=options)
+from batch import BatchOptions, run_batch
+
+code = run_batch("raw_data/demo_batch", options=BatchOptions(wait_lock=180))
+print(code)
 ```
 
 `command_factory(config, options)` 可包装 `options.command(config)`，保留请求、输出、端口、尝试 ID 和清单。仅 CLI 默认 `handle_signals=True`，等任务完成再暂停。
@@ -117,7 +127,7 @@ code = run_batch(root, options=options)
 4. 先定[标准](SENSOR_ACCEPTANCE_CN.md)，跑架构测试、实录及错误对照。
 
 ```sh
-.venv/bin/python -m unittest tests.test_architecture
+uv run -m unittest tests.test_architecture
 ```
 
 ## 离线部署

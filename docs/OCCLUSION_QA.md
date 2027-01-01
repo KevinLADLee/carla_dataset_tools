@@ -16,39 +16,31 @@ Both occlusion audits target Town10HD with moving ego, six fisheye/instance pair
 
 ### Routine run
 
-Run both captures sequentially from the repository root in one shell on free ports. The optional last command saves per-camera visibility and intervals in `occlusion_acceptance.json`.
+After [setup](USER_GUIDE.md#installation), use a ray-tracing GPU and free ports 3690–3693. Run either example from the repository root. Each starts its own server and prints a fresh directory under `raw_data/`.
+
+Record and verify 480 frames, then check natural occlusions without probes.
 
 ```sh
-set -e
-py=.venv/bin/python
-cfg=config/examples/town10hd_flow.yaml
-mkdir -p raw_data
-out=$(mktemp -d "$PWD/raw_data/occlusion-qa-XXXXXXXX")
-"$py" tools/config_validate.py "$cfg"
-"$py" data_recorder.py --config "$cfg" --output-root "$out/normal" --port 3690 --launch-server
-"$py" tools/verify_recording.py "$out"/normal/record_* --config "$cfg"
-"$py" tools/occlusion_qa.py audit "$out"/normal/record_* --tracks-only
+bash docs/examples/traffic.sh tracks
 ```
+
+Open `occlusion_acceptance.json` in the recording directory for visibility intervals by camera. For integrity alone, use the [traffic flow example](TRAFFIC_FLOW.md#repeat-and-verify).
 
 ### Probe run
 
+Record a new scene with rays, verify all 480 frames and check identity at first return.
+
 ```sh
-"$py" tools/occlusion_qa.py record --config "$cfg" --output-root "$out/qa" --port 3690
-"$py" tools/verify_recording.py "$out"/qa/record_* --config "$cfg"
-"$py" tools/occlusion_qa.py audit "$out"/qa/record_* --expected-frames 480
+bash docs/examples/traffic.sh probes
 ```
 
-`record` manages a dedicated corrected server. All `ego_vehicle` instance cameras target other named vehicles and crossing pedestrians by default. Repeat `--visibility-probes CAMERA TARGET ...` to select subsets.
+The script calls `tools/occlusion_qa.py record` to start a dedicated corrected server. All `ego_vehicle` instance cameras target other named vehicles and crossing pedestrians by default. For custom captures, repeat `--visibility-probes CAMERA TARGET ...` on the `record` command to select subsets.
 
 [QualityRecorder](../tools/quality/capture.py) runs `on_sample` after sensor writes and before index commit. It changes no ticks, scripts, actors or settings. `visibility_rays.jsonl` stores camera, world ID, blueprint, target and hits per frame. Out-of-view or beyond 65 m gives an empty list.
 
 [Tracks](../tools/quality/trajectory.py) and [reappearance](../tools/quality/reappearance.py) bind actor IDs to codes per run. `reappearance_frames.csv` and `reappearance.json` separate physical occlusion, first silhouette, geometric return, original-code pixels and HSS hits by camera. Silhouettes can precede ray hits. HSS can miss the object.
 
-After acceptance, test same-class swaps and 50 ms HSS shifts on copies. Check original hashes and `negative_controls.json`.
-
-```sh
-"$py" tests/check_reappearance_faults.py "$out"/qa/record_*
-```
+After acceptance, the [script](examples/traffic.sh) tests same-class swaps and a 50 ms HSS shift on copies, then checks the original hashes. See `negative_controls.json`.
 
 ## Town10HD regression
 

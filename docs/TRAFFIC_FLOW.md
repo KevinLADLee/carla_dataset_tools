@@ -29,18 +29,13 @@ Omit light settings for map defaults. Recording defaults off. Use `{record_state
 
 ## Repeat and verify
 
-From the repository root reserve four consecutive ports. [S2](S2_BATCH.md) accepts the same YAML.
+After [setup](USER_GUIDE.md#installation), use a ray-tracing GPU and free ports 3690–3693. Run from the repository root.
 
 ```sh
-set -e
-py=.venv/bin/python
-cfg=config/examples/town10hd_flow.yaml
-"$py" tools/config_validate.py "$cfg"
-mkdir -p raw_data
-out=$(mktemp -d "$PWD/raw_data/flow-XXXXXXXX")
-"$py" data_recorder.py --config "$cfg" --output-root "$out" --port 3690 --launch-server
-"$py" tools/verify_recording.py "$out"/record_* --config "$cfg"
+bash docs/examples/traffic.sh flow
 ```
+
+The [script](examples/traffic.sh) validates the YAML, starts a dedicated server, records 480 frames and verifies them against the same YAML. Each run prints a new directory under `raw_data/`. [S2](S2_BATCH.md) accepts the same file.
 
 Require `passed=true` and `status=complete`. Interrupted runs report only committed groups. Match observations by master index.
 

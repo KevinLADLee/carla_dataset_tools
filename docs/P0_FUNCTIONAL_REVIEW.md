@@ -14,9 +14,17 @@ Live build `82aad74`. Only offline tools, labels and tests changed in `fb59410`.
 - [Serial recovery](S2_BATCH.md#run-and-resume) probes external RPC before spending an attempt. Offline servers pause dispatch.
 - JSON conversion preserves inline actors, sensors and timing. Reject missing references, invalid inputs and overwrites. Use fresh split files.
 
+Check conversion and split generation offline with temporary inputs.
+
 ```sh
-python tools/config_convert.py requests/ --batch -o converted/
-python tools/data_generate_imageset.py NEW.txt 15 25 --step 3
+uv run -m unittest tests.test_config_convert tests.test_tool_inputs
+```
+
+For your own capture JSONs in `requests/`, use `uv run tools/config_convert.py requests/ --batch -o raw_data/converted/`. To write frame numbers 15, 18, 21 and 24 to a new KITTI split, run the following once.
+
+```sh
+mkdir -p raw_data
+uv run tools/data_generate_imageset.py raw_data/split.txt 15 25 --step 3
 ```
 
 KITTI and YOLO warn and skip unpaired views in automatic mode. Explicit invalid views fail. Fixes cover radar and empty previews, headless DVS, image I/O exits and profile listing errors. Viewer exit preserves the world. Maps change only on request.
@@ -52,19 +60,13 @@ Check [events](SENSOR_LIDAR_NAV_V2X.md) by time, station, actor, count and index
 
 ## Repeat
 
-[Set up](../AGENTS.md) and run sequentially from the repository root. Reserve four consecutive ports per service plus 8000. Inject faults only into new test directories and script-owned services.
+[Set up](../AGENTS.md) a ray-tracing GPU and free ports 3760–3763, 3770–3773, 3780–3783 and 8000. Run from the repository root.
 
 ```sh
-set -e
-out="raw_data/p0-$(date +%Y%m%d-%H%M%S)"
-python -m unittest discover -s tests
-python tests/smoke_all_sensors.py --output "$out/all" --port 3760
-python tests/smoke_all_sensors.py --verify-only "$out"/all/record_*
-python tests/smoke_rt_storage.py "$out/town10" --port 3770
-python tools/verify_recording.py "$out"/town10/takes/record_*
-python tests/smoke_capture_batch.py "$out/queue" --per-cell 2 --port 3780
-python tools/verify_recording.py "$out/queue/batch" --batch --workers 2
+bash docs/examples/p0.sh
 ```
+
+The [script](examples/p0.sh) runs unit tests, then records and independently verifies all sensors, Town10HD RT storage and eight queued jobs in sequence. The new directory printed under `raw_data/` contains `all/`, `town10/` and `queue/`. Faults affect only test-owned jobs and processes.
 
 ## Local evidence
 

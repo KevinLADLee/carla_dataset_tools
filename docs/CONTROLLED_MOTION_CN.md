@@ -30,26 +30,19 @@
 
 ## 复跑
 
-根目录串行，独占服务和新目录。DVS、雷达用正式写入器，雷达需空场景。
+**终端 1。** 在仓库根目录启动空场景独占服务，预留端口 2000–2003 和交通管理器端口 8000。等到出现 `Ready`。
 
 ```sh
-.venv/bin/python -c "from pathlib import Path; import yaml; p = yaml.safe_load(Path('config/profiles/default.yaml').read_text()); p['recording']['frame_total'] = 3; Path('raw_data/default-three.yaml').write_text(yaml.safe_dump(p, sort_keys=False))"
-.venv/bin/python data_recorder.py --port 2000 --config raw_data/default-three.yaml --output-root raw_data/default-three
-.venv/bin/python tests/smoke_motion_flow.py --port 2000 --output-root raw_data/controlled-flow
-.venv/bin/python tests/smoke_dvs_stimulus.py raw_data/controlled-dvs --port 2000
-.venv/bin/python -c "import carla; c = carla.Client('127.0.0.1', 2000); c.set_timeout(90); c.load_world('Town10HD_Opt')"
-.venv/bin/python tests/smoke_moving_radar.py raw_data/controlled-radar --port 2000 --record
+uv run docs/examples/server.py
 ```
 
-离线核验原件。
+**终端 2。** 在同一目录依次运行四项测试。脚本用默认配置录制三帧，检查光流和 DVS，再加载空的 Town10HD_Opt 测试雷达。DVS 和雷达均使用正式写入器。
 
 ```sh
-audit=raw_data/audits/manifest-motion-qh0clu
-.venv/bin/python tests/smoke_default_manifest.py "$audit/manifest/recordings/record_2026_1205_2245"
-.venv/bin/python tests/smoke_motion_flow.py --verify "$audit/flow/record_2026_1205_2244"
-.venv/bin/python tests/smoke_dvs_stimulus.py "$audit/dvs/record02" --check-only
-.venv/bin/python tests/smoke_moving_radar.py "$audit/radar/recording"
+bash docs/examples/motion.sh record
 ```
+
+脚本会复验已保存的数据，并在 `Replay offline` 后打印本次录制专用的命令，路径位于 `raw_data/` 下。回到终端 1 按 Ctrl+C 关闭服务，之后可直接复制该命令离线复验。
 
 ## 本地证据
 

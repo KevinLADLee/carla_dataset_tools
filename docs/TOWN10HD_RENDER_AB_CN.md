@@ -4,24 +4,13 @@
 
 ## 复跑
 
-仓库根目录确保 `raw_data/` 存在，用同一GPU顺序运行两次正式质检。每次用新目录和独占服务。固定Town10HD_Opt西向场景、主体、路线、种子、天气、Epic画质、每像素64次采样和鱼眼阻塞回读。
+[安装](USER_GUIDE_CN.md#安装)后，准备光追显卡，预留端口 3108–3111，在仓库根目录运行。
 
 ```bash
-audit=$(mktemp -d -p raw_data town10-render-XXXXXX)
-py=.venv/bin/python
-"$py" tests/validate_render_reappearance.py scene "$audit/scene.yaml"
-targets=(parked_target crossing_01 crossing_02 return_01 return_02 traffic_sedan traffic_suv)
-for mode in stock capture; do
-    "$py" tools/occlusion_qa.py record --config "$audit/scene.yaml" --output-root "$audit/$mode" \
-        --port 3108 --launch-server "$mode" \
-        --visibility-probes ego_vehicle/instance_front_left "${targets[@]}" \
-        --visibility-probes ego_vehicle/instance_front "${targets[@]}"
-    OPENBLAS_NUM_THREADS=1 OPENCV_FOR_THREADS_NUM=2 "$py" tests/validate_occlusion_recording.py "$audit/$mode"/record_*
-    "$py" tests/validate_render_reappearance.py audit "$audit/$mode"/record_*
-done
-"$py" tests/check_reappearance_faults.py "$audit/capture"/record_*
-"$py" tests/compare_town_render.py "$audit/stock"/record_* "$audit/capture"/record_* "$audit/comparison.json"
+bash docs/examples/town10hd_render.sh
 ```
+
+[脚本](examples/town10hd_render.sh)先后用独立服务录制默认和修正渲染。两次采用相同的 Town10HD_Opt 西向场景、主体、路线、种子、天气、Epic 画质、每像素 64 次采样和鱼眼阻塞回读。在终端打印的 `raw_data/` 新目录中查看 `comparison.json`。
 
 `--launch-server` 默认加载三项修正，对照用 `stock`。保存独立目录的 `Saved/Config/Linux/Engine.ini`、启动参数和SHA-256。`external` 由启动者管理。批次续录校验渲染哈希。
 

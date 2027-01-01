@@ -47,9 +47,16 @@ Use fixed synchronous ticks. Archive parameters, map, spawns and independent mea
 
 ## Reproduction and evidence
 
+Run the offline tests from the repository root.
+
 ```sh
-.venv/bin/python -m unittest tests.test_nonvisual_acceptance tests.test_carla1_sensors
-.venv/bin/python tests/validate_sensor_recording.py /path/to/recording --config /path/to/recorded-capture.yaml
+uv run -m unittest tests.test_nonvisual_acceptance tests.test_carla1_sensors
+```
+
+For a live test, use a ray-tracing GPU and free ports 3700–3703. This command starts and stops its own server, records one second, checks the [fixture](../tests/fixtures/all_sensors.yaml) and replays all sensors offline. For an existing trusted recording, see the [offline check](USER_GUIDE.md#test-all-sensors).
+
+```sh
+bash docs/examples/sensors.sh all
 ```
 
 The following parser runs share prefix `raw_data/record_2026_1130_`. Regressions cover timing, multiple senders, empty radar, duplicate summaries, invalid tags and high-bit IDs.

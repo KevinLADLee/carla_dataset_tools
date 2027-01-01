@@ -59,22 +59,13 @@
 
 ## 复跑
 
-仓库根目录按 [AGENTS.md](../AGENTS.md) 设置 `CARLA_ROOT`，启用 GPU 渲染，预留 3670–3673、3680–3683 和 3690–3693。需新目录与原 100 项快照。故障测试会终止自启的首个服务及调度器。
+按[环境说明](../AGENTS.md)配置 CARLA，启用 GPU 渲染，预留端口 3670–3673、3680–3683 和 3690–3693。在仓库根目录运行，预计耗时数小时。并行故障测试会终止自启的首个服务及调度器。
 
 ```sh
-set -e
-py=.venv/bin/python
-out=$(mktemp -d "$PWD/raw_data/audits/post-refactor-XXXXXXXX")
-src=raw_data/audits/s2_20261216/full/batch
-for mode in probe parallel; do
-    "$py" tests/smoke_parallel_batch.py "$mode" "$src" "$out/$mode" --port 3670
-    "$py" tests/validate_parallel_batch.py "$out/$mode"
-done
-"$py" tools/town10hd_batch.py "$out/town" --port 3690 --reappearance --stage capture
-"$py" tools/town10hd_batch.py "$out/town" --port 3690 --reappearance --stage audit
-"$py" tools/verify_recording.py "$out/town" --batch --workers 3
-"$py" tests/check_reappearance_faults.py "$out"/town/west_avenue/record_*
+bash docs/examples/parallel_checks.sh post-refactor
 ```
+
+[脚本](examples/parallel_checks.sh)在本地冻结 100 份 [S2 请求](S2_PARALLEL_CN.md#复跑对照)。精确复现时，在命令末尾追加可信的原批次目录。脚本先运行预检和并行核验，再录制三条 Town10HD 路线，审计各段，用三个工作进程核验发布批次，并在西线测试重现时序故障。终端会打印 `raw_data/` 下的新目录，内含 `probe/`、`parallel/` 和 `town/`。
 
 补充检查及输出仅存本机。[轨迹](#evidence-24) · [错配](#evidence-25) · [在途核对](#evidence-26) · [汇总](#evidence-27)
 

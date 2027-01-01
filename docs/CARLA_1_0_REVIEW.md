@@ -22,13 +22,31 @@ Both P0 exits left the server ticking. Three default frames covered 6 actors, 7 
 
 New labels are right-handed. Routes and roadside metadata use native axes. For legacy files, check `pose_axes` before projecting DVS, recover static offsets from the map and restitch BEV from original tiles.
 
-`dataset_info.json` records digests for the original `capture.yaml` and embedded-route `capture.resolved.yaml`. `ConfigManager.load_recording` verifies the selected copy without the external route. Run from the root on a [dedicated server](../AGENTS.md). Tests change maps.
+`dataset_info.json` records digests for the original `capture.yaml` and embedded-route `capture.resolved.yaml`. `ConfigManager.load_recording` verifies the selected copy without the external route.
+
+Run the offline tests from the repository root.
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/python tests/smoke_recording.py --port 2000
-.venv/bin/python tests/smoke_sensor_profiles.py --port 2000
-.venv/bin/python tests/smoke_multirate.py --port 2000
-.venv/bin/python tests/smoke_sensor_reference.py --port 2000
-.venv/bin/python tests/test_sensor_data_format.py --data-dir /path/to/recording_or_batch -v
+uv run -m unittest discover -s tests
+```
+
+**Terminal 1.** Reserve ports 2000–2003 and Traffic Manager port 8000. Start a dedicated server and wait for `Ready`.
+
+```sh
+uv run docs/examples/server.py
+```
+
+**Terminal 2.** Run these tests one at a time. They switch maps and need exclusive recording access. Press Ctrl+C in terminal 1 when finished.
+
+```sh
+uv run tests/smoke_recording.py
+uv run tests/smoke_sensor_profiles.py
+uv run tests/smoke_multirate.py
+uv run tests/smoke_sensor_reference.py
+```
+
+To check file formats, stop the previous server and reserve ports 3700–3703. This example records a [rainy night in Town12](../config/examples/capture.yaml) on its own server, validates the recording and prints a ready-to-run offline command. Its `--data-dir` also accepts a trusted batch directory.
+
+```sh
+bash docs/examples/sensors.sh sample
 ```

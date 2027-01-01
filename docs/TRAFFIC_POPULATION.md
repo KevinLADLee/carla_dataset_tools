@@ -28,26 +28,18 @@ In `dataset_info.json` check `background_vehicles` requested/spawned counts and 
 
 Match `pedestrian_tracks.csv` poses to world IDs and decoded sensor frames, ordered and unique within 1 µs. Legacy runs without vehicle IDs support only a count floor. Routine capture has no probes. Use [fixed crossings](../config/examples/town10hd_flow.yaml) for dedicated tests.
 
-From the repository root, reserve four consecutive ports. For routine use stop after main verification. Each run starts a separate server.
+After [setup](USER_GUIDE.md#installation), use a ray-tracing GPU and free ports 3690–3693. Run either example from the repository root. The [script](examples/traffic.sh) prints a fresh directory under `raw_data/` and starts a dedicated server for each capture.
+
+**Record and verify 120 frames** with eight background vehicles and twelve walkers.
 
 ```sh
-set -e
-py=.venv/bin/python
-cfg=config/examples/town10hd_population.yaml
-mkdir -p raw_data
-out=$(mktemp -d "$PWD/raw_data/population-XXXXXXXX")
-"$py" tools/config_validate.py "$cfg"
-"$py" data_recorder.py --config "$cfg" --output-root "$out/main" --port 3690 --launch-server
-"$py" tools/verify_recording.py "$out"/main/record_* --config "$cfg"
+bash docs/examples/traffic.sh population
+```
 
-sed 's/frame_total: 120/frame_total: 12/' "$cfg" > "$out/repeat.yaml"
-sed 's/seed: 17/seed: 73/; s/radius_m: 70, seed: 73/radius_m: 70, seed: 131/' "$out/repeat.yaml" > "$out/other.yaml"
-for take in repeat other; do
-    "$py" tools/config_validate.py "$out/$take.yaml"
-    "$py" data_recorder.py --config "$out/$take.yaml" --output-root "$out/$take" --port 3690 --launch-server
-    "$py" tools/verify_recording.py "$out/$take"/record_* --config "$out/$take.yaml"
-done
-"$py" tests/validate_traffic_population.py "$out"/main/record_* "$out"/repeat/record_* "$out"/other/record_* > "$out/report.json"
+**Compare seeds** in one independent test. The script records the main scene and two 12-frame runs, first with the same seeds and then with new ones. Check `report.json` for `same_seed_matches` and `different_seed_changes_starts`. Both should be true.
+
+```sh
+bash docs/examples/traffic.sh seeds
 ```
 
 ## Live results

@@ -4,11 +4,13 @@
 
 ## Record or resume
 
-Run from the repository root with a new destination. Repeat in place to reuse complete, configuration-matched segments.
+After [setup](USER_GUIDE.md#installation), use a ray-tracing GPU and free ports 3140–3143. Run from the repository root to record three two-minute routes with visibility probes.
 
 ```sh
-.venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected_repeat --port 3140 --reappearance
+uv run tools/town10hd_batch.py raw_data/batches/town10hd_probes --port 3140 --reappearance
 ```
+
+Repeat to reuse complete, configuration-matched segments. Choose a new folder for a fresh batch. Check `batch_acceptance.json` and open `highlights.mp4` in the batch folder.
 
 `--reappearance` runs one dedicated CARLA 1.0 server per strict Town10HD_Opt route. Fix Epic, 64 samples/pixel, blocking readback and three occlusion corrections in separate user directories. Retain manifests, hashes, `capture.yaml`, `Engine.ini`, `visibility_rays.jsonl`, `reappearance_frames.csv`, `reappearance.json` and `occlusion_acceptance.json`.
 

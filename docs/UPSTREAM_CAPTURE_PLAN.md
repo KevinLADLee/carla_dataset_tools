@@ -8,11 +8,10 @@ The 2026-11-30 single-agent brief started at `dev@633fa9a`. One portable YAML sh
 
 ## First milestone and handoff
 
-Run from the repository root against a dedicated server. Verify the resulting directory with the [A1–A6 commands](CAPTURE_HANDOFF.md). Automated handoff passed. An independent agent ran A3 from a terminal. Human replication is still pending.
+From the repository root, reserve ports 3470–3473. The [example](examples/scene.sh) starts its own server, records Town12 and verifies the new files. [A1–A6 handoff checks](CAPTURE_HANDOFF.md) passed in automation. An independent agent ran A3 from a terminal. Human replication is still pending.
 
 ```sh
-.venv/bin/python tools/config_validate.py config/examples/capture.yaml
-.venv/bin/python data_recorder.py --config config/examples/capture.yaml --port 2000
+bash docs/examples/scene.sh config/examples/capture.yaml
 ```
 
 **Town12.** `HardRainNight`, one ego and five background vehicles. Front `rgb_front` at 800 × 600, 90°. Roof `lidar_roof` at 32 channels, 50 m, nominal 320,000 points/s. Use PLY and index counts for actual returns. With `frame_step=1` and 0.05 s ticks, 10 simulated seconds yield 200 groups spanning 9.95 s. Count warmup separately. The first load hit the 10 s RPC timeout. Keeping that failure record and raising map load and reload timeouts to 120 s yielded a complete rerun.

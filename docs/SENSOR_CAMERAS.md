@@ -44,17 +44,23 @@ Fix map, poses, exposure, weather and timestep. Save attributes, resolution, war
 
 ## Reproduce
 
-Run [encoding tests](../tests/test_camera_acceptance.py) and check a real archive with `capture.yaml`. Reserve a running CARLA server for the last two commands.
+Run the [offline encoding tests](../tests/test_camera_acceptance.py) from the repository root. Use the [all-sensor test](SENSOR_ACCEPTANCE.md#all-sensor-smoke-test) to check a recording against its original `capture.yaml`.
 
 ```sh
-.venv/bin/python -m unittest discover -s tests -p test_semantic_palette.py
+uv run -m unittest -v tests.test_semantic_palette tests.test_camera_acceptance
 ```
 
+**Terminal 1.** Reserve ports 2000–2003 and Traffic Manager port 8000. Start a dedicated server and wait for `Ready`.
+
 ```sh
-.venv/bin/python -m unittest -v tests.test_camera_acceptance
-.venv/bin/python tests/validate_sensor_recording.py /path/to/recording
-.venv/bin/python tests/smoke_sensor_profiles.py --port 2000
-.venv/bin/python tests/smoke_sensor_reference.py --port 2000
+uv run docs/examples/server.py
+```
+
+**Terminal 2.** Run these tests one at a time. They switch maps and need exclusive recording access. Press Ctrl+C in terminal 1 when finished.
+
+```sh
+uv run tests/smoke_sensor_profiles.py
+uv run tests/smoke_sensor_reference.py
 ```
 
 The [road test](../tests/smoke_sensor_reference.py) checks five [rays](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/python_api.md#carla.World.cast_ray) at Town01_Opt spawn 1. Mount 6 m above the road, record six frames across nine streams and inspect the final three central 20×20 areas. Apply depth and static flow limits, ≥99% road in both masks and the same minimum for the dominant instance. Check LiDAR height and tags, GNSS [projection](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/python_api.md#carla.Map.transform_to_geolocation) and level east-facing IMU.
@@ -68,9 +74,10 @@ Look down from Town02_Opt spawn 25 at 640×480, step 0.05 s. Move both cameras i
 
 2026-12-05 frames 514389–514411. Seven static frames had zero median flow. The 16 moving frames had 171–177 matches each (2,803 total), worst median endpoint error 0.6051 px. Swapping axes gave ≥13.66 px and reversing signs ≥19.32 px. Inspect `motion_flow_acceptance.json` and `motion_flow_tracks.csv`.
 
+Run in a second terminal while the dedicated server above is running. This command creates and verifies a new recording. For offline replay, replace `--output-root raw_data/flow_reference` with `--verify` followed by the directory containing the report.
+
 ```sh
-.venv/bin/python tests/smoke_motion_flow.py --port 2960 --output-root raw_data/flow_reference
-.venv/bin/python tests/smoke_motion_flow.py --verify raw_data/flow_reference/record_YYYY_MMDD_HHMM
+uv run tests/smoke_motion_flow.py --output-root raw_data/flow_reference
 ```
 
 <a name="surround-view-and-ipm"></a>
@@ -81,9 +88,10 @@ Look down from Town02_Opt spawn 25 at 640×480, step 0.05 s. Move both cameras i
 - Project 20×20 m at vehicle z=0, front at the top and vehicle left on the left, 4 cm/px. Mask vehicle and unseen ground transparent. Weight by angle and image boundary. Invalid pixels cannot vote or count. In the 3–8 m annulus require ≥98% coverage and ≥70% overlap. Raised objects introduce parallax.
 - Sample 19 evenly spaced frames against independent synchronized overhead pinhole images. Limit depth to within 5 cm of the plane. Use bidirectional normalized correlation over 88 cm at 4 cm resolution. Require ≥12 matches in at least one frame per third, median displacement ≤15 cm for every qualifying frame. Require ≥3 cumulative matches and the same median limit per adjacent seam and per camera ≥60° off-axis. Report sparse counts.
 
+Run this example separately with a ray-tracing GPU and ports 3700–3703 free. It starts and stops its own server, records the surround cameras, verifies every frame and writes the IPM checks to `surround_acceptance.json`.
+
 ```sh
-.venv/bin/python tests/validate_sensor_recording.py raw_data/record_YYYY_MMDD_HHMM
-.venv/bin/python tests/validate_surround_recording.py raw_data/record_YYYY_MMDD_HHMM
+bash docs/examples/sensors.sh surround
 ```
 
 `raw_data/record_2026_1202_0138`, `06c8b71`, RTX 4090 Epic, Town10HD_Opt frames 710266–710445. Over 40.53 m all 1,080 times matched. Coverage 100%, overlap 76.63%. Of 649 overhead matches, 17 frames qualified (worst median 8.94 cm), two had nine each. Seams yielded 691 matches at 0–4 cm, off-axis 121 at 4.0–5.7 cm. Zero means same pixel. See `surround_acceptance.json`, `preview.mp4` and `ipm/index.csv`.

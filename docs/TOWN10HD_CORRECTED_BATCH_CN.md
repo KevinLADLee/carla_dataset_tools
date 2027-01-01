@@ -4,11 +4,13 @@
 
 ## 录制与续录
 
-仓库根目录指定新目录复跑。原目录重跑复用配置一致的完整段。
+[安装](USER_GUIDE_CN.md#安装)后，准备光追显卡，预留端口 3140–3143，在仓库根目录运行。录制三条带可见性探针的路线，每条两分钟。
 
 ```sh
-.venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected_repeat --port 3140 --reappearance
+uv run tools/town10hd_batch.py raw_data/batches/town10hd_probes --port 3140 --reappearance
 ```
+
+重复运行会复用配置一致的完整段，重新采集请换新目录。在批次目录中检查 `batch_acceptance.json` 并打开 `highlights.mp4`。
 
 `--reappearance` 在Town10HD_Opt每条严格路线独立启动CARLA 1.0，固定Epic、每像素64次、阻塞回读及独立目录三项遮挡修正。保存清单、哈希、`capture.yaml`、`Engine.ini`、`visibility_rays.jsonl`、`reappearance_frames.csv`、`reappearance.json` 和 `occlusion_acceptance.json`。
 

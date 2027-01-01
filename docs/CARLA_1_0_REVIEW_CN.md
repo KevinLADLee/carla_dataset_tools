@@ -22,13 +22,31 @@ P0 两轮通过。默认三帧 6 主体 7 路 21 条、道路六帧通过。[Tow
 
 标签右手系，路线及路侧元数据原生系。旧 DVS 查 `pose_axes`，静态偏移查地图，BEV 重拼。
 
-`dataset_info.json` 存原 `capture.yaml` 和内联版 `capture.resolved.yaml` 摘要。`ConfigManager.load_recording` 核验，免外部路线。仓库根目录用[独占服务](../AGENTS.md)复跑，会切图。
+`dataset_info.json` 存原 `capture.yaml` 和内联版 `capture.resolved.yaml` 摘要。`ConfigManager.load_recording` 核验，免外部路线。
+
+在仓库根目录运行离线测试。
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/python tests/smoke_recording.py --port 2000
-.venv/bin/python tests/smoke_sensor_profiles.py --port 2000
-.venv/bin/python tests/smoke_multirate.py --port 2000
-.venv/bin/python tests/smoke_sensor_reference.py --port 2000
-.venv/bin/python tests/test_sensor_data_format.py --data-dir /path/to/recording_or_batch -v
+uv run -m unittest discover -s tests
+```
+
+**终端 1。** 预留端口 2000–2003 和交通管理器端口 8000，启动独占服务并等待 `Ready`。
+
+```sh
+uv run docs/examples/server.py
+```
+
+**终端 2。** 以下测试会切换地图，请逐条运行，期间不要并行录制。完成后在终端 1 按 Ctrl+C 关闭服务。
+
+```sh
+uv run tests/smoke_recording.py
+uv run tests/smoke_sensor_profiles.py
+uv run tests/smoke_multirate.py
+uv run tests/smoke_sensor_reference.py
+```
+
+如需验证文件格式，停止前面的服务后预留端口 3700–3703。以下命令独立录制一段 [Town12 雨夜](../config/examples/capture.yaml)，验证后打印可直接复制的离线检查命令。也可将其 `--data-dir` 改为可信批次目录。
+
+```sh
+bash docs/examples/sensors.sh sample
 ```

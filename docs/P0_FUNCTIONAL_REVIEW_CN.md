@@ -14,9 +14,17 @@
 - [串行调度](S2_BATCH_CN.md#运行和恢复)先探测外部 RPC，离线暂停不耗尝试。
 - JSON 转换保留内联主体、传感器、步数与步长，拒缺引用、无效输入及覆盖。划分用新文件。
 
+用临时输入离线检查格式转换和数据划分。
+
 ```sh
-python tools/config_convert.py requests/ --batch -o converted/
-python tools/data_generate_imageset.py NEW.txt 15 25 --step 3
+uv run -m unittest tests.test_config_convert tests.test_tool_inputs
+```
+
+若在 `requests/` 中已有自己的采集 JSON，可用 `uv run tools/config_convert.py requests/ --batch -o raw_data/converted/` 转换。要把帧号 15、18、21 和 24 写入新的 KITTI 划分文件，执行一次以下命令。
+
+```sh
+mkdir -p raw_data
+uv run tools/data_generate_imageset.py raw_data/split.txt 15 25 --step 3
 ```
 
 KITTI、YOLO 自动跳过缺配对机位并告警，显式指定不合格机位时返回失败。修复雷达和空帧预览、无桌面 DVS、图像读写退出码与配置列表。退出观察器时保留世界，地图工具仅在指定地图时切换。
@@ -52,19 +60,13 @@ KITTI、YOLO 自动跳过缺配对机位并告警，显式指定不合格机位�
 
 ## 复跑
 
-[配置环境](../AGENTS.md)后从根目录串行执行，每服务预留连续四端口，另留 8000。仅向新目录和自启服务注入故障。
+按[环境说明](../AGENTS.md)配置光追显卡，预留端口 3760–3763、3770–3773、3780–3783 和 8000。从仓库根目录运行。
 
 ```sh
-set -e
-out="raw_data/p0-$(date +%Y%m%d-%H%M%S)"
-python -m unittest discover -s tests
-python tests/smoke_all_sensors.py --output "$out/all" --port 3760
-python tests/smoke_all_sensors.py --verify-only "$out"/all/record_*
-python tests/smoke_rt_storage.py "$out/town10" --port 3770
-python tools/verify_recording.py "$out"/town10/takes/record_*
-python tests/smoke_capture_batch.py "$out/queue" --per-cell 2 --port 3780
-python tools/verify_recording.py "$out/queue/batch" --batch --workers 2
+bash docs/examples/p0.sh
 ```
+
+[脚本](examples/p0.sh)先运行单元测试，再依次录制并独立核验全传感器、Town10HD 光追存储和八项队列任务。终端打印的 `raw_data/` 新目录内含 `all/`、`town10/` 和 `queue/`。仅向测试创建的任务及进程注入故障。
 
 ## 本地证据
 

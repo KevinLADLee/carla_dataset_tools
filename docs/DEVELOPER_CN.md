@@ -2,7 +2,7 @@
 
 [English version](DEVELOPER.md)
 
-[安装](../README_CN.md#首次安装)后在仓库根目录设置 `CARLA_ROOT` 并激活 `.venv`。
+按[安装指南](USER_GUIDE_CN.md#安装)准备环境，在仓库根目录执行命令。Python 示例可用 `uv run python` 运行。
 
 [代码导航](#代码导航) · [场景配置](#配置场景) · [Python 接口](#录制与验证) · [路线与 V2X](#控制场景主体) · [扩展与测试](#扩展与测试)
 
@@ -17,7 +17,7 @@
 
 ## 配置场景
 
-保存为 `config/profiles/demo.yaml`，以 20 Hz 录一秒。复用 `&rgb` 时分别指定名称和位姿。
+运行 `uv run tools/config_validate.py --profile simple` 可先检查内置场景。要以 20 Hz 录制一秒 RGB，将以下内容保存为仓库根目录的 `demo.yaml`。复用 `&rgb` 时分别指定名称和位姿。
 
 ```yaml
 # Save ceil(frame_total / frame_step) groups, starting at tick 0.
@@ -51,7 +51,6 @@ actors:
 from config.config_manager import ConfigManager
 
 cm = ConfigManager()
-demo = cm.load_config("config/profiles/demo.yaml")
 maps = {
     cm.load_config(cm.profiles_dir / f"{name}.yaml")["recording"]["map"]
     for name in cm.list_profiles()
@@ -68,7 +67,13 @@ print(sorted(cm.VALID_SENSOR_TYPES))
 
 ## 录制与验证
 
-预留端口 3670–3673。示例自动启停服务，用光追显卡录三帧鱼眼和 HSS。将 `source` 换成上例路径可单录 RGB。
+在光追显卡上运行内置的三帧鱼眼和 HSS 示例，预留端口 3470–3473。
+
+```sh
+bash docs/examples/scene.sh config/profiles/fisheye_hss.yaml
+```
+
+Python 版本使用端口 3670–3673。要录制自己的 RGB 场景，设为 `source = Path("demo.yaml")`。
 
 ```python
 from pathlib import Path
@@ -131,11 +136,16 @@ sensor.other.v2x_custom   CustomV2XSensor.send_text, vehicles and infrastructure
 {"type":"RSU","name":"infrastructure_rsu","location":{"x":90,"y":180,"z":5}}
 ```
 
-**鸟瞰图。** 独占服务加载 Town02，拼接 RGB、深度、归一化深度及语义 PNG，保存 `metadata.json`。高度用米，视场角用度，瓦片尺寸用像素。
+**鸟瞰图。** 启动[独立服务](examples/server.py)，预留端口 2000–2003。看到 `Ready` 后打开第二个终端，采集完成后按 Ctrl+C 停止服务。
 
 ```bash
-python tools/capture_map_bev.py --map Town02_Opt --output bev_output \
-  --height 120 --fov 60 --overlap 0.15 --resolution 2000
+uv run docs/examples/server.py
+```
+
+在第二个终端加载 Town02，将 RGB、深度、归一化深度、语义 PNG 和 `metadata.json` 保存到新目录。默认高度 120 米，视场角 60°，重叠 15%，瓦片边长 2000 像素。
+
+```bash
+uv run tools/capture_map_bev.py --map Town02_Opt --output raw_data/bev
 ```
 
 ## 扩展与测试
@@ -146,11 +156,11 @@ python tools/capture_map_bev.py --map Town02_Opt --output bev_output \
 遵循 PEP 8，功能分支测试后再提合并请求，排除实录。
 
 ```bash
-python -m unittest tests.test_architecture
-python -m unittest discover -s tests
+uv run -m unittest tests.test_architecture
+uv run -m unittest discover -s tests
 git diff --check
 ```
 
-用 `python tools/debug_info.py --port 2000` 查出生点。给 `data_recorder.py` 加 `--verbose` 对比步进与写盘耗时。按索引核对回调帧号和时间戳，重测[传感器](SENSOR_ACCEPTANCE_CN.md)和[录制](ARCHITECTURE_REGRESSION_CN.md)。
+用 `uv run tools/debug_info.py` 查出生点。给 `data_recorder.py` 加 `--verbose` 对比步进与写盘耗时。按索引核对回调帧号和时间戳，重测[传感器](SENSOR_ACCEPTANCE_CN.md)和[录制](ARCHITECTURE_REGRESSION_CN.md)。
 
 [项目首页](../README_CN.md) · [用户指南](USER_GUIDE_CN.md) · [开发流程](../AGENTS.md)

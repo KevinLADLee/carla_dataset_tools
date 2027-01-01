@@ -8,11 +8,10 @@
 
 ## 首个里程碑与交接
 
-在仓库根目录连接独占服务，按 [A1–A6 命令](CAPTURE_HANDOFF_CN.md)核验输出目录。自动交接已通过，A3 由独立代理在终端复跑，真人交接待验。
+预留端口 3470–3473，在仓库根目录运行。[示例](examples/scene.sh)会自动启停服务，录制 Town12 并验证本次数据。[A1–A6 交接测试](CAPTURE_HANDOFF_CN.md)已自动通过，A3 由独立代理在终端复跑，真人交接待验。
 
 ```sh
-.venv/bin/python tools/config_validate.py config/examples/capture.yaml
-.venv/bin/python data_recorder.py --config config/examples/capture.yaml --port 2000
+bash docs/examples/scene.sh config/examples/capture.yaml
 ```
 
 **Town12。** `HardRainNight`，自车一辆、背景车五辆。前视 `rgb_front` 为 800 × 600、90°。车顶 `lidar_roof` 为 32 线、50 m、标称每秒 320,000 点，实际以 PLY 和索引为准。`frame_step=1`、步长 0.05 秒，仿真 10 秒得 200 组，首末间隔 9.95 秒，预热另计。首次加载超出 RPC 的 10 秒时限，保留失败记录，加载和重载改为 120 秒后复跑通过。

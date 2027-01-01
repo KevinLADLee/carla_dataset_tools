@@ -4,26 +4,23 @@
 
 ## 日常使用
 
-按[环境说明](../AGENTS.md)在仓库根目录离线生成或修改 [Town12 请求](../config/examples/capture.yaml)。[采集技能](../.agents/skills/carla-dataset-capture/SKILL.md)区分生成、修改、执行和复跑。交接时核对地图和蓝图。
+按[安装指南](USER_GUIDE_CN.md#安装)准备环境后，在仓库根目录运行[场景脚本](examples/scene.sh)。它用端口 3470–3473 录制 [Town12 示例](../config/examples/capture.yaml)，验证 200 个帧组，并打印 `raw_data/` 下的新录制路径。
 
 ```sh
-mkdir -p raw_data
-d=$(mktemp -d "$PWD/raw_data/handoff-XXXXXXXX")
-.venv/bin/python tools/config_capture.py "$d/capture.yaml"
-.venv/bin/python tools/config_validate.py "$d/capture.yaml"
-.venv/bin/python tools/config_capture.py "$d/short.yaml" --from-config "$d/capture.yaml" --duration 5
-.venv/bin/python tools/config_capture.py "$d/alternate.yaml" --from-config "$d/capture.yaml" --seed 17
+bash docs/examples/scene.sh config/examples/capture.yaml
 ```
 
-- 使用新路径。现样例注释已变，历史复验须用原归档。独立 YAML 无改动时原样复制，修改或嵌入外部路线时重排并丢弃注释，源文件不变。
+**离线修改配置。** 生成 5 秒版本并在录制前检查。每次生成请换用新文件名，工具会拒绝覆盖已有文件。
+
+```sh
+uv run tools/config_capture.py raw_data/short.yaml --duration 5
+uv run tools/config_validate.py raw_data/short.yaml
+```
+
+录制时运行 `bash docs/examples/scene.sh raw_data/short.yaml`。若已有专用服务，可[直接使用录制器](USER_GUIDE_CN.md#录制场景)。录制器会重载场景并独占时钟，交接时请核对地图和蓝图。[采集技能](../.agents/skills/carla-dataset-capture/SKILL.md)
+
+- 用 `--from-config` 指定自己的 YAML。独立配置未修改时逐字节复制，修改或嵌入路线时副本不保留注释。历史录制按原归档核验。
 - `--duration` 用仿真秒，须折算为整数步。`--map`、`--weather`、`--background`、`--seed` 分别指定地图、天气、含固定出生点的背景车总数和种子（0–2147483647）。
-
-预留连续四端口。复用独占服务时用 `--host HOST` 替换 `--launch-server` 并设置 `--port`。录制器重载世界并独占时钟。每次换新目录，两条命令都须返回 0。
-
-```sh
-.venv/bin/python data_recorder.py --config "$d/capture.yaml" --port 3470 --launch-server --output-root "$d/first"
-.venv/bin/python tools/verify_recording.py "$d/first"/record_* --config "$d/capture.yaml"
-```
 
 ## 解读核验结果
 
@@ -33,22 +30,17 @@ d=$(mktemp -d "$PWD/raw_data/handoff-XXXXXXXX")
 
 ## 故障与重试
 
-仅测试入口从第 4 组起丢弃 `ego_vehicle/rgb_front` 回调并缩短该路等待。前两条预期返回 1。保留故障目录，另起录制重试。
+运行[重试示例](examples/retry.sh)，先录制基准，从第 4 组起模拟丢失 `ego_vehicle/rgb_front` 回调，随后正常重试并对比种子 17。依次使用从 3470、3500、3510、3530 开始的四个连续端口。
 
 ```sh
-.venv/bin/python tests/inject_sensor_timeout.py --config "$d/capture.yaml" --port 3500 --launch-server --output-root "$d/a6"
-.venv/bin/python tools/verify_recording.py "$d/a6"/record_* --config "$d/capture.yaml"
-.venv/bin/python data_recorder.py --config "$d/capture.yaml" --port 3510 --launch-server --output-root "$d/retry"
-.venv/bin/python tools/verify_recording.py "$d/retry"/record_* --config "$d/capture.yaml"
-.venv/bin/python data_recorder.py --config "$d/alternate.yaml" --port 3530 --launch-server --output-root "$d/seed17"
-.venv/bin/python tests/validate_traffic_seed.py "$d/first"/record_* "$d/retry"/record_* "$d/seed17"/record_*
+bash docs/examples/retry.sh
 ```
+
+只有故障录制及其核验应返回 1。`fault.json` 应显示 3 个已验证帧组。其余步骤都应返回 0，原始录制和失败记录均保存在打印的目录中。
 
 批次只验 `batch_acceptance.json` 发布段，默认串行，每进程一次一段。重复、缺段、配置摘要或帧范围不符、各路或批次总数错误均失败。[射线重现验收](TOWN10HD_CORRECTED_BATCH_CN.md)另跑。
 
-```sh
-.venv/bin/python tools/verify_recording.py --batch BATCH_DIR --workers 3
-```
+[批次示例](S2_BATCH_CN.md#运行和恢复)会打印带实际目录的验证命令。加上 `--workers 3` 可用三个进程并行解码。
 
 ## 交接验收 · 2026-12-16
 

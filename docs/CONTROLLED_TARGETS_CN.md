@@ -46,33 +46,19 @@ Linux Shipping Low 独立用户目录载入[三项配置](../config/rendering/vi
 
 ## 复跑
 
-仓库根目录离线复验。
+**终端 1。** 在仓库根目录启动 Low 画质独占服务，预留端口 3060–3062。启动脚本将[可见性设置](../config/rendering/visibility.ini)复制到新的 Unreal 用户目录，保留原始模板。等待地图加载完成。
 
 ```sh
-audit=raw_data/audits/controlled-targets-ujoaPu
-.venv/bin/python tests/smoke_color_depth.py "$audit/color-depth/take03"
-.venv/bin/python tests/smoke_vehicle_instance_occlusion.py "$audit/occlusion/take03"
-.venv/bin/python tests/smoke_vehicle_instance_occlusion.py "$audit/occlusion/take04"
-.venv/bin/python tests/smoke_v2x_range.py "$audit/v2x/record02" --inject-faults
-.venv/bin/python tests/smoke_v2x_range.py "$audit/v2x/widen37"
+bash docs/examples/targets.sh server
 ```
 
-遮挡实录用独立渲染目录，保留模板，Unreal 可能重写副本。
+**终端 2。** 在同一目录依次录制色板和深度目标、两次遮挡场景以及两种 V2X 距离上限。相机需要开启渲染。35 米测试还会在临时副本中注入故障。
 
 ```sh
-render_dir=$(mktemp -d)
-install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engine.ini"
-../CARLA_1.0/Carla-1.0-Linux-Shipping/CarlaUnreal.sh -RenderOffScreen -quality-level=Low -nosound -carla-rpc-port=3060 "-UserDir=$render_dir"
+bash docs/examples/targets.sh record
 ```
 
-另开终端，使用新目录。各端口需独占服务，也可共用一端口串行。相机必须渲染，V2X 可关闭。
-
-```sh
-.venv/bin/python tests/smoke_vehicle_instance_occlusion.py raw_data/repeat-occlusion --record --port 3060
-.venv/bin/python tests/smoke_color_depth.py raw_data/repeat-color-depth --record --port 3040
-.venv/bin/python tests/smoke_v2x_range.py raw_data/repeat-v2x-35 --record --inject-faults --port 3080
-.venv/bin/python tests/smoke_v2x_range.py raw_data/repeat-v2x-37 --record --widen-range --port 3080
-```
+每次录制都会在 `raw_data/` 下新建目录，并在 `Replay offline` 后打印对应命令。回到终端 1 按 Ctrl+C 关闭服务，复制该命令即可离线复验全部五项测试。
 
 ## 本地证据
 

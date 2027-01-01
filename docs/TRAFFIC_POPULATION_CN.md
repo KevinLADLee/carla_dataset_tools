@@ -28,26 +28,18 @@ pedestrians: {count: 12, radius_m: 70, seed: 73}
 
 `pedestrian_tracks.csv` 位姿与世界ID、解码帧有序唯一对齐（1 µs）。旧档缺车辆ID仅验数量下界。日常无探针，专项用[固定过街](../config/examples/town10hd_flow.yaml)。
 
-从仓库根目录运行，预留四个连续端口。日常只需录制并核验主段。各段独立启动服务。
+[安装](USER_GUIDE_CN.md#安装)后，准备光追显卡，预留端口 3690–3693。在仓库根目录任选一条命令运行。[脚本](examples/traffic.sh)会打印 `raw_data/` 下的新目录，每段录制独立启动服务。
+
+**录制并验证 120 帧**，场景中有 8 辆背景车和 12 名行人。
 
 ```sh
-set -e
-py=.venv/bin/python
-cfg=config/examples/town10hd_population.yaml
-mkdir -p raw_data
-out=$(mktemp -d "$PWD/raw_data/population-XXXXXXXX")
-"$py" tools/config_validate.py "$cfg"
-"$py" data_recorder.py --config "$cfg" --output-root "$out/main" --port 3690 --launch-server
-"$py" tools/verify_recording.py "$out"/main/record_* --config "$cfg"
+bash docs/examples/traffic.sh population
+```
 
-sed 's/frame_total: 120/frame_total: 12/' "$cfg" > "$out/repeat.yaml"
-sed 's/seed: 17/seed: 73/; s/radius_m: 70, seed: 73/radius_m: 70, seed: 131/' "$out/repeat.yaml" > "$out/other.yaml"
-for take in repeat other; do
-    "$py" tools/config_validate.py "$out/$take.yaml"
-    "$py" data_recorder.py --config "$out/$take.yaml" --output-root "$out/$take" --port 3690 --launch-server
-    "$py" tools/verify_recording.py "$out/$take"/record_* --config "$out/$take.yaml"
-done
-"$py" tests/validate_traffic_population.py "$out"/main/record_* "$out"/repeat/record_* "$out"/other/record_* > "$out/report.json"
+**比较随机种子**。这条命令可独立运行，先录制主段，再分别用相同和不同的种子各录 12 帧。`report.json` 中的 `same_seed_matches` 和 `different_seed_changes_starts` 都应为真。
+
+```sh
+bash docs/examples/traffic.sh seeds
 ```
 
 ## 实录

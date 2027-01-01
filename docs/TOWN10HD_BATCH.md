@@ -4,11 +4,13 @@
 
 ## Run or resume
 
-Create a fresh batch from the repository root. Each segment gets a dedicated corrected server. Omit `--launch-server` for an [existing server](../AGENTS.md). For vehicle and pedestrian identity on the first visible frame use the [six-view ray test](TOWN10HD_CORRECTED_BATCH.md).
+After [setup](USER_GUIDE.md#installation), use a ray-tracing GPU and free ports 2000–2003. Run from the repository root. This records three two-minute routes and starts a dedicated corrected server for each.
 
 ```sh
-.venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected --port 2000 --launch-server
+uv run tools/town10hd_batch.py raw_data/batches/town10hd --launch-server
 ```
+
+Repeat to resume the same batch. Choose a new folder for a fresh batch. For an [existing dedicated server](../AGENTS.md#local-environment), omit `--launch-server` on the first run. For first-frame identity, use the [six-view ray test](TOWN10HD_CORRECTED_BATCH.md).
 
 [Seeds](../config/batches/town10hd.yaml) control [Traffic Manager](https://carla-ue5.readthedocs.io/en/latest/python_api/#carlatrafficmanager), walker navigation and vehicle models. BasicAgent and GlobalRoutePlanner target 8 km/h through a shared crossing to individual checkpoints and destinations, respecting traffic. Destinations use CARLA coordinates. Checkpoints and tracks are right-handed.
 
@@ -45,13 +47,12 @@ Decoded 467 H.264 frames, 1440 × 810 at 20 fps, 23.35 s. Servers returned to as
 
 ## Read labels and test missing frames
 
-List runs, join indexes and poses by absolute frame within 1 µs, then decode world snapshots and test frame isolation.
+After the batch above passes, list its accepted runs, check indexes and poses within 1 µs by absolute frame and test missing-frame isolation against world snapshots.
 
 ```sh
-batch=raw_data/batches/town10hd_baseline
-.venv/bin/python tools/preview_recording.py "$batch" --list
-.venv/bin/python data_label.py "$batch" --with-world
-.venv/bin/python tests/validate_label_batch.py "$batch"
+uv run tools/preview_recording.py raw_data/batches/town10hd --list
+uv run data_label.py raw_data/batches/town10hd --with-world
+uv run tests/validate_label_batch.py raw_data/batches/town10hd
 ```
 
 On corruption the checker identifies stream and frame, continues and exits nonzero. In temporary links to front images and HSS, omit one instance PNG per route. All 2399 remaining frames matched source and time, including all 1199 after each gap.
@@ -62,11 +63,13 @@ On corruption the checker identifies stream and frame, continues and exits nonze
 | East | 121497 | 259/45322 |
 | South | 132370 | 330/37580 |
 
-OpenCV instance `G + 256 × B`, class R. West front-left 109700 showed 39 pixels for 2161. Single pixels display by default. Adjust `--min-pixels`.
+For a single image, copy a raw PNG from the accepted westbound run's `ego_vehicle/instance_front_left/` to `raw_data/mask.png`. Count single pixels by default or adjust `--min-pixels`.
 
 ```sh
-.venv/bin/python tools/viz_instance_segmentation.py "$batch/west_avenue/record_2026_1205_0140/ego_vehicle/instance_front_left/0000109700.png" --no-plot
+uv run tools/viz_instance_segmentation.py raw_data/mask.png --no-plot
 ```
+
+OpenCV decodes the instance as `G + 256 × B` and class as R. In the archived westbound run, front-left frame 109700 showed 39 pixels for instance 2161.
 
 Both exporters take `--record` and require complete inputs. KITTI needs pinhole RGB and intensity LiDAR. YOLO signs and lights need RGB and semantic palette with identical model, intrinsics and mount. Reproject this batch's pinhole instances into Kannala–Brandt RGB. Direct KITTI export reports the unsupported model.
 

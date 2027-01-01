@@ -46,16 +46,19 @@ The first parallel log audit failed despite valid frames. Results above follow a
 
 ## Repeat
 
-On a dedicated server run [basic tests](../TODO.md) (`tests/smoke_recording.py`, `tests/smoke_sensor_profiles.py`), [flow](CONTROLLED_MOTION.md) and [light changes](YOLO_TRAFFIC_LIGHTS.md). Stop that server. Reserve ports 3670–3673, 3680–3683 and 8000 for managed batches. Set `original` to a local 100-job plan.
+Run the offline tests from the repository root.
 
 ```sh
-.venv/bin/python -m unittest discover -s tests
-out=$(mktemp -d "$PWD/raw_data/architecture-XXXXXXXX")
-original=raw_data/audits/s2_parallel_20261218/single/batch
-.venv/bin/python tests/smoke_capture_batch.py "$out/serial" --per-cell 2 --port 3670
-.venv/bin/python tests/smoke_parallel_batch.py probe "$original" "$out/parallel" --port 3670
-.venv/bin/python tests/validate_parallel_batch.py "$out/parallel"
+uv run -m unittest discover -s tests
 ```
+
+Run [basic tests](../TODO.md) (`tests/smoke_recording.py`, `tests/smoke_sensor_profiles.py`), [flow](CONTROLLED_MOTION.md) and [light changes](YOLO_TRAFFIC_LIGHTS.md) on dedicated servers. Stop them before the next step. Free ports 3670–3673, 3680–3683 and 8000.
+
+```sh
+bash docs/examples/parallel_checks.sh architecture
+```
+
+The [script](examples/parallel_checks.sh) runs eight serial jobs with timeout and scheduler recovery, then an eight-job parallel probe. It creates a new directory under `raw_data/` and freezes the [S2 requests](S2_PARALLEL.md#repeat-the-comparison) locally. To reuse an existing trusted 100-job plan, append its batch directory. Check `serial/result.json` and `probe/result.json`.
 
 ## Local evidence
 

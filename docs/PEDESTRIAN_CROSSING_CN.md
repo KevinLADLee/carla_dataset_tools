@@ -4,13 +4,13 @@
 
 ## 复跑
 
-[Epic 离屏启动](../AGENTS.md)后在根目录替换路径复跑。
+按[安装指南](USER_GUIDE_CN.md#安装)准备好光追显卡，确认端口 3470–3473 空闲，在仓库根目录运行。
 
 ```sh
-.venv/bin/python data_recorder.py --profile pedestrian_crossing
-.venv/bin/python tests/validate_pedestrian_recording.py raw_data/record_YYYY_MMDD_HHMM
-.venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --crossing --full
+bash docs/examples/scene.sh crossing
 ```
+
+[示例](examples/scene.sh)自动启停 Epic 离屏服务，验证 210 个帧组并检查行人过街。打开终端所示录制目录中的 `crossing_preview.mp4` 查看结果。
 
 Town10HD_Opt 自车停车（`parked: true`），无背景车。设过街概率和种子。`pedestrians.crossings` 指定名称、蓝图、两侧可步行端点（右手系，米）、速度（m/s）。距终点0.5 m即停。
 

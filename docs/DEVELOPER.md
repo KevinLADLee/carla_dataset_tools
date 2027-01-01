@@ -2,7 +2,7 @@
 
 [Chinese version](DEVELOPER_CN.md)
 
-After [setup](../README.md#install-once), set `CARLA_ROOT` and activate `.venv` at the repository root.
+After [setup](USER_GUIDE.md#installation), run shell commands from the repository root. Use `uv run python` for the Python examples.
 
 [Code map](#code-map) · [Configuration](#configure-a-scene) · [Python API](#record-and-verify) · [Routes and V2X](#control-actors) · [Extensions and tests](#extend-and-test)
 
@@ -17,7 +17,7 @@ After [setup](../README.md#install-once), set `CARLA_ROOT` and activate `.venv` 
 
 ## Configure a scene
 
-Save as `config/profiles/demo.yaml` for one second at 20 Hz. Reuse `&rgb` with distinct names and mounts.
+To try a bundled scene, run `uv run tools/config_validate.py --profile simple`. For one second of RGB at 20 Hz, save the following as `demo.yaml` in the repository root. Reuse `&rgb` with distinct names and mounts.
 
 ```yaml
 # Save ceil(frame_total / frame_step) groups, starting at tick 0.
@@ -51,7 +51,6 @@ Check all profiles offline and list their maps, weather presets and sensor IDs. 
 from config.config_manager import ConfigManager
 
 cm = ConfigManager()
-demo = cm.load_config("config/profiles/demo.yaml")
 maps = {
     cm.load_config(cm.profiles_dir / f"{name}.yaml")["recording"]["map"]
     for name in cm.list_profiles()
@@ -68,7 +67,13 @@ print(sorted(cm.VALID_SENSOR_TYPES))
 
 ## Record and verify
 
-Reserve ports 3670–3673. This managed server records three fisheye and HSS frames on a ray-tracing GPU. Change `source` to the demo path for RGB only.
+Run the bundled three-frame fisheye and HSS example on a ray-tracing GPU with ports 3470–3473 free.
+
+```sh
+bash docs/examples/scene.sh config/profiles/fisheye_hss.yaml
+```
+
+The Python version uses ports 3670–3673. To try your RGB scene, set `source = Path("demo.yaml")`.
 
 ```python
 from pathlib import Path
@@ -131,11 +136,16 @@ Automatic custom packets use `VEHICLE` or `RSU`, the actor name and CARLA world 
 {"type":"RSU","name":"infrastructure_rsu","location":{"x":90,"y":180,"z":5}}
 ```
 
-**Bird's-eye maps.** On a dedicated running server, load Town02 and stitch RGB, depth, normalized depth and semantic PNGs with `metadata.json`. Height is in meters, FOV in degrees and tile size in pixels.
+**Bird's-eye maps.** Start a [dedicated server](examples/server.py) on ports 2000–2003. Wait for `Ready`, then use a second terminal. Stop the server with Ctrl+C after capture.
 
 ```bash
-python tools/capture_map_bev.py --map Town02_Opt --output bev_output \
-  --height 120 --fov 60 --overlap 0.15 --resolution 2000
+uv run docs/examples/server.py
+```
+
+In the second terminal, load Town02 and save RGB, depth, normalized depth, semantic PNGs and `metadata.json` in a new directory. Defaults are 120 m height, 60° FOV, 15% overlap and 2,000 px tiles.
+
+```bash
+uv run tools/capture_map_bev.py --map Town02_Opt --output raw_data/bev
 ```
 
 ## Extend and test
@@ -146,11 +156,11 @@ python tools/capture_map_bev.py --map Town02_Opt --output bev_output \
 Follow PEP 8. Test your feature branch before opening a pull request. Exclude recordings.
 
 ```bash
-python -m unittest tests.test_architecture
-python -m unittest discover -s tests
+uv run -m unittest tests.test_architecture
+uv run -m unittest discover -s tests
 git diff --check
 ```
 
-Check spawns with `python tools/debug_info.py --port 2000`. Run `data_recorder.py` with `--verbose` to compare tick and write times. Match callback frames and timestamps against indexes. Repeat relevant [sensor](SENSOR_ACCEPTANCE.md) and [capture](ARCHITECTURE_REGRESSION.md) regressions.
+Check spawns with `uv run tools/debug_info.py`. Run `data_recorder.py` with `--verbose` to compare tick and write times. Match callback frames and timestamps against indexes. Repeat relevant [sensor](SENSOR_ACCEPTANCE.md) and [capture](ARCHITECTURE_REGRESSION.md) regressions.
 
 [README](../README.md) · [User guide](USER_GUIDE.md) · [Development workflow](../AGENTS.md)

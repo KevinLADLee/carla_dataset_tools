@@ -30,26 +30,19 @@ Town02_Opt except radar. Each control must fail after corruption.
 
 ## Rerun
 
-From the repository root use a dedicated server, fresh paths and sequential runs. DVS and radar drive the production writers via Python. Radar uses the current empty world.
+**Terminal 1.** From the repository root start an empty, dedicated CARLA server. Reserve ports 2000–2003 and Traffic Manager port 8000. Wait for `Ready`.
 
 ```sh
-.venv/bin/python -c "from pathlib import Path; import yaml; p = yaml.safe_load(Path('config/profiles/default.yaml').read_text()); p['recording']['frame_total'] = 3; Path('raw_data/default-three.yaml').write_text(yaml.safe_dump(p, sort_keys=False))"
-.venv/bin/python data_recorder.py --port 2000 --config raw_data/default-three.yaml --output-root raw_data/default-three
-.venv/bin/python tests/smoke_motion_flow.py --port 2000 --output-root raw_data/controlled-flow
-.venv/bin/python tests/smoke_dvs_stimulus.py raw_data/controlled-dvs --port 2000
-.venv/bin/python -c "import carla; c = carla.Client('127.0.0.1', 2000); c.set_timeout(90); c.load_world('Town10HD_Opt')"
-.venv/bin/python tests/smoke_moving_radar.py raw_data/controlled-radar --port 2000 --record
+uv run docs/examples/server.py
 ```
 
-Offline verification uses the saved files only.
+**Terminal 2.** From the same root run the four tests in sequence. The script records three default frames, checks optical flow and DVS, then loads an empty Town10HD_Opt for radar. DVS and radar use the production writers.
 
 ```sh
-audit=raw_data/audits/manifest-motion-qh0clu
-.venv/bin/python tests/smoke_default_manifest.py "$audit/manifest/recordings/record_2026_1205_2245"
-.venv/bin/python tests/smoke_motion_flow.py --verify "$audit/flow/record_2026_1205_2244"
-.venv/bin/python tests/smoke_dvs_stimulus.py "$audit/dvs/record02" --check-only
-.venv/bin/python tests/smoke_moving_radar.py "$audit/radar/recording"
+bash docs/examples/motion.sh record
 ```
+
+The script rechecks the saved data and prints a `Replay offline` command for that exact directory under `raw_data/`. Stop the server with Ctrl+C in terminal 1. Use the printed command to repeat the checks without CARLA.
 
 ## Local evidence
 

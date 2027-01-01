@@ -4,26 +4,23 @@
 
 ## Routine use
 
-From the [configured repository](../AGENTS.md), generate or edit a [Town12 request](../config/examples/capture.yaml) offline. The [capture skill](../.agents/skills/carla-dataset-capture/SKILL.md) separates generation, editing, execution and reruns. Match maps and blueprints on the receiving host.
+After [setup](USER_GUIDE.md#installation), run from the repository root. The [scene script](examples/scene.sh) uses ports 3470–3473 to record the [Town12 example](../config/examples/capture.yaml) and verify all 200 frame groups. It prints a fresh recording path under `raw_data/`.
 
 ```sh
-mkdir -p raw_data
-d=$(mktemp -d "$PWD/raw_data/handoff-XXXXXXXX")
-.venv/bin/python tools/config_capture.py "$d/capture.yaml"
-.venv/bin/python tools/config_validate.py "$d/capture.yaml"
-.venv/bin/python tools/config_capture.py "$d/short.yaml" --from-config "$d/capture.yaml" --duration 5
-.venv/bin/python tools/config_capture.py "$d/alternate.yaml" --from-config "$d/capture.yaml" --seed 17
+bash docs/examples/scene.sh config/examples/capture.yaml
 ```
 
-- Use new output paths. Verify historical captures against archived YAML because the example comments have since changed. Untouched standalone YAML copies byte for byte. Editing or embedding external routes rewrites formatting and drops comments. The source stays intact.
+**Customize offline.** Generate a five-second version and check it before recording. Use a new filename on each run. The generator refuses to overwrite files.
+
+```sh
+uv run tools/config_capture.py raw_data/short.yaml --duration 5
+uv run tools/config_validate.py raw_data/short.yaml
+```
+
+To record it, run `bash docs/examples/scene.sh raw_data/short.yaml`. For an existing dedicated server, [use the recorder directly](USER_GUIDE.md#record-a-scene). It reloads the world and owns the clock. Match maps and blueprints on the receiving host. [Capture skill](../.agents/skills/carla-dataset-capture/SKILL.md)
+
+- Use `--from-config` to copy your own YAML. Unchanged standalone files keep their exact bytes. Editing or embedding routes drops comments in the copy. Verify older recordings against the archived YAML.
 - `--duration` takes simulation seconds spanning whole ticks. Set `--map`, `--weather`, total `--background` including fixed spawns and `--seed` (0–2147483647).
-
-Reserve four consecutive ports. For an existing dedicated server, use `--host HOST` instead of `--launch-server` and set `--port`. The recorder reloads the world and owns the clock. Use a fresh root per run. Require exit 0 from both commands.
-
-```sh
-.venv/bin/python data_recorder.py --config "$d/capture.yaml" --port 3470 --launch-server --output-root "$d/first"
-.venv/bin/python tools/verify_recording.py "$d/first"/record_* --config "$d/capture.yaml"
-```
 
 ## Read the verification report
 
@@ -33,22 +30,17 @@ The [offline verifier](ARCHITECTURE.md) needs `core/` and `config/`. It reads th
 
 ## Test failure and retry
 
-Only the test drops `ego_vehicle/rgb_front` callbacks from group 4 and shortens that wait. Expect exit 1 twice. Keep the failed directory and retry normally.
+Use the [retry example](examples/retry.sh) to capture a baseline, drop `ego_vehicle/rgb_front` callbacks from group 4, retry normally and compare seed 17. Each run uses four ports starting at 3470, 3500, 3510 or 3530 in turn.
 
 ```sh
-.venv/bin/python tests/inject_sensor_timeout.py --config "$d/capture.yaml" --port 3500 --launch-server --output-root "$d/a6"
-.venv/bin/python tools/verify_recording.py "$d/a6"/record_* --config "$d/capture.yaml"
-.venv/bin/python data_recorder.py --config "$d/capture.yaml" --port 3510 --launch-server --output-root "$d/retry"
-.venv/bin/python tools/verify_recording.py "$d/retry"/record_* --config "$d/capture.yaml"
-.venv/bin/python data_recorder.py --config "$d/alternate.yaml" --port 3530 --launch-server --output-root "$d/seed17"
-.venv/bin/python tests/validate_traffic_seed.py "$d/first"/record_* "$d/retry"/record_* "$d/seed17"/record_*
+bash docs/examples/retry.sh
 ```
+
+Only the injected run and its verification should exit 1. Check `fault.json` for three verified groups. All other steps must exit 0. The original and failed takes stay in the printed directory.
 
 For existing batches, verify only entries published in `batch_acceptance.json`. Serial by default, each worker decodes one take at a time. Reject duplicates, missing takes, YAML hash or frame range mismatches, incorrect sensor or batch totals. [Ray-based reappearance checks](TOWN10HD_CORRECTED_BATCH.md) run separately.
 
-```sh
-.venv/bin/python tools/verify_recording.py --batch BATCH_DIR --workers 3
-```
+The [batch demo](S2_BATCH.md#run-and-resume) prints a verification command with the exact directory. Use `--workers 3` for three parallel decoders.
 
 ## Handoff acceptance · 2026-12-16
 
