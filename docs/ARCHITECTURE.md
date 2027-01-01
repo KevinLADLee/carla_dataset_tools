@@ -1,54 +1,56 @@
-# CARLA 1.0 采集架构
+# CARLA 1.0 capture architecture
 
-项目以一段可独立核验的原始录制为基本单位。单次采集和批量作业使用相同的录制器。选择入口时，先区分要修改的是**采集请求、仿真时钟、作业调度，还是数据读取**。
+[Chinese version](ARCHITECTURE_CN.md)
+
+Each raw recording is a self-contained unit that can be verified independently. Single captures and batch jobs use the same recorder. To find the right entry point, identify which part of the system needs to change. The main areas are **capture requests, the simulation clock, job scheduling and data access**.
 
 ```mermaid
 flowchart LR
-    Y["YAML / profile"] --> C["config · 解析请求"]
-    C --> R["recorder · 单世界录制"]
-    C --> B["batch · 冻结计划与派发"]
-    B -->|每次尝试独立进程| R
-    R --> D["record_* · 数据与检查点"]
-    D --> V["core.verification · 离线核验"]
-    V -->|批次逐项通过| P["batch_acceptance.json"]
-    D -->|独立录制| I["core · 按帧读取"]
-    P -->|选出正式段| I
-    I --> T["专项质检 / 预览 / 标注"]
+    Y["YAML / profile"] --> C["config · parse request"]
+    C --> R["recorder · capture one world"]
+    C --> B["batch · freeze plan and dispatch"]
+    B -->|one process per attempt| R
+    R --> D["record_* · data and checkpoints"]
+    D --> V["core.verification · offline checks"]
+    V -->|all jobs pass| P["batch_acceptance.json"]
+    D -->|standalone recording| I["core · read by frame"]
+    P -->|select accepted segments| I
+    I --> T["Specialized checks / preview / labeling"]
 ```
 
-## 谁负责什么
+## Components and responsibilities
 
-| 关注点 | 首先读这里 | 持有的状态与职责 |
+| Concern | Start here | State and responsibilities |
 | --- | --- | --- |
-| 录什么 | [ConfigManager.load_request](../config/config_manager.py) 和 [CaptureRequest](../config/capture.py) | 一次加载得到原始 YAML、有效配置、来源和地图覆盖。只对具名 profile 应用 `CARLA_MAP`。路线展开与匿名主体命名在这里完成。 |
-| 在哪里运行 | [RecorderOptions](../config/capture.py) 和 [批次运行参数](../batch/runtime.py) | 主机、端口、渲染模式、尝试标识和输出目录与场景 YAML 分开。批次锁住资源，用 `options.command(path)` 启动独立录制进程。 |
-| 谁推进世界 | [DataRecorder.record](../recorder/session.py) | 一次会话管理服务、世界与资源释放。[ActorTree](../recorder/actor_tree.py) 持有主体和传感器，[TrafficFlow](../recorder/traffic_flow.py) 组合交通行为，共用会话快照。 |
-| 哪些帧可读 | [IndexManager](../recorder/index_manager.py) 和 [检查点](../core/index_checkpoint.py) | 传感器与辅助写入全部成功后才收集帧组。索引按段刷盘，最后原子替换 `dataset_info.json`，公布可读前缀。 |
-| 哪些作业可重试 | [Scheduler](../batch/scheduler.py) | 负责派发、重试、重启对账和最终提交。计划定义任务身份，调度状态记录每次尝试，任务按计划顺序发布。 |
-| 哪些录制可交付 | [发布清单](../core/publication.py)、[离线核验](../core/verification/) 和 [RecordingReader](../core/recording_reader.py) | `discover_recordings` 选段，`verify_recording` 或 `verify_batch` 解码核验，`frame_groups` 对齐多主体数据。目录发现只检查清单和索引等信息，不能代替逐帧核验。 |
+| What to record | [ConfigManager.load_request](../config/config_manager.py) and [CaptureRequest](../config/capture.py) | A single load returns the original YAML, effective configuration, source and map override. Only named profiles honor `CARLA_MAP`. This layer expands routes and assigns names to unnamed actors. |
+| Where to run | [RecorderOptions](../config/capture.py) and [batch runtime options](../batch/runtime.py) | Host, ports, render mode, attempt ID and output directory are separate from the scene YAML. The batch scheduler locks resources and launches an isolated recorder with `options.command(path)`. |
+| Who advances the world | [DataRecorder.record](../recorder/session.py) | Each session manages its server, world and cleanup. [ActorTree](../recorder/actor_tree.py) owns actors and sensors. [TrafficFlow](../recorder/traffic_flow.py) coordinates traffic behavior. Both use the session snapshot. |
+| Which frames are readable | [IndexManager](../recorder/index_manager.py) and [checkpoints](../core/index_checkpoint.py) | The recorder collects a frame group only after all sensor and auxiliary writes succeed. It flushes indices in segments, then atomically replaces `dataset_info.json` to publish the readable prefix. |
+| Which jobs can retry | [Scheduler](../batch/scheduler.py) | The scheduler dispatches jobs, retries failures, reconciles attempts after a restart and commits the final results. The plan defines each job's identity. The state file tracks every attempt. Publication follows plan order. |
+| Which recordings to deliver | [Publication manifest](../core/publication.py), [offline verification](../core/verification/) and [RecordingReader](../core/recording_reader.py) | `discover_recordings` selects segments, `verify_recording` or `verify_batch` decodes and verifies them, and `frame_groups` aligns multiple actors. Directory discovery checks metadata such as manifests and indices. Frame-by-frame verification is still necessary. |
 
-## 三个关键约束
+## Three design constraints
 
-**一个世界只有一个采集时钟。** 非实时采集固定仿真步长。每个采样步等待所有必需回调和写入完成，渲染变慢只增加墙钟耗时。以世界帧号和仿真时间戳联合对齐，缺帧直接失败。过街、背景交通和信号灯使用[基础交通流](TRAFFIC_FLOW.md)，遮挡自然产生。独立射线证据只由[专项质检](OCCLUSION_QA.md)显式开启。
+**One capture clock per world.** Offline capture uses a fixed simulation step. Each sampling step waits for all required callbacks and writes, so slower rendering only increases wall time. Match observations using both world frame ID and simulation timestamp. A missing frame fails the capture. [Traffic flow](TRAFFIC_FLOW.md) controls crossings, background vehicles and signals. Occlusion occurs naturally. Only [dedicated quality checks](OCCLUSION_QA.md) explicitly enable independent ray measurements.
 
-**采集完成、核验通过和批次发布各有凭据。** 排查故障时按下表查找数据归属。
+**Capture completion, verification and batch publication each have their own evidence.** Use the following files to trace a failure.
 
-| 文件 | 能回答的问题 |
+| File | What it tells you |
 | --- | --- |
-| `capture.yaml`、可选的 `capture.resolved.yaml` | 当时读取了什么请求，外部路线展开成什么内容。有效地图覆盖记录在录制清单中。 |
-| `dataset_info.json` | 哪些帧组已经提交。发生异常时有已提交组记为 `partial`，否则为 `failed`。清理完成且满足计划帧数后才能写 `complete`。离线核验另看报告的 `passed`。 |
-| `batch_plan.json`、`batch_state.json` | S2 计划固定作业顺序、输入摘要和尝试上限，状态文件跟踪进度。恢复时核对已有尝试的清单和数据。重复提交同一 YAML 可以是两个不同作业。 |
-| `batch_acceptance.json` | S2 每个作业只选择一个验收通过的尝试。下游按清单发现正式段，保留其他尝试供诊断。Town10HD 专项批次保留原有格式。 |
+| `capture.yaml` and optional `capture.resolved.yaml` | The request as read and the expanded contents of external routes. The recording manifest stores the effective map override. |
+| `dataset_info.json` | Which frame groups are committed. An exception leaves the recording `partial` if any groups were committed and `failed` otherwise. The recorder writes `complete` only after cleanup and after reaching the planned frame count. Check `passed` in the separate offline verification report. |
+| `batch_plan.json` and `batch_state.json` | The S2 plan fixes job order, input hashes and the attempt limit. The state file tracks progress. Recovery checks manifests and data from previous attempts. Submitting the same YAML twice can create two separate jobs. |
+| `batch_acceptance.json` | S2 selects one verified attempt per job. Downstream tools use this manifest to find the accepted segments. Other attempts remain available for diagnosis. Specialized Town10HD batches retain their original format. |
 
-发现和核验批次时，`batch_acceptance.json` 必须是本地普通文件。软链接以及包含 `NaN` 或 `Infinity` 常量的发布清单都会被拒绝。
+Batch discovery and verification require `batch_acceptance.json` to be a regular local file. Both reject symbolic links and publication manifests containing `NaN` or `Infinity`.
 
-**依赖从入口指向共享代码。** `config` 独立解析请求，`core` 只依赖配置与离线库。`batch` 和 `recorder` 分别依赖这两层，通过进程参数和文件协作。标注和离线质检直接读取归档，两者均无需加载视频预览或模拟器。CLI 负责参数、日志和退出码。[依赖测试](../tests/test_architecture.py)检查导入方向、独立部署与传感器写读一致性。
+**Dependencies point from entry points toward shared code.** `config` parses requests independently. `core` depends only on configuration and offline libraries. Both `batch` and `recorder` depend on these two layers and communicate through process arguments and files. Labeling and offline quality checks read archives directly without loading video preview tools or the simulator. The CLI handles arguments, logging and exit codes. [Dependency tests](../tests/test_architecture.py) check import direction, standalone deployment and consistency between sensor writers and readers.
 
-## 从哪里扩展
+## Extending the system
 
-### 单次采集和场景控制
+### Single captures and scene control
 
-从仓库根目录运行。下面使用一个可用的本机独占端口组，录制器负责启停服务。外部专用服务省略 `launch_server`。
+Run the example from the repository root. Choose a free set of local ports reserved for this run. The recorder starts and stops the server. Omit `launch_server` when using an existing dedicated server.
 
 ```python
 from pathlib import Path
@@ -66,19 +68,19 @@ if not report["passed"]:
     raise RuntimeError(report["error"])
 ```
 
-使用内置配置时可调用 `ConfigManager().load_request(profile="simple")`。请把请求中的配置字典视为只读。已有 `start_record(config, ...)` 调用仍可运行。新代码直接传递请求，避免分开传递配置和原始字节。
+To use a bundled profile, call `ConfigManager().load_request(profile="simple")`. Treat the request's configuration dictionary as read-only. Existing `start_record(config, ...)` calls still work. Pass the request directly in new code to keep the configuration and original bytes together.
 
-自定义场景可继承 `DataRecorder`。准备场景时在 `setting_world_and_actors(config)` 中先调用父类实现。每个世界步按以下顺序运行。
+For a custom scene, subclass `DataRecorder`. Call the parent implementation first in `setting_world_and_actors(config)`. Each world step runs in this order.
 
-1. 执行主体控制，再调用 `before_tick(step)`。步号从 0 开始，适合移动目标或切换灯态。
-2. 会话驱动一次世界 tick 并取得对应快照。不要在两个逐帧钩子中再次推进世界。
-3. 命中 `frame_step` 时等待各路写入，然后调用 `on_sample(snapshot)`，可用绝对帧号和仿真时间保存独立真值。随后记录行人、灯态并收集索引。专项 [QualityRecorder](../tools/quality/capture.py) 在这个钩子中采样独立可见性证据。钩子或组件抛错时当前组不提交。跳过的世界帧仍检查行人是否到达终点。
+1. Apply actor controls, then call `before_tick(step)`. Steps start at 0. Use this hook to move targets or change signal states.
+2. Advance the world once in the session and obtain its matching snapshot. Neither per-frame hook should tick the world again.
+3. On steps selected by `frame_step`, wait for every stream to finish writing, then call `on_sample(snapshot)`. Use the absolute frame ID and simulation time to store independent ground truth. The recorder then logs pedestrians and signal states and collects index entries. The specialized [QualityRecorder](../tools/quality/capture.py) samples independent visibility evidence in this hook. An exception in a hook or component prevents the current group from committing. The recorder still checks pedestrian arrivals on skipped world frames.
 
-实用示例见[动态光流](../tests/smoke_motion_flow.py)和[信号灯换相](../tests/record_yolo_traffic_lights.py)。主线程只在采集期间临时接管 SIGINT 和 SIGTERM，结束后恢复原处理器。后台线程不修改进程信号。
+See the [moving optical flow](../tests/smoke_motion_flow.py) and [traffic light phase](../tests/record_yolo_traffic_lights.py) examples. The main thread temporarily handles SIGINT and SIGTERM during capture and restores the previous handlers afterward. Background threads leave process signal handlers unchanged.
 
-### 直接提交和恢复批次
+### Submit and resume batches directly
 
-以下示例要求两个已就绪的专用实例。串行时把 `ports=(3670, 3680)` 换为 `port=3670`。首次提交要求空目录及自包含 YAML。
+This example requires two dedicated instances that are already running. For serial capture, replace `ports=(3670, 3680)` with `port=3670`. The first submission requires an empty directory and self-contained YAML files.
 
 ```python
 from batch import BatchOptions, batch_status, run_batch
@@ -92,34 +94,34 @@ if code == 0:
     print(verify_batch(root)["passed"])
 ```
 
-恢复用 `run_batch(root, options=BatchOptions(wait_lock=180))`。调用者可通过 `command_factory(config, options)` 为每次尝试构造 argv，例如给 `options.command(config)` 增加性能监控。子进程仍须把同一请求写到指定的 `output_root`，保留端口、尝试标识和结果清单。库默认保留宿主的信号处理，CLI 启用 `handle_signals=True` 以便等待当前任务结束后暂停。初始化、锁冲突、计划损坏会抛出异常，正常完成返回 0，未完成返回非零。详见[串行](S2_BATCH.md)与[并行](S2_PARALLEL.md)。
+Resume with `run_batch(root, options=BatchOptions(wait_lock=180))`. Callers can use `command_factory(config, options)` to construct the argument list for each attempt, for example by wrapping `options.command(config)` with a performance monitor. The child process must still record the same request under the specified `output_root` and preserve ports, attempt identity and the result manifest. By default the library leaves host signal handlers in place. The CLI sets `handle_signals=True` to pause after active jobs finish. Initialization errors, lock conflicts and damaged plans raise exceptions. Completion returns 0 and incomplete runs return a nonzero code. See [serial capture](S2_BATCH.md) and [parallel capture](S2_PARALLEL.md).
 
-### 交通流模块的分工
+### Traffic module responsibilities
 
-| 改动目标 | 所在模块 | 约束 |
+| Change | Module | Constraints |
 | --- | --- | --- |
-| 新增或校验交通参数 | [config/traffic.py](../config/traffic.py) 与 [基础校验](../config/validation.py) | `vehicle_population` 和 `pedestrian_population` 返回独立的只读参数。配置摘要、生成和核验都用 `requested` 表示固定数量加随机数量。配置层不加载 CARLA。 |
-| 调整车辆选点和碰撞补位 | [ActorFactory](../recorder/actor_factory.py) 与 [ActorTree](../recorder/actor_tree.py) | 每次准备生成命令返回一个 `SpawnPlan`，包含原点、父主体命令、车辆参数及有序备用点。执行时碰撞补位只更新本次实际命令，保留原计划。 |
-| 调整行人分布与选点 | [WalkerSampler](../recorder/walker_sampling.py) | 每次录制独立持有候选点和随机数状态。使用同一水平半径规则，保留先抽取目标再选蓝图的顺序。 |
-| 修改到达行为、控制器或轨迹 | [Crossings](../recorder/pedestrians.py) 和 [TrafficFlow](../recorder/traffic_flow.py) | 行人生成、控制、销毁与轨迹写入共享原有生命周期。指定路线和随机行人共用快照。 |
-| 接入录制或离线检查 | [会话](../recorder/session.py) 和 [名册校验](../core/verification/population.py) | 会话通过 `tree.spawn_origin` 取得原点副本，由树接管其车辆。传感器挂载失败时，失败清单仍保存已登记的车辆及背景车 ID。诊断失败保留原始异常。 |
+| Add or validate traffic parameters | [config/traffic.py](../config/traffic.py) and [basic validation](../config/validation.py) | `vehicle_population` and `pedestrian_population` return separate read-only settings. Configuration summaries, spawning and verification all use `requested` for the sum of fixed and random actors. The configuration layer does not load CARLA. |
+| Change vehicle spawn selection or collision retries | [ActorFactory](../recorder/actor_factory.py) and [ActorTree](../recorder/actor_tree.py) | Each call that prepares spawn commands returns a `SpawnPlan` with the origin, parent actor commands, vehicle settings and ordered fallback points. Collision retries update only the commands used in the current execution and preserve the original plan. |
+| Change pedestrian distribution or spawn selection | [WalkerSampler](../recorder/walker_sampling.py) | Each run has its own candidates and random generator state. Use the same horizontal radius rule and continue to sample destinations before choosing blueprints. |
+| Change arrival behavior, controllers or tracks | [Crossings](../recorder/pedestrians.py) and [TrafficFlow](../recorder/traffic_flow.py) | Spawning, control, destruction and track writing share the existing pedestrian lifecycle. Pedestrians following specified routes and randomly sampled walkers use the same snapshot. |
+| Integrate recording or offline checks | [Session](../recorder/session.py) and [roster validation](../core/verification/population.py) | The session gets a copy of the origin from `tree.spawn_origin`. The tree owns its vehicles. If sensor attachment fails, the failure manifest retains registered vehicle and background vehicle IDs. Diagnostic failures preserve the original exception. |
 
-直接调用内部 `ActorFactory.prepare_spawn_commands(config)` 的代码可通过返回值的 `.commands` 访问原来的命令序列。正式录制入口、批次和 YAML 无需更改。离线核验独立计算归档出生点与原点的距离，避免生成端的筛选错误被同一算法掩盖。
+Code calling the internal `ActorFactory.prepare_spawn_commands(config)` can access the original command sequence through the result's `.commands` attribute. The standard recording entry point, batches and YAML require no changes. Offline verification computes distances between archived spawn points and the origin independently so that a shared algorithm cannot mask errors in spawn filtering.
 
-### 新增传感器
+### Add a sensor
 
-1. 从实际 CARLA 1.0 蓝图获取属性并更新 [属性白名单](../config/sensor_attributes_1_0.json)。默认存储为每帧一个文件。共享 CSV、附加 raw 文件或事件回调的例外在 [sensor_catalog](../config/sensor_catalog.py) 声明。
-2. 在 `recorder/` 实现 `Sensor.save_to_disk_impl` 并注册到 `SENSOR_WRITERS`。主数据为追加 CSV 时可继承 [TableSensor](../recorder/table_sensor.py)，定义有序字段、坐标说明和 `measurement`。可参考 [GNSS](../recorder/gnss.py)。
-3. 在 [相机](../core/verification/cameras.py) 或 [非视觉](../core/verification/nonvisual.py) 核验器中加入真实字节、元数据和计数检查。写入器与解码器分别声明支持类型，交叉测试可发现单边遗漏。
-4. 先补受控场景的[验收标准](SENSOR_ACCEPTANCE.md)，再跑 `.venv/bin/python -m unittest tests.test_architecture` 和服务端集成验收。新增类型也要包含错误数据的对照。
+1. Read the attributes from a live CARLA 1.0 blueprint and update the [allowed attributes](../config/sensor_attributes_1_0.json). The default layout stores one file per frame. Declare exceptions for shared CSVs, additional raw files or event callbacks in [sensor_catalog](../config/sensor_catalog.py).
+2. Implement `Sensor.save_to_disk_impl` under `recorder/` and register the writer in `SENSOR_WRITERS`. For append-only CSV data, subclass [TableSensor](../recorder/table_sensor.py) and define the ordered fields, coordinate conventions and `measurement`. See [GNSS](../recorder/gnss.py).
+3. Add checks for actual bytes, metadata and counts in the [camera](../core/verification/cameras.py) or [nonvisual](../core/verification/nonvisual.py) verifier. Writers and decoders declare their supported types independently so cross-checks catch omissions on either side.
+4. Define [acceptance criteria](SENSOR_ACCEPTANCE.md) for a controlled scene, then run `.venv/bin/python -m unittest tests.test_architecture` and live integration checks. Include negative controls with invalid data for the new type.
 
-### 只部署离线读取与通用核验
+### Deploy only offline reading and general verification
 
-保持 `core/` 和 `config/` 的相对位置，安装 NumPy、transforms3d、PyYAML、OpenCV 和 plyfile。命令行另带 `tools/verify_recording.py`。Python 直接导入 `core.verification.verify_recording` 或 `verify_batch`，报告中的 `passed` 表示核验结果。读取未结束录制、选择传感器和多主体扫描见[读取接口](RECORDING_READER.md)。仅处理可信本地录制。
+Preserve the relative locations of `core/` and `config/`. Install NumPy, transforms3d, PyYAML, OpenCV and plyfile. Include `tools/verify_recording.py` for the CLI. For Python, import `core.verification.verify_recording` or `verify_batch`. The report's `passed` field gives the verification result. See the [reader interface](RECORDING_READER.md) for reading unfinished recordings, selecting sensors and scanning multiple actors. Process only trusted local recordings.
 
 
-### 坐标转换与迁移
+### Coordinate conversion and migration
 
-离线类型从 `core.geometry` 导入，Open3D 框使用 `bbox.to_open3d(color=[0., 0., 0.])`。需要 CARLA 对象转换时，从 [recorder.carla_transform](../recorder/carla_transform.py) 导入原来的转换函数。`core.transform` 已移除，历史几何对象的序列化路径保持不变。
+Import offline types from `core.geometry`. Use `bbox.to_open3d(color=[0., 0., 0.])` for Open3D boxes. For CARLA objects, import the original conversion functions from [recorder.carla_transform](../recorder/carla_transform.py). The `core.transform` module has been removed. Historical geometry objects retain their original serialization paths.
 
-[验收标准、实录对照和复跑方法](ARCHITECTURE_REGRESSION.md)单独维护。
+[Acceptance criteria, live comparisons and rerun instructions](ARCHITECTURE_REGRESSION.md) are maintained separately.

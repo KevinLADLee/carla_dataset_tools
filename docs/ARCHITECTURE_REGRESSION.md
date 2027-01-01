@@ -1,86 +1,88 @@
-# 采集架构回归记录
+# Capture architecture regression results
 
-模块职责、数据流与扩展示例见[采集架构](ARCHITECTURE.md)。本页保留各轮验收标准和本机实录结果。原始数据与报告位于被 Git 忽略的 `raw_data/` 下。
+[Chinese version](ARCHITECTURE_REGRESSION_CN.md)
 
-主链路重构后已补跑 [Town10HD 长录与双实例故障恢复](POST_REFACTOR_REGRESSION.md)。三段共 7,200 帧组逐帧对齐，双实例 100 项经断服和调度器重启后全部通过。
+See [capture architecture](ARCHITECTURE.md) for module responsibilities, data flow and extension examples. This page records acceptance criteria and local results for each regression run. Git ignores the raw data and reports under `raw_data/`.
 
-## 主链路重构验收标准
+After refactoring the main capture path, we also tested [long Town10HD recordings and dual-server recovery](POST_REFACTOR_REGRESSION.md). All 7,200 frame groups across three recordings aligned. All 100 dual-server jobs passed after a server outage and scheduler restart.
 
-行为基线为 `301b070`。保留命令行、YAML、场景钩子、时钟、归档和批次格式。
+## Acceptance criteria for the main capture path
 
-1. 同一请求的原始 YAML、有效配置、来源与地图覆盖在加载时一起确定。后续加载、替换源文件或改变环境变量均不改变此前的请求。批次与单次采集使用同一请求定义，调度进程无需导入模拟器或录制器。
-2. 只有已提交的索引组参与失败终态判定。首段提交失败记为 `failed`，尾段失败保留原检查点并记为 `partial`。成功时仍须完成计划内全部帧组并清理资源。
-3. 批次发布、目录发现和离线核验共用发布规则。重启不重复采集，未发布或被替换的尝试不进入下游。独立部署 `config/` 和 `core/` 即可核验，专项交通质检不依赖预览布局。
-4. 通过全套单元测试及依赖检查。对已有五段交通流和串、并行各 100 项重新离线核验，对比原报告。用相同 YAML 在 CARLA 1.0 Town10HD 短录，对照单段与批次路径、六路鱼眼、HSS、世界轨迹和时间戳。
+Use `301b070` as the behavioral baseline. Preserve the CLI, YAML, scene hooks, clock, archive and batch formats.
 
-### 主链路实测
+1. Resolve the original YAML, effective configuration, source and map override together at load time. Subsequent loads, source file replacement and environment changes must leave earlier requests intact. Batch and standalone captures share the same request definition. The scheduler process can run without importing the simulator or recorder.
+2. Count only committed index groups when determining the final failure state. Failure to commit the first segment yields `failed`. Failure on the last segment preserves the previous checkpoint and yields `partial`. Success still requires every planned frame group and complete resource cleanup.
+3. Batch publication, directory discovery and offline verification use the same publication rules. A restart must avoid duplicate captures, and downstream tools must exclude unpublished or superseded attempts. Deploying `config/` and `core/` alone supports verification. Specialized traffic checks are independent of preview layouts.
+4. Pass all unit and dependency tests. Repeat offline verification on five existing traffic recordings and the original 100-job serial and parallel batches. Compare the results with the original reports. Make short CARLA 1.0 Town10HD recordings with the same YAML. Compare standalone and batch capture paths, six fisheyes, HSS, world tracks and timestamps.
 
-在 CARLA 1.0、Town10HD_Opt、ClearNoon 下，用[交通流基线](TRAFFIC_POPULATION.md)的两份原始 YAML 实录。按车辆名、背景车出生点及行人名对齐参与者，按相对步号比较世界位置。每段内部使用绝对帧号和仿真时间对齐观测。
+### Main capture results
 
-| 运行方式 | 世界帧 | 参与者 | 六路鱼眼 RGB | HSS | 实例图 | 最大时间偏差 | 与旧段最大位置差 |
+We used both original YAML files from the [traffic baseline](TRAFFIC_POPULATION.md) on CARLA 1.0, Town10HD_Opt, ClearNoon. We matched participants by vehicle name, background vehicle spawn point and pedestrian name, then compared world positions at corresponding relative steps. Within each recording, absolute frame IDs and simulation time aligned observations.
+
+| Run | World frames | Participants | Six fisheye RGB streams | HSS | Instance images | Maximum time offset | Maximum position difference from prior run |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 独立录制，随机交通 | 6164–6175 | 21 | 72 | 12 | 0 | 0 s | 0 m |
-| S2 作业一，同一随机交通 | 8430–8441 | 21 | 72 | 12 | 0 | 0 s | 0 m |
-| S2 作业二，固定与随机混合 | 9842–9849 | 18 | 48 | 8 | 48 | 0 s | 0 m |
+| Standalone, random traffic | 6164–6175 | 21 | 72 | 12 | 0 | 0 s | 0 m |
+| S2 job 1, same random traffic | 8430–8441 | 21 | 72 | 12 | 0 | 0 s | 0 m |
+| S2 job 2, mixed fixed and random traffic | 9842–9849 | 18 | 48 | 8 | 48 | 0 s | 0 m |
 
-- 三次采集均退出 0，全部 32 组、272 条观测核验通过。批次恢复前后两份作业记录和发布清单相同，各一次尝试，无新增录制。见[逐段对照](../raw_data/audits/project_architecture_20261220/report.json)及[批次核验](../raw_data/audits/project_architecture_20261220/batch.verify.json)。
-- 对五份交通流归档以及串行、并行各 100 项原始批次重做离线核验，七份报告逐字节一致。容量不足归档仍按预期失败。禁用预览、FFmpeg、录制器与 CARLA 后，对已有 480 帧重新做[遮挡质检](../raw_data/audits/project_architecture_20261220/quality/comparison.json)，三份输出逐字节一致，三例物理再现首帧均未漏画。
-- [单元回归](../raw_data/audits/project_architecture_20261220/unit.log)共 410 项通过，覆盖依赖方向、请求与环境隔离、索引写入故障、乱序完成与拒绝错配尝试。此次只实录短段，未重复长时采集、并行断服或性能基准。
+- All three captures exited with code 0. All 32 groups and 272 observations passed verification. Resuming the batch left both job records and the publication manifest unchanged. Each job had one attempt and no additional recording. See the [segment comparison](#evidence-1) and [batch verification](#evidence-2).
+- Repeating offline verification on five traffic archives and the original 100-job serial and parallel batches reproduced all seven reports byte for byte. The archive with insufficient capacity still failed as expected. With preview, FFmpeg, the recorder and CARLA disabled, we repeated [occlusion checks](#evidence-3) on 480 existing frames. All three outputs matched byte for byte, and all three physical reappearances rendered on their first visible frame.
+- All 410 [unit tests](#evidence-4) passed. They covered dependency direction, isolation of requests from the environment, index write failures, out-of-order completion and rejection of mismatched attempts. This run covered short captures only. It excluded long recordings, parallel server outages and performance benchmarks.
 
-## 基础交通流重构的验收标准
+## Acceptance criteria for the traffic refactor
 
-以 `0b3f61a` 为行为基线。保持 YAML、命令、生成顺序、传感器和归档格式，保持默认关闭遮挡探针。
+Use `0b3f61a` as the behavioral baseline. Preserve YAML, commands, spawn order, sensors and archive format. Keep occlusion probes disabled by default.
 
-1. 数量、半径、有效种子及固定参与者计数由同一个不依赖 CARLA 的配置模块解析。采集、配置摘要和核验共用这些规则。输入字典不变，离线核验仍可独立部署。
-2. 录制会话通过明确接口取得出生原点。备用车位只属于本次生成计划，不能因同一工厂先后准备两个计划而串用。行人候选选择与控制器生命周期分离，失败清理和到达逻辑保持有效。采样期继续只有一个世界时钟。
-3. 保持现有单测，增加计划隔离和配置一致性测试。重新核验上轮随机、同种子、换种子、混合和容量不足五段数据，逐项与原报告比较。使用相同的 Town10HD 1.0 短段 YAML 重新实录，核对抽样、首帧位置、逐帧轨迹及六路鱼眼与 HSS 的同步，不要求跨次世界 ID 相同。
+1. A single configuration module independent of CARLA resolves counts, radii, effective seeds and fixed participant counts. Capture, configuration summaries and verification share these rules. Preserve the input dictionary and allow standalone deployment of offline verification.
+2. The recording session obtains the spawn origin through an explicit interface. Fallback vehicle positions belong to one spawn plan. Preparing two plans in sequence with the same factory must keep their fallback positions separate. Separate pedestrian candidate selection from controller lifecycle management. Preserve cleanup on failure, handling of arrivals and a single world clock during sampling.
+3. Retain existing tests and add cases for plan isolation and configuration consistency. Recheck five previous runs covering random traffic, the same seed, a different seed, mixed traffic and insufficient capacity. Compare each with its original report. Record short Town10HD runs on CARLA 1.0 with the same YAML and check sampling, initial positions, per-frame tracks and synchronization of six fisheyes with HSS. World IDs can differ across runs.
 
-见[交通流模块的分工](ARCHITECTURE.md#交通流模块的分工)。
+See [traffic module responsibilities](ARCHITECTURE.md#traffic-module-responsibilities).
 
-### 重构后的实录对照
+### Live comparisons after refactoring
 
-在 CARLA 1.0 Town10HD_Opt、ClearNoon 下，使用[上轮交通流回归](TRAFFIC_POPULATION.md)中原样保存的两份短段 YAML，服务端分两次独立启动。按具名车辆名、背景车地图点和行人名对齐，逐帧比较世界 XYZ 坐标。跨次比较不依赖临时世界 ID。
+We started the server twice independently on CARLA 1.0, Town10HD_Opt, ClearNoon. Both short runs used unmodified YAML files from the [previous traffic regression](TRAFFIC_POPULATION.md). We matched named vehicles by name, background vehicles by map spawn point and pedestrians by name. We compared world XYZ coordinates frame by frame without relying on temporary world IDs.
 
-| 配置 | 世界帧 | 交通参与者 | 成功解码 | 最大时钟偏差 | 与原段的最大位置差 |
+| Configuration | World frames | Participants | Decoded observations | Maximum clock offset | Maximum position difference from original |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 随机车流与人流 | 8721–8732 | 21 | 六路鱼眼和 HSS 共 84 条 | 0 s | 0 m |
-| 固定与随机混合 | 7497–7504 | 18 | 六路鱼眼、六路实例和 HSS 共 104 条 | 0 s | 0 m |
+| Random vehicles and pedestrians | 8721–8732 | 21 | 84 across six fisheyes and HSS | 0 s | 0 m |
+| Fixed and random actors | 7497–7504 | 18 | 104 across six fisheyes, six instance streams and HSS | 0 s | 0 m |
 
-两段的车辆和行人抽样、步速、初始目的地及每帧轨迹均与原段一致。重验之前的四份完整归档与一份容量不足的失败归档，核验退出码相同，五个 JSON 报告逐字节一致。401 项单元测试通过。详见本地 [对照报告](../raw_data/audits/traffic_architecture_20261220/report.json)。本轮只做短段行为回归。
+Both runs reproduced the original vehicle and pedestrian samples, walking speeds, initial destinations and per-frame tracks. Rechecking the previous four complete archives and the failed archive with insufficient capacity yielded the same exit codes and five byte-identical JSON reports. All 401 unit tests passed. See the local [comparison report](#evidence-5). This regression covered short runs only.
 
-## 前期通用采集架构验收标准
+## Initial acceptance criteria for the shared capture architecture
 
-以本地提交 `3b03949` 为行为基线。保留 CLI 参数、退出码、YAML、数据文件、检查点和批次发布格式。无需转换历史 CARLA 1.0 实录。本次不调整仿真、渲染或重试参数。
+Use local commit `3b03949` as the behavioral baseline. Preserve CLI arguments, exit codes, YAML, data files, checkpoints and batch publication formats. Historical CARLA 1.0 recordings must remain usable without conversion. Leave simulation, rendering and retry settings unchanged.
 
-| 范围 | 通过条件 |
+| Area | Pass criteria |
 | --- | --- |
-| 依赖方向 | 采集、调度和核验可从 Python 导入。正式模块不导入测试或命令行入口。仅部署运行代码即可核验实录，无需测试目录、CARLA 服务或加载 CARLA 绑定。 |
-| 传感器与索引 | 15 种配置蓝图均有对应写入器、读取规则和核验器。增加或遗漏类型时有自动检查。核验多主体时每份主索引和传感器索引只流式解析一次，保留独立的检查点哈希预校验与已提交前缀语义。 |
-| 采集 | 车辆、路侧单元和传感器共用正式批量生成流程。保留非实时同步、渲染等待、资源清理及失败清单。用 CARLA 1.0 实录两轮 RGB 和 LiDAR，额外覆盖鱼眼与 HSS、多主体 V2X。逐帧校验帧号、时间戳和解码数量。 |
-| 调度 | 串行、并行复用计划、状态转移、重试、检查点恢复和发布。覆盖断服、占锁、限次、暂停、重启去重、错误来源与损坏数据拒绝发布。用真实双实例跑短队列，重复执行不新增尝试。 |
-| 历史与回归 | 现有 305 项单元测试与新增用例通过。对原串行和并行各 100 项实录重做全量离线核验，JSON 与基线逐字段一致。记录实测范围和待办。 |
+| Dependencies | Capture, scheduling and verification are importable from Python. Production modules do not import tests or CLI entry points. Runtime code alone verifies recordings without the test directory, a CARLA server or loaded CARLA bindings. |
+| Sensors and indices | All 15 configured blueprints have matching writers, reading rules and verifiers. Automated checks catch added or missing types. Multi-actor verification streams each master and sensor index once, retaining the independent checkpoint hash precheck and committed prefix semantics. |
+| Capture | Vehicles, roadside units and sensors share the standard batch spawn process. Preserve non-real-time synchronization, rendering waits, cleanup and failure manifests. Run two live RGB and LiDAR captures on CARLA 1.0. Also cover fisheyes, HSS and multi-actor V2X. Check frame IDs, timestamps and decoded counts on every frame. |
+| Scheduling | Serial and parallel modes share plans, state transitions, retries, checkpoint recovery and publication. Test server outages, lock contention, attempt limits, pauses, deduplication after restart and rejection of incorrect provenance or damaged data. Run a short queue on two live instances. Repeating the run must create no new attempts. |
+| Historical data and regression | Pass the existing 305 unit tests and new cases. Run full offline verification on both original 100-job batches, serial and parallel. Compare JSON reports field by field with the baseline. Record coverage and outstanding work. |
 
-### 前期通用采集架构实测
+### Initial results for the shared architecture
 
-在 CARLA 1.0 Linux 发行包与对应 CPython 3.12 wheel 上完成回归。以下实录、日志和报告都保留在本地，链接相对于仓库，数据不进入版本控制。
+We used the CARLA 1.0 Linux release and matching CPython 3.12 wheel. The recordings, logs and reports below remain local. Links are relative to the repository. The data stays outside version control.
 
-| 检查 | 结果 |
+| Check | Result |
 | --- | --- |
-| [单元测试](../raw_data/audits/architecture_20261218/unit-final.log) | 328 项通过。覆盖新旧入口、独立部署、帧组流式读取、扩展时序、配置与写入器对应关系及中断边界 |
-| [基础与全传感器实录](../raw_data/audits/architecture_20261218/recordings.json) | 两轮基础采集、鱼眼与 HSS、全传感器车、两车与路侧单元、自车间 CAM 共 6 段，35 组、109 条观测，覆盖 15 种蓝图。两轮基础实录退出后世界均恢复异步推进 |
-| [地图与标定](../raw_data/audits/architecture_20261218/real.log) | 13 份内置配置在四张地图核对 88 组传感器。鱼眼重投影 30 对匹配中 20 对小于 3 px，中位误差 1.56 px |
-| [动态光流](../raw_data/audits/architecture_20261218/hooks/flow/record_2026_1220_1554/motion_flow_acceptance.json) 与 [双灯换相](../raw_data/audits/architecture_20261218/hooks/evaluation/acceptance.json) | 调用场景钩子实录 23 帧光流和 80 帧双灯，最大时差均为 0。双灯第 41 帧互换，160 个导出框的类别错误为 0 |
-| [单实例](../raw_data/audits/architecture_20261218/serial_final/result.json) | 两地图、两天气共 8 项。第 3 项超时后保留 3 个部分帧组，重试一次。第 6 项杀停调度器后接回原目录。9 次尝试，发布 80 组、160 条观测。漏采、重复发布、重放新增录制均为 0 |
-| [双实例](../raw_data/audits/architecture_20261218/parallel_final/result.json) | 取原队列每种组合的前两项，两个端口各完成 4 项。80 个 tick 与索引一致，160 个文件来源均正确，同端口重叠、串帧、漏采、重复发布与重放新增均为 0。副本中替换另一实例的 RGB 和 PLY，均在目标帧检出 |
-| [历史串行](../raw_data/audits/architecture_20261218/single.after.json) 和 [历史并行](../raw_data/audits/architecture_20261218/parallel.after.json) | 两批各 100 项，共 2,000 个完整帧组和 4,000 条观测。分别与 `3b03949` 在同一数据上输出的完整 JSON 逐字节相同 |
+| [Unit tests](#evidence-6) | All 328 passed, covering old and new entry points, standalone deployment, frame group streaming, extension timing, configuration-to-writer mappings and interruption boundaries. |
+| [Basic and all-sensor recordings](#evidence-7) | Two basic runs, fisheyes with HSS, an all-sensor vehicle, two vehicles with a roadside unit and CAM between ego vehicles yielded six recordings, 35 groups and 109 observations across 15 blueprints. The world resumed asynchronous operation after each basic run. |
+| [Maps and calibration](#evidence-8) | Checks covered 88 sensor configurations in 13 bundled profiles across four maps. Of 30 fisheye reprojection matches, 20 had errors below 3 px. The median was 1.56 px. |
+| [Moving optical flow](#evidence-9) and [two-light phase changes](#evidence-10) | Scene hooks recorded 23 optical flow frames and 80 frames with two lights. Both had zero maximum time offset. The lights swapped states at frame 41. All 160 exported boxes had the correct class. |
+| [Single instance](#evidence-11) | Eight jobs covered two maps and two weather presets. Job 3 timed out after preserving three groups in a partial recording and retried once. After forced scheduler termination during job 6, recovery reused the original directory. Nine attempts published 80 groups and 160 observations. There were no missed captures, duplicate publications or new recordings on replay. |
+| [Two instances](#evidence-12) | We selected the first two jobs of each combination from the original queue. Each port completed four jobs. All 80 ticks matched the index, and all 160 files had correct provenance. There were no same-port overlaps, mixed frames, missed captures, duplicate publications or new recordings on replay. In a copy, the verifier detected RGB and PLY substitutions from the other instance on the affected frames. |
+| [Historical serial](#evidence-13) and [historical parallel](#evidence-14) | Two batches of 100 jobs each covered 2,000 complete frame groups and 4,000 observations. Each full JSON report matched the output from `3b03949` on the same data byte for byte. |
 
-首轮双实例采集和逐帧核验通过，独立日志审计因 TM 端口文本变化失败。恢复 `TM port` 字段后新建批次重跑，表格只统计通过独立审计的最终批次。串行初始设置从首次写入初始化日志起可恢复，已记录的正退出码在重启后也沿用原失败判定。两个中断点另有离线故障注入。
+The first dual-server capture and frame checks passed, but a change to the Traffic Manager port log text caused the independent log audit to fail. We restored the `TM port` field and ran a new batch. The table includes only the final batch that passed the independent audit. Serial settings are recoverable from the first write to the initialization journal. A recorded positive exit code retains its original failure classification after restart. Offline fault injection covered both interruption points.
 
-原有命令行选项及 `from data_recorder import DataRecorder` 保留。未继续维护无人调用的 `ActorTree.init_legacy` 和逐个生成的旧工厂方法。原排队脚本若修改命令行模块内部函数，可改用 `command_factory`。本次未重录两批 100 项、长时 Town10HD 或双实例真实断服场景，原容量数据见 [S2 并行实测](S2_PARALLEL.md)。
+Existing CLI options and `from data_recorder import DataRecorder` remain available. We retired the unused `ActorTree.init_legacy` and old factory methods that spawned actors individually. Queue scripts that patched CLI internals can use `command_factory`. This regression did not repeat the two 100-job captures, long Town10HD recordings or a live dual-server outage. See [S2 parallel results](S2_PARALLEL.md) for historical capacity measurements.
 
-### 复跑
+### Repeat the tests
 
-先在专用服务上按 [基础回归](../TODO.md) 执行 `tests/smoke_recording.py` 与 `tests/smoke_sensor_profiles.py`。场景钩子的实录和核验命令见[动态光流](CONTROLLED_MOTION.md)与[双灯换相](YOLO_TRAFFIC_LIGHTS.md)。关闭手工服务后，以下两个短批次自行启停服务，需空闲端口 3670–3673、3680–3683 和 8000。将 `original` 设为本机已有的 100 项计划目录。
+On a dedicated server, run `tests/smoke_recording.py` and `tests/smoke_sensor_profiles.py` following the [basic regression instructions](../TODO.md). For scene hook capture and verification commands, see [moving optical flow](CONTROLLED_MOTION.md) and [two-light phase changes](YOLO_TRAFFIC_LIGHTS.md). Shut down the manually managed server first. The two short batches below manage their own servers and require free ports 3670–3673, 3680–3683 and 8000. Set `original` to an existing local 100-job plan directory.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests
@@ -90,3 +92,22 @@ original=raw_data/audits/s2_parallel_20261218/single/batch
 .venv/bin/python tests/smoke_parallel_batch.py probe "$original" "$out/parallel" --port 3670
 .venv/bin/python tests/validate_parallel_batch.py "$out/parallel"
 ```
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>segment comparison — `raw_data/audits/project_architecture_20261220/report.json`
+- <a name="evidence-2"></a>batch verification — `raw_data/audits/project_architecture_20261220/batch.verify.json`
+- <a name="evidence-3"></a>occlusion checks — `raw_data/audits/project_architecture_20261220/quality/comparison.json`
+- <a name="evidence-4"></a>unit tests — `raw_data/audits/project_architecture_20261220/unit.log`
+- <a name="evidence-5"></a>comparison report — `raw_data/audits/traffic_architecture_20261220/report.json`
+- <a name="evidence-6"></a>Unit tests — `raw_data/audits/architecture_20261218/unit-final.log`
+- <a name="evidence-7"></a>Basic and all-sensor recordings — `raw_data/audits/architecture_20261218/recordings.json`
+- <a name="evidence-8"></a>Maps and calibration — `raw_data/audits/architecture_20261218/real.log`
+- <a name="evidence-9"></a>Moving optical flow — `raw_data/audits/architecture_20261218/hooks/flow/record_2026_1220_1554/motion_flow_acceptance.json`
+- <a name="evidence-10"></a>two-light phase changes — `raw_data/audits/architecture_20261218/hooks/evaluation/acceptance.json`
+- <a name="evidence-11"></a>Single instance — `raw_data/audits/architecture_20261218/serial_final/result.json`
+- <a name="evidence-12"></a>Two instances — `raw_data/audits/architecture_20261218/parallel_final/result.json`
+- <a name="evidence-13"></a>Historical serial — `raw_data/audits/architecture_20261218/single.after.json`
+- <a name="evidence-14"></a>historical parallel — `raw_data/audits/architecture_20261218/parallel.after.json`

@@ -86,11 +86,12 @@ class CarlaSensorTests(unittest.TestCase):
     def test_custom_v2x_uses_native_byte_payload_and_checks_capacity(self):
         sensor = CustomV2XSensor.__new__(CustomV2XSensor)
         sensor.carla_actor = Mock()
-        sensor.send_text('路侧')
+        message = 'Roadside →'
+        sensor.send_text(message)
         packet, = sensor.carla_actor.send.call_args.args
-        self.assertEqual(packet.get_bytes(), '路侧'.encode('utf-8'))
+        self.assertEqual(packet.get_bytes(), message.encode('utf-8'))
         with self.assertRaisesRegex(ValueError, 'limit'):
-            sensor.send_text('路' * packet.max_data_size())
+            sensor.send_text('→' * packet.max_data_size())
         sensor.carla_actor.send.assert_called_once()
 
     def test_custom_v2x_writes_received_text_and_binary(self):

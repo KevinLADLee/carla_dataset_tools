@@ -1,18 +1,20 @@
-# S2 单机多实例并行采集
+# S2 parallel capture on multiple instances on one host
 
-## 实施前验收标准
+[Chinese version](S2_PARALLEL_CN.md)
 
-2026-12-18。以 CARLA 1.0 发行包和同机 GPU 为准。先跑单实例，再跑两个独立服务，两个实验不同时占用 GPU。都使用上次 S2 的 100 份原始请求，逐位置核对 SHA-256。Town01_Opt、Town02_Opt 分别搭配 ClearNoon、HardRainNight，每组 25 项，每项 20 Hz、10 个世界步，单车前视 RGB 和 16 线旋转 LiDAR。96 个不同哈希对应 100 个任务。
+## Acceptance criteria defined before implementation
 
-1. **隔离和并行。** 两个独立服务进程和用户目录，RPC、流、辅助端口与 Traffic Manager 分离。每个实例只有一个录制进程驱动 tick。时间线上必须有不同实例同时录制，同一实例重叠尝试为零。每次尝试绑定唯一的任务、尝试号、实例和输出目录。拒绝冲突的端口与第二个调度器。
-2. **真实故障与恢复。** 双实例运行期间，终止本次实验持有的一个 CARLA 服务进程，让在途任务真实失败。健康实例继续工作。恢复故障服务，在批次尚未完成时强制停止并重启调度器。保留未完成记录、错误和退出信息。仅失败任务可按预算重试，接回已完成或仍在执行的尝试。仅给批次目录即可恢复分配和服务设置。
-3. **逐帧核验。** 逐项比对原 YAML、冻结计划、状态、实际目录、实例端口、地图天气、种子与正式清单。用独立的服务端世界与传感器来源证据排查串帧，核对所有正式帧的帧号、时间戳、车辆和世界位姿、相机和点云观测，允许不同世界的帧号重叠。故意交换不同实例的样本，核验必须拒绝。
-4. **完整与去重。** 每轮恰好 100 个通过任务、1,000 个正式帧组、2,000 条可解码观测。串帧、漏采、重复发布、重启后重录已完成任务均为零。预期双实例只增加一次故障尝试，失败目录不参与发布。终态再运行一次，新增尝试与新增录制目录为零。
-5. **同口径容量。** 两轮采用相同渲染和采样方式。服务就绪后至正式发布计墙钟时间，含调度开销、故障与恢复，另列无故障期间的吞吐。按相同周期采样服务、调度器和录制进程的合计内存及整卡显存，报告峰值和采样口径，给出实际加速比，不预设线性提速。若设备无法满足并行负载，记录实际瓶颈和调整后条件。
+The 2026-12-18 comparison used the CARLA 1.0 release and the same GPU on one host. The single-instance run finished before the two-server run started, so the experiments never used the GPU at the same time. Both used the previous S2 batch of 100 original requests. We checked each SHA-256 in submission order. Each combination of Town01_Opt or Town02_Opt and ClearNoon or HardRainNight had 25 jobs. Each job used 20 Hz, 10 world steps, a single vehicle, front RGB and 16-channel rotating LiDAR. The 100 jobs had 96 distinct hashes.
 
-## 使用方式
+1. **Isolation and concurrency.** Run two independent server processes in separate user directories with distinct RPC, streaming, auxiliary and Traffic Manager ports. One recorder per instance drives the clock. Require concurrent recording on different instances and zero overlapping attempts on the same instance. Bind each attempt to a unique combination of job, attempt number, instance and output directory. Reject conflicting ports and a second scheduler.
+2. **Live failure and recovery.** During parallel capture, terminate one CARLA server owned by the test to cause an actual failure in an active job. Keep the healthy instance running. Restore the failed server, then forcibly stop and restart the scheduler before the batch finishes. Preserve incomplete records, errors and exit information. Only failed jobs may retry, within budget. Recover finished and active attempts. The batch directory alone must suffice to recover assignments and server settings.
+3. **Frame verification.** For each job, compare the original YAML, frozen plan, state, actual directory, instance ports, map, weather, seed and publication manifest. Use independent server world and sensor provenance evidence to detect cross-instance mix-ups. Verify frame IDs, timestamps, vehicle and world poses, images and point clouds for every accepted frame. Different worlds may share frame IDs. Swapping samples between instances must fail verification.
+4. **Completeness and deduplication.** Each run must yield exactly 100 accepted jobs, 1,000 published groups and 2,000 decodable observations. Require zero mixed frames, missed captures, duplicate publications or recaptures of completed jobs after restart. Expect only one additional failed attempt with two instances. Exclude its directory from publication. Repeating a completed batch must add zero attempts and zero recording directories.
+5. **Comparable capacity measurements.** Use identical rendering and sampling settings in both runs. Measure wall time from server readiness to publication, including scheduling overhead, failure and recovery. Report throughput during fault-free operation separately. Sample total memory for the servers, scheduler and recorders and GPU memory across the whole card at equal intervals. Report peaks, sampling methodology and observed speedup without assuming linear scaling. If the hardware cannot sustain parallel capture, record the bottleneck and revised settings.
 
-批次仍使用 [S2 的逐任务快照和发布规则](S2_BATCH.md)。Linux 本机启动两个专用的 CARLA 1.0 服务，各自使用不同的用户目录，按 [AGENTS.md](../AGENTS.md) 配置 Epic 离屏渲染。给启动命令分别加上 `-carla-rpc-port=3670` 和 `-carla-rpc-port=3680`。确认没有其他客户端推进这两个世界。并行模式使用各自 RPC 端口加 3 作为 TM，外部服务的单实例模式仍默认使用 8000。
+## Usage
+
+Batches follow the [S2 per-job snapshot and publication rules](S2_BATCH.md). Start two dedicated CARLA 1.0 servers on the Linux host with separate user directories and Epic offscreen rendering as described in [AGENTS.md](../AGENTS.md). Add `-carla-rpc-port=3670` to one launch command and `-carla-rpc-port=3680` to the other. Ensure no other client advances either world. In parallel mode each Traffic Manager (TM) uses the instance's RPC port plus three. Single-instance mode with an external server still defaults to TM port 8000.
 
 ```sh
 .venv/bin/python tools/capture_batch.py raw_data/pool01 first.yaml second.yaml third.yaml \
@@ -22,21 +24,21 @@
 .venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
 ```
 
-- `--ports` 需要同一主机的至少两个独立 RPC 端口。每个实例保留连续四个端口。本例保留 3670–3673 和 3680–3683。相互重叠的端口段、其他调度器正在使用的实例、恢复时更换实例或改变顺序都会被拒绝。锁的协调范围是同机同用户的批次进程。
-- 使用 `--launch-server` 时，每个尝试自行启动和关闭专用服务，适合短清单或需要每次完全隔离的场景。省略时始终复用已启动的服务。下方容量测试复用两个常驻进程，另有独立的测试脚本负责故障注入和服务重启。生产调度器不会关闭或重启外部服务。
-- 调度器统一领取任务、更新状态和验收结果。每个实例只驱动一个世界。任务 ID 和最终清单顺序按原 YAML 列表确定，完成次序可以不同。默认一有空闲实例就派发。可用 `--start-interval` 限制两次派发的最小间隔，错开加载地图时的显存峰值。磁盘准入累计所有在途作业的预计用量，与新任务一起检查。
-- 不可连接的外部实例暂时跳过。没有可用实例且没有在途录制时批次暂停，不消耗这些待办的重试次数。RPC 超时等可重试错误后，该实例短暂停派，优先选择其他可用实例。外部服务故障时先等旧录制进程退出，再恢复原服务端口。若队列已暂停，重新运行恢复命令。
-- 在原调度器已退出时使用第三条命令。锁由仍在运行的子进程继承，等它们结束后再核验和派发。冻结计划和初始化日志都包含并行实例设置。已完成任务复核失败时停止，失败尝试的目录留作诊断。全部成功后才会生成原始顺序的 `batch_acceptance.json`。
+- `--ports` requires at least two separate RPC ports on one host. Reserve four consecutive ports per instance, here 3670–3673 and 3680–3683. The scheduler rejects overlapping ranges, instances in use by another scheduler and changes in instance identity or order on resume. Locks coordinate batch processes running under the same user on the same host.
+- With `--launch-server`, each attempt starts and stops a dedicated server. This suits short queues or cases requiring complete isolation per attempt. Omit it to reuse running servers. The capacity test below reuses two persistent processes. A separate test script injects failures and restarts servers. The production scheduler never stops or restarts external servers.
+- One scheduler claims jobs, updates state and verifies results. Each instance drives one world. Job IDs and publication order follow the original YAML list even when jobs finish out of order. By default an idle instance receives the next job immediately. Use `--start-interval` to set a minimum dispatch interval and stagger GPU memory peaks during map loads. Free-space checks include estimated storage for all active jobs plus the new one.
+- The scheduler temporarily skips unreachable external instances. If none are available and no recording is active, the batch pauses without consuming pending jobs' attempts. After a retryable error such as an RPC timeout, the scheduler briefly stops dispatching to that instance and prefers another available one. After an external server failure, wait for the old recorder to exit before restoring the server on its original port. Resume the queue if it has paused.
+- Use the third command once the original scheduler has exited. Active child processes inherit the locks. Wait for their completion before verification and dispatch. Both the frozen plan and initialization journal contain the parallel instance settings. Recovery stops if a completed job fails revalidation. Failed attempt directories remain available for diagnosis. Only after all jobs pass does the scheduler publish `batch_acceptance.json` in original order.
 
-## 串帧检查
+## Detect mixed frames
 
-分配时将批次计划哈希、任务 ID、尝试号组成尝试标识。启动录制器时显式传递主机、RPC 端口、TM 端口和尝试标识。采集前读取世界 ID、地图、实际天气参数及 TM 端口。每个 tick 检查快照的世界 ID 和帧号。两个实例可以拥有相同的世界帧号，同一帧号本身不表示重复。
+At dispatch, the scheduler combines the batch plan hash, job ID and attempt number into an attempt token. It explicitly passes the host, RPC port, TM port and token to the recorder. Before capture, the recorder reads the world ID, map, actual weather parameters and TM port. At each tick it checks the snapshot's world ID and frame ID. Different instances can share a frame ID, so this alone cannot establish duplication.
 
-并行录制在传感器写入完成后生成 `frame_sources.csv`，按帧记录上述实例信息、时间戳、逐帧传感器文件和世界快照的 SHA-256。来源表与索引使用同一检查点。核验时从实际文件重算摘要，再检查标定、时钟、姿态和逐条解码结果。来源表只能检出保存后发生的内容变化。聚合保存的 GNSS 和 IMU 仍按记录逐行验证。单实例旧数据不要求附加来源表。
+After sensor writes finish, parallel capture creates `frame_sources.csv`. For each frame it records the instance details above, timestamp and SHA-256 hashes of individual sensor files and the world snapshot. The provenance table and indices share a checkpoint. Verification recomputes hashes from actual files, then checks calibration, clocks, poses and decoded observations. The table can detect content changes only after the data was saved. Aggregated GNSS and IMU streams still undergo row-by-row validation. Legacy single-instance recordings need no additional provenance table.
 
-## 复跑实录与比较
+## Repeat and compare the live captures
 
-在仓库根目录执行。使用已有的 100 项单实例批次作为冻结输入。每轮选择新输出目录，等待上一轮退出后再启动下一轮。专用测试脚本会接管指定端口，在 `parallel` 模式下只终止自己启动的服务进程组和调度器。
+Run the following commands from the repository root. Use an existing 100-job single-server batch as the frozen input. Choose a new output directory for each run and wait for one run to exit before starting the next. The dedicated test script takes control of the specified ports. In `parallel` mode it terminates only the server process groups and scheduler that it started.
 
 ```sh
 source_batch=raw_data/audits/s2_20261216/full/batch
@@ -48,39 +50,55 @@ done
 .venv/bin/python tests/compare_parallel_batch.py "$out/single" "$out/parallel"
 ```
 
-单实例默认使用当前工作区代码。要复现本次对照，先执行 `mkdir -p "$out/baseline"` 和 `git archive 5a1e505 | tar -xf - -C "$out/baseline"`，只给 `single` 的录制命令追加 `--code-root "$out/baseline"`。两次完整试验均在服务就绪后计时，直到调度器核验并发布成功，排除终态空跑和额外离线验收。另计从首次派发到第 40 个任务通过的无故障时间窗。
+> Commit `5a1e505` predates the history squash. Exact reproduction requires a repository that still contains this commit. For a new comparison using current code, skip the archive step and omit `--code-root`.
 
-每秒采样一次。RSS 为同一采样时刻服务、调度器和录制进程的常驻内存之和，PSS 按共享页比例分摊。监测器会继续跟踪调度器退出后仍在工作的录制器。统计排除验收脚本自身，显存为 `nvidia-smi` 报告的整卡用量，包含桌面负载。这些峰值受采样间隔影响。
+Single-instance mode defaults to the current workspace code. To reproduce this comparison, first run `mkdir -p "$out/baseline"` and `git archive 5a1e505 | tar -xf - -C "$out/baseline"`. Append `--code-root "$out/baseline"` only to the `single` capture command. For each full experiment, measure from server readiness until successful scheduler verification and publication. Exclude replay of the completed batch and additional offline acceptance checks. Also measure the fault-free window from the first dispatch until the 40th job passes.
 
-## 2026-12-18 实机故障时间线
+Sample once per second. RSS sums resident memory across the servers, scheduler and recorder processes at each sample. PSS apportions shared pages proportionally. The monitor keeps tracking active recorders after scheduler exit. Process totals exclude the acceptance script itself. GPU memory comes from `nvidia-smi` for the entire card, including desktop workloads. The sampling interval affects the observed peaks.
 
-设备为 RTX 4090，显存 24,564 MiB。单实例对照使用上次提交 `5a1e505` 的工作副本，原始输入来自 `raw_data/audits/s2_20261216/full/batch`。两轮使用相同的可见性修正和 Epic 离屏渲染。单实例对照本轮没有注入故障。并行模式的最小启动间隔取 4 秒，错开地图加载和重载。两轮的输出都留在本地 `raw_data/audits/s2_parallel_20261218/`。
+## Live failure timeline on 2026-12-18
 
-1. **预验收。** 从每种组合取前两份相同的请求，两台服务各完成 4 项。全部 80 帧组和 160 条观测通过。把来自另一实例的不同字节图像和点云分别写入临时副本，保留原文件名和索引，均被定位到 49,125 帧。[预验收报告](../raw_data/audits/s2_parallel_20261218/probe/result.json)
-2. **服务故障。** 前 40 项通过后，第 41 项已加载 Town01_Opt，直接终止本次托管的 3670 服务进程组。录制器此时正在获取 Traffic Manager，120 秒后报告超时并以退出码 1 结束，未提交任何帧。原尝试单独保存。等待旧录制器退出后，实验脚本才在原端口重启服务。从故障注入到替代服务就绪共 131.91 秒。健康的 3680 服务在此期间完成第 42–53 项，随后接手第 41 项的第二次尝试并通过。[故障回执](../raw_data/audits/s2_parallel_20261218/parallel/server_fault.json)
-3. **调度器中断。** 完成 60 项时，同时有第 61、62 项在录制。对调度器进程发送 SIGKILL，两台服务和在途录制器继续运行。重启时仅传批次目录与 `--wait-lock 180`。两个原录制器的 PID 分别为 2563507、2563634，原尝试均保存 10 帧且通过逐帧复核，状态标为 `recovered=true`。上一个调度器未收取的退出码保留为 `null`。[中断状态](../raw_data/audits/s2_parallel_20261218/parallel/interrupted_state.json) · [恢复命令](../raw_data/audits/s2_parallel_20261218/parallel/resume.command.json)
+The RTX 4090 had 24,564 MiB of GPU memory. The single-server control used a working copy of the preceding commit `5a1e505`. The original requests came from `raw_data/audits/s2_20261216/full/batch`. Both experiments used the same visibility corrections and Epic offscreen rendering. This single-server control had no injected failure. Parallel mode used a minimum launch interval of 4 seconds to stagger map loads and reloads. Outputs for both runs remain local under `raw_data/audits/s2_parallel_20261218/`.
 
-## 完整批次验收结果
+1. **Preliminary run.** We selected the first two identical requests in each combination. Each server completed four jobs. All 80 groups and 160 observations passed. In separate temporary copies, we substituted different image and point cloud bytes from the other instance while retaining the original filenames and indices. The verifier identified frame 49,125 in both cases. [Preliminary report](#evidence-1)
+2. **Server failure.** After the first 40 jobs passed and job 41 loaded Town01_Opt, we terminated the managed server process group on port 3670. The recorder was obtaining the Traffic Manager. It timed out after 120 seconds and exited with code 1 without committing any frames. The original attempt remained separate. The script waited for the old recorder to exit before restarting the server on the original port. The replacement was ready 131.91 seconds after failure injection. The healthy server on port 3680 completed jobs 42–53 during the outage, then handled and passed the second attempt at job 41. [Failure record](#evidence-2)
+3. **Scheduler interruption.** At 60 completed jobs, jobs 61 and 62 were both recording. We sent SIGKILL to the scheduler. Both servers and active recorders continued running. Restart used only the batch directory and `--wait-lock 180`. The original recorders had PIDs 2563507 and 2563634. Each saved 10 frames and passed frame-by-frame verification. Both attempts received `recovered=true`. Exit codes that the previous scheduler could not collect remained `null`. [State at interruption](#evidence-3) · [Resume command](#evidence-4)
 
-双实例通过全部 100 项，3670 发布 44 项，3680 发布 56 项。共 101 次尝试，只有第 41 项重试过。两端成功任务的运行区间合计重叠 463.12 秒，同一端口重叠次数为 0。调度器重启保留全部 63 个已有录制目录的 inode，其中已经结束的 61 次尝试清单哈希不变。终态重跑新增尝试和录制目录均为 0。
+## Full batch results
 
-四种地图天气组合各 25 项。共核对 1,000 个带时间戳的 tick、1,000 份世界快照、1,000 张 RGB、1,000 份点云及对应的逐帧来源摘要，未发现串帧、漏采或重复发布。分别用 3680 的另一项真实图像和真实点云替换 3670 的第 50,008 帧副本，两次都在该帧报出文件摘要不匹配。预览、标注输入和传感器格式检查均只读到 100 项正式结果。
+Both instances together passed all 100 jobs. Port 3670 contributed 44 published jobs and port 3680 contributed 56. Of 101 attempts, only job 41 needed a retry. Successful jobs across the two ports overlapped by a total of 463.12 seconds. There were zero overlaps on the same port. Scheduler restart preserved the inodes of all 63 existing recording directories. Manifest hashes remained unchanged for the 61 finished attempts. Replaying the completed batch added zero attempts and zero recording directories.
 
-| 同一台 RTX 4090 上的实测 | 单实例 | 双实例 |
+Each of the four map and weather combinations accounted for 25 jobs. Checks covered 1,000 timestamped ticks, 1,000 world snapshots, 1,000 RGB images, 1,000 point clouds and corresponding per-frame provenance hashes. No mixed frames, missed jobs or duplicate publications were found. In separate copies of frame 50,008 from port 3670, we substituted an actual image and an actual point cloud from another job on port 3680. Both checks reported a file hash mismatch at that frame. Preview, label input and sensor format checks each found only the 100 accepted results.
+
+| Measurements on the same RTX 4090 | One instance | Two instances |
 | --- | ---: | ---: |
-| 首次通过 / 最终通过 | 100 / 100 | 99 / 100 |
-| 从提交到发布的时间 | 1,051.76 秒 | 625.61 秒 |
-| 全批任务 / 墙钟小时 | 342.28 | 575.44 |
-| 全批帧组 / 墙钟小时 | 3,422.83 | 5,754.38 |
-| 前 40 项无故障时间 | 424.41 秒 | 218.96 秒 |
-| 前 40 项任务 / 墙钟小时 | 339.29 | 657.65 |
-| 进程合计 RSS 均值 / 峰值 | 5.17 / 7.36 GiB | 8.53 / 13.52 GiB |
-| 进程合计 PSS 均值 / 峰值 | 4.94 / 7.21 GiB | 8.02 / 13.23 GiB |
-| 整卡显存均值 / 峰值 | 10.51 / 13.22 GiB | 17.99 / 22.22 GiB |
-| 有效采样数 | 1,052 | 626 |
+| First-attempt passes / final passes | 100 / 100 | 99 / 100 |
+| Submission to publication | 1,051.76 s | 625.61 s |
+| Full batch jobs per wall-clock hour | 342.28 | 575.44 |
+| Full batch groups per wall-clock hour | 3,422.83 | 5,754.38 |
+| Fault-free time for first 40 jobs | 424.41 s | 218.96 s |
+| Jobs per wall-clock hour for first 40 jobs | 339.29 | 657.65 |
+| Total process RSS, mean / peak | 5.17 / 7.36 GiB | 8.53 / 13.52 GiB |
+| Total process PSS, mean / peak | 4.94 / 7.21 GiB | 8.02 / 13.23 GiB |
+| Whole-card GPU memory, mean / peak | 10.51 / 13.22 GiB | 17.99 / 22.22 GiB |
+| Valid samples | 1,052 | 626 |
 
-无故障窗口吞吐为单实例的 1.94 倍。双实例全批含一次服务故障及调度器恢复，用时减少 426.15 秒，吞吐为单实例的 1.68 倍。故障期间一个服务离线，影响了双实例的全程均值。峰值时整卡使用 22,755 MiB，占 92.6%，仅剩 1,809 MiB。当前建议在这台机器上将同负载的常驻实例限制在两个，保留 4 秒启动间隔。只验证了上述短任务。六路鱼眼、HSS 或更大地图需要重新测量，不能直接套用本次容量。
+Fault-free throughput reached 1.94 times the single-instance rate. Across the full batch, including a server outage and scheduler recovery, two instances saved 426.15 seconds and reached 1.68 times the single-instance throughput. One server was offline during the outage, lowering the overall average. Peak card usage reached 22,755 MiB (92.6%), leaving only 1,809 MiB free. For this workload on this machine, limit persistent instances to two and retain the 4-second launch interval. These measurements cover only the short jobs described above. Measure six-fisheye setups, HSS or larger maps separately.
 
-本次还观察到 Traffic Manager 初始化沿用了 120 秒的渲染等待上限。服务死亡后此等待会推迟复用同一端口。后续可独立评估 TM 连接超时，保持复杂场景的渲染等待策略。
+Traffic Manager initialization used the 120-second rendering timeout. After a server failure, this wait delays reuse of the same port. Evaluate a separate TM connection timeout while retaining the existing rendering wait for complex scenes.
 
-[单实例验收](../raw_data/audits/s2_parallel_20261218/single/result.json) · [双实例验收及反例](../raw_data/audits/s2_parallel_20261218/parallel/result.json) · [容量对照](../raw_data/audits/s2_parallel_20261218/parallel/comparison.json) · [正式清单](../raw_data/audits/s2_parallel_20261218/parallel/batch/batch_acceptance.json) · [完整逐段核验](../raw_data/audits/s2_parallel_20261218/parallel/verify.log)
+[Single-instance acceptance](#evidence-5) · [Dual-instance acceptance and negative controls](#evidence-6) · [Capacity comparison](#evidence-7) · [Publication manifest](#evidence-8) · [Full segment verification](#evidence-9)
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>Preliminary report — `raw_data/audits/s2_parallel_20261218/probe/result.json`
+- <a name="evidence-2"></a>Failure record — `raw_data/audits/s2_parallel_20261218/parallel/server_fault.json`
+- <a name="evidence-3"></a>State at interruption — `raw_data/audits/s2_parallel_20261218/parallel/interrupted_state.json`
+- <a name="evidence-4"></a>Resume command — `raw_data/audits/s2_parallel_20261218/parallel/resume.command.json`
+- <a name="evidence-5"></a>Single-instance acceptance — `raw_data/audits/s2_parallel_20261218/single/result.json`
+- <a name="evidence-6"></a>Dual-instance acceptance and negative controls — `raw_data/audits/s2_parallel_20261218/parallel/result.json`
+- <a name="evidence-7"></a>Capacity comparison — `raw_data/audits/s2_parallel_20261218/parallel/comparison.json`
+- <a name="evidence-8"></a>Publication manifest — `raw_data/audits/s2_parallel_20261218/parallel/batch/batch_acceptance.json`
+- <a name="evidence-9"></a>Full segment verification — `raw_data/audits/s2_parallel_20261218/parallel/verify.log`

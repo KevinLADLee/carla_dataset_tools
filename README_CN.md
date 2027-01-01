@@ -4,15 +4,17 @@
 [![CARLA](https://img.shields.io/badge/CARLA-1.0-orange.svg)](https://carla.org/)
 [![License](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
 
+[English version](README.md)
+
 > 📦 一套完整的 CARLA 仿真器数据采集与标注工具
 
 用于 [CARLA 仿真器](https://carla.org/) 的数据采集和标注工具。本工具包提供了高效的流水线,用于生成高质量的自动驾驶数据集,支持多种传感器类型和标准数据集格式。
 
-本分支只支持 **CARLA 1.0**。13 个内置配置覆盖四张地图。17 种传感器通过实录解码验收，包括[光追鱼眼 RGB、距离与实例相机](docs/RT_LENS.md)、混合固态 LiDAR 和 DVS。[验收标准与复跑命令](TODO.md) · [RT 距离图无损压缩与性能对比](docs/RT_DISTANCE_STORAGE.md)
+本分支只支持 **CARLA 1.0**。13 个内置配置覆盖四张地图。17 种传感器通过实录解码验收，包括[光追鱼眼 RGB、距离与实例相机](docs/RT_LENS_CN.md)、混合固态 LiDAR 和 DVS。[验收标准与复跑命令](TODO.md) · [首版功能审查](docs/P0_FUNCTIONAL_REVIEW_CN.md) · [RT 距离图无损压缩与性能对比](docs/RT_DISTANCE_STORAGE_CN.md)
 
-从项目根目录运行 `.venv/bin/python tests/smoke_all_sensors.py`，自动启动本地服务，在同一仿真秒内录制全部 17 类传感器并逐帧验收，输出 JSON 报告。[运行要求与离线复验](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
+从项目根目录运行 `.venv/bin/python tests/smoke_all_sensors.py`，自动启动本地服务，在同一仿真秒内录制全部 17 类传感器并逐帧验收，输出 JSON 报告。[运行要求与离线复验](docs/SENSOR_ACCEPTANCE_CN.md#全传感器一秒回归)
 
-车辆位姿和世界标签使用右手坐标系。相机位姿采用右、下、前的光学坐标轴，新录制的 DVS 也遵循此约定。路线文件和路侧单元的 `infrastructure_metadata.json` 使用 CARLA 原生坐标。[坐标核对与旧实录注意事项](docs/CARLA_1_0_REVIEW.md)
+车辆位姿和世界标签使用右手坐标系。相机位姿采用右、下、前的光学坐标轴，新录制的 DVS 也遵循此约定。路线文件和路侧单元的 `infrastructure_metadata.json` 使用 CARLA 原生坐标。[坐标核对与旧实录注意事项](docs/CARLA_1_0_REVIEW_CN.md)
 
 🌟 本项目是 [**CarlaFLCAV**](https://github.com/SIAT-INVS/CarlaFLCAV) 项目的一部分。欢迎给我们点个 Star!
 
@@ -50,7 +52,7 @@ uv pip install --python .venv/bin/python -r requirements.txt \
 python3 "$CARLA_ROOT/Tools/carla_pack.py" install ../AdditionalMaps_1.0.tar.gz --server "$CARLA_ROOT"
 ```
 
-正式采集可运行 `.venv/bin/python data_recorder.py --profile pedestrian_occlusion --launch-server`。录制器启动独占的 Epic 服务，载入可见性修正，归档渲染配置并在结束后关闭服务。批量采集可使用 `.venv/bin/python tools/town10hd_batch.py OUTPUT --launch-server` 固定同一份渲染配置。手工启动专用服务时，在独立用户目录安装以下配置。[Town10HD 对照与验收标准](docs/TOWN10HD_RENDER_AB.md)
+正式采集可运行 `.venv/bin/python data_recorder.py --profile pedestrian_occlusion --launch-server`。录制器启动独占的 Epic 服务，载入可见性修正，归档渲染配置并在结束后关闭服务。批量采集可使用 `.venv/bin/python tools/town10hd_batch.py OUTPUT --launch-server` 固定同一份渲染配置。手工启动专用服务时，在独立用户目录安装以下配置。[Town10HD 对照与验收标准](docs/TOWN10HD_RENDER_AB_CN.md)
 
 ```bash
 render_dir=$(mktemp -d)
@@ -59,7 +61,7 @@ install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engin
   '-ExecCmds=r.PathTracing.MaxFramePassCount 64,carla.RTLens.SyncModeBlockingReadback 1'
 ```
 
-默认录制每个仿真步。步长设为 0.05 秒时，采样率为仿真时间的 20 Hz，每帧的渲染和写盘可以超过 50 毫秒。上述启动命令为光追镜头启用阻塞回读。[传感器验收](docs/SENSOR_ACCEPTANCE.md)
+默认录制每个仿真步。步长设为 0.05 秒时，采样率为仿真时间的 20 Hz，每帧的渲染和写盘可以超过 50 毫秒。上述启动命令为光追镜头启用阻塞回读。[传感器验收](docs/SENSOR_ACCEPTANCE_CN.md)
 
 在第二个终端从仓库根目录运行三帧验收。脚本会加载 `Town01_Opt`，结束时打印 `raw_data/` 下两个录制目录和已核对的帧号。
 
@@ -69,7 +71,7 @@ install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engin
 
 离线逐帧检查单段或批次时，运行 `.venv/bin/python tests/test_sensor_data_format.py --data-dir 路径 -v`。多种采样周期共用同一世界时钟的示例见[混合采样实录测试](tests/smoke_multirate.py)。
 
-长时采集默认每 200 个完整帧组提交一次索引。可在 YAML 中设置 `recording.index_segment_frames`。用 [RecordingReader](docs/RECORDING_READER.md) 按主体、传感器、绝对帧或仿真时间窗读取。参见[一小时采集配置](config/examples/long_capture.yaml)和[长时验收与中断恢复](docs/S1_CAPTURE.md)。
+长时采集默认每 200 个完整帧组提交一次索引。可在 YAML 中设置 `recording.index_segment_frames`。用 [RecordingReader](docs/RECORDING_READER_CN.md) 按主体、传感器、绝对帧或仿真时间窗读取。参见[一小时采集配置](config/examples/long_capture.yaml)和[长时验收与中断恢复](docs/S1_CAPTURE_CN.md)。
 
 ### 生成、修改和核验采集任务
 
@@ -86,18 +88,18 @@ out=$(mktemp -d "$PWD/raw_data/capture-XXXXXXXX")
 .venv/bin/python tools/verify_recording.py "$out"/record_* --config capture.yaml
 ```
 
-离线核验输出 JSON。录制和核验均返回 0 且 `passed=true` 表示通过。检查已发布的 Town10HD 批次可用 `.venv/bin/python tools/verify_recording.py --batch 批次目录`。详见[复跑、错误定位与实测](docs/CAPTURE_HANDOFF.md)和[项目技能](.agents/skills/carla-dataset-capture/SKILL.md)。
+离线核验输出 JSON。录制和核验均返回 0 且 `passed=true` 表示通过。检查已发布的 Town10HD 批次可用 `.venv/bin/python tools/verify_recording.py --batch 批次目录`。详见[复跑、错误定位与实测](docs/CAPTURE_HANDOFF_CN.md)和[项目技能](.agents/skills/carla-dataset-capture/SKILL.md)。
 
 ### Town10HD 基础交通流
 
-要自动生成交通流，使用 [town10hd_population.yaml](config/examples/town10hd_population.yaml)。以下两行分别请求 8 辆背景车和 12 名行人。半径以 `actors[0]` 的出生位置为圆心。官方 Traffic Manager 和行人控制器负责运动，无需手写行人路线。[配置与复现实测](docs/TRAFFIC_POPULATION.md)
+要自动生成交通流，使用 [town10hd_population.yaml](config/examples/town10hd_population.yaml)。以下两行分别请求 8 辆背景车和 12 名行人。半径以 `actors[0]` 的出生位置为圆心。官方 Traffic Manager 和行人控制器负责运动，无需手写行人路线。[配置与复现实测](docs/TRAFFIC_POPULATION_CN.md)
 
 ```yaml
 other_vehicles: {count: 8, radius_m: 85, seed: 17}
 pedestrians: {count: 12, radius_m: 70, seed: 73}
 ```
 
-将上方录制和核验命令中的 `capture.yaml` 换成 [town10hd_flow.yaml](config/examples/town10hd_flow.yaml)，使用新的输出目录。示例在 24 秒内采集移动自车、背景车、四名过街行人和路口灯态。遮挡由交通流自然产生，日常采集不发射验收射线。需要独立判断遮挡后首帧身份时，用同一份 YAML 运行[专项工具](docs/OCCLUSION_QA.md)。[基础交通流配置](docs/TRAFFIC_FLOW.md)
+将上方录制和核验命令中的 `capture.yaml` 换成 [town10hd_flow.yaml](config/examples/town10hd_flow.yaml)，使用新的输出目录。示例在 24 秒内采集移动自车、背景车、四名过街行人和路口灯态。遮挡由交通流自然产生，日常采集不发射验收射线。需要独立判断遮挡后首帧身份时，用同一份 YAML 运行[专项工具](docs/OCCLUSION_QA_CN.md)。[基础交通流配置](docs/TRAFFIC_FLOW_CN.md)
 
 ## 单实例与多实例批量采集
 
@@ -110,7 +112,7 @@ pedestrians: {count: 12, radius_m: 70, seed: 73}
 .venv/bin/python tools/verify_recording.py raw_data/queue01 --batch
 ```
 
-第三条命令从原目录恢复，已完成的任务会重新核验，未完成的任务按剩余次数执行。全部通过后才发布正式批次。[任务状态、重试规则和实录验收](docs/S2_BATCH.md)
+第三条命令从原目录恢复，已完成的任务会重新核验，未完成的任务按剩余次数执行。全部通过后才发布正式批次。[任务状态、重试规则和实录验收](docs/S2_BATCH_CN.md)
 
 如果已有两个专用服务分别监听 3670 和 3680，可并行提交，按需错开任务启动时间。
 
@@ -120,7 +122,7 @@ pedestrians: {count: 12, radius_m: 70, seed: 73}
 .venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
 ```
 
-每个实例独占从 RPC 到 RPC + 3 的四个端口。重启时调度器会读取原实例设置。并行录制额外核对世界 ID、实际地图天气和逐帧文件摘要。[服务隔离、故障恢复和容量对照](docs/S2_PARALLEL.md)
+每个实例独占从 RPC 到 RPC + 3 的四个端口。重启时调度器会读取原实例设置。并行录制额外核对世界 ID、实际地图天气和逐帧文件摘要。[服务隔离、故障恢复和容量对照](docs/S2_PARALLEL_CN.md)
 
 ---
 
@@ -137,20 +139,20 @@ pedestrians: {count: 12, radius_m: 70, seed: 73}
 
 默认预览覆盖整段录制，长片压缩至 15 秒，短于 3 秒的片段会慢放。画面显示真实仿真时间和回放倍率；展示视角绕点云旋转。用 `--max-seconds 30` 调整展示时长上限，`--full` 按仿真速度播放全程，`-o /path/to/demo.mp4` 指定输出。传感器名与演员名可在归档的 `capture.yaml` 中查看。显式传入部分完成的录制时，只回放主索引中已提交的帧。
 
-用 `python data_label.py 目录 --with-world` 核对录制或批次的标注输入，用 `python tools/preview_recording.py 目录 --list` 列出正式录制。[缺帧与遮挡回归实测](docs/TOWN10HD_BATCH.md#标注读取与缺帧回归)
+用 `python data_label.py 目录 --with-world` 核对录制或批次的标注输入，用 `python tools/preview_recording.py 目录 --list` 列出正式录制。[缺帧与遮挡回归实测](docs/TOWN10HD_BATCH_CN.md#标注读取与缺帧回归)
 
 ### Town10HD 六路环视演示
 
-`surround_demo` 在 Town10HD_Opt 的市中心道路上以 20 Hz 采集。车身四周六台光追鱼眼采用 64 samples/pixel 和同步回读，另存 HSS 点云及验收用的俯拍 RGB 和深度。启动服务时使用 [离屏 Epic 配置](AGENTS.md#本地环境)。
+`surround_demo` 在 Town10HD_Opt 的市中心道路上以 20 Hz 采集。车身四周六台光追鱼眼采用 64 samples/pixel 和同步回读，另存 HSS 点云及验收用的俯拍 RGB 和深度。启动服务时使用 [离屏 Epic 配置](AGENTS.md#local-environment)。
 
 ```sh
 .venv/bin/python data_recorder.py --profile surround_demo
 .venv/bin/python tools/preview_recording.py --full
 ```
 
-自动回放把四路或六路环视鱼眼与同帧地面 IPM 并排显示。支持车身周边安装、有显式 Kannala–Brandt 内参和车身轮廓的对外镜头。要导出全部 500 × 500 的透明底 IPM，在回放命令后加 `--export-ipm 新目录`。每像素 4 cm，车头朝上。目录中的 `index.csv` 保留源帧号和时间戳，`coverage.png` 每个像素的数值是可观测该地面的镜头数。[覆盖、接缝与俯拍对照验收](docs/SENSOR_CAMERAS.md#环视鱼眼与地面-ipm-验收)
+自动回放把四路或六路环视鱼眼与同帧地面 IPM 并排显示。支持车身周边安装、有显式 Kannala–Brandt 内参和车身轮廓的对外镜头。要导出全部 500 × 500 的透明底 IPM，在回放命令后加 `--export-ipm 新目录`。每像素 4 cm，车头朝上。目录中的 `index.csv` 保留源帧号和时间戳，`coverage.png` 每个像素的数值是可观测该地面的镜头数。[覆盖、接缝与俯拍对照验收](docs/SENSOR_CAMERAS_CN.md#环视鱼眼与地面-ipm-验收)
 
-行人过街使用 `pedestrian_crossing` 配置。官方控制器驱动行人走到街对侧，采集车同步记录六路鱼眼和 HSS。验收通过后用 `tools/preview_recording.py 录制目录 --crossing --full` 生成带行人局部放大、轨迹和原始点云的回放。[配置、验收与实录](docs/PEDESTRIAN_CROSSING.md)
+行人过街使用 `pedestrian_crossing` 配置。官方控制器驱动行人走到街对侧，采集车同步记录六路鱼眼和 HSS。验收通过后用 `tools/preview_recording.py 录制目录 --crossing --full` 生成带行人局部放大、轨迹和原始点云的回放。[配置、验收与实录](docs/PEDESTRIAN_CROSSING_CN.md)
 
 ## 📚 文档
 
@@ -169,7 +171,7 @@ pedestrians: {count: 12, radius_m: 70, seed: 73}
 
 ### 开发者文档
 
-[采集架构与 Python 接口](docs/ARCHITECTURE.md)涵盖场景控制、传感器扩展、批次调度和离线核验。
+[采集架构与 Python 接口](docs/ARCHITECTURE_CN.md)涵盖场景控制、传感器扩展、批次调度和离线核验。
 
 **[开发者指南](docs/DEVELOPER_CN.md)** - 开发者技术文档
 
@@ -197,9 +199,9 @@ pedestrians: {count: 12, radius_m: 70, seed: 73}
 - **`bev`** - 地图俯视相机
 - **`cosmos`** - 前视 RGB 和语义分割
 - **`full_sensors_test`** - 单车 12 路同步观测
-- **`surround_demo`** - 六路鱼眼、HSS 和俯拍参考
-- **`pedestrian_crossing`** - 静止自车与过街行人
-- **`pedestrian_occlusion`** - 移动自车、背景车与过街行人
+- **[`surround_demo`](docs/SENSOR_CAMERAS_CN.md#环视鱼眼与地面-ipm-验收)** - 六路鱼眼、HSS 和俯拍参考
+- **[`pedestrian_crossing`](docs/PEDESTRIAN_CROSSING_CN.md)** - 静止自车与过街行人
+- **[`pedestrian_occlusion`](docs/PEDESTRIAN_OCCLUSION_CN.md)** - 移动自车、背景车与过街行人
 
 ```bash
 # 列出可用配置文件

@@ -65,7 +65,7 @@ class CaptureConfigTests(unittest.TestCase):
             self.assertEqual(self.manager.load_config(EXAMPLE)['recording']['map'], 'Town12')
             self.assertEqual(self.manager.source_bytes, EXAMPLE.read_bytes())
             self.assertEqual(hashlib.sha256(self.manager.source_bytes).hexdigest(),
-                             '4fdc4d64bb3a22a7bcfaa7a429ea13ece7eb58a9ed2486aa95707d27f5f94c6a')
+                             '2d367d1e6a4efa58ac7466994ae19eb9616bba93131ad4f056e7b8b984068a3d')
             self.assertEqual(self.manager.load_profile('simple')['recording']['map'], 'Town01_Opt')
 
     def test_default_anonymous_rigs_keep_disk_names_and_are_required_at_the_frame_barrier(self):

@@ -1,52 +1,56 @@
-# Town10HD 多分钟批量采集基线
+# Multi-minute Town10HD batch baseline
 
-## 录制前的验收标准
+[Chinese version](TOWN10HD_BATCH_CN.md)
 
-- 单批录三段，每段 120 秒仿真时间。沿用移动遮挡场景的 20 Hz、六路 640 × 480 鱼眼（每像素 64 次采样）、六路共机位实例参考、前向 HSS 和两名官方控制器行人。每段 2400 个连续 tick，固定步长 0.05 秒。每 tick 等 GPU 回读和所有写入完成。
-- 三段使用独立随机种子和清单中指定的三条自车路线。共享过街路段，以便比较遮挡。检查自车在实录中经过各自路线上指定的分流检查点（半径 10 米），累计行驶至少 50 米，至少一辆具名背景车行驶 5 米。
-- 每段核对 2400 个主帧、14,400 张鱼眼原图、14,400 张实例图和 2400 帧 HSS。图像和 PLY 全量解码，核对所有源文件帧号、外参、行人、车辆状态以及世界对象索引。每一路缺帧、重复、乱序及不可读数据均须为零，时间戳与主索引的最大绝对偏差不超过 1 微秒。
-- 每段两名行人均到达对侧，身份贯穿全段，世界轨迹与逐 tick 快照一致，相邻位置增量不超过配置速度乘步长加 0.15 米。每段至少一组同镜头、同实例的可见、完全遮挡、重现事件，各阶段连续至少 3 帧，遮挡有车辆几何和实例像素佐证。遮挡前后都须有与可见鱼眼同帧的至少 3 个 HSS 框内回波。执行原场景的完整验收程序。
-- 批次按实际完成的段生成报告。每段提供种子、配置摘要、实际路线、传感器计数、时间偏差、行人和遮挡事件。演示视频从每个通过的段至少选一个完整事件，保留两侧可见上下文、源帧号、种子及路线标识。逐帧解码检查输出视频，剪辑清单可回查原始帧。
+## Acceptance criteria set before capture
 
-## 采集与复跑
+- Capture three segments of 120 simulated seconds each in a single batch. Keep the moving occlusion scenario's 20 Hz rate, six 640 × 480 fisheyes at 64 samples per pixel, six co-located instance references, forward HSS and two pedestrians driven by CARLA controllers. Each segment requires 2,400 consecutive ticks at a fixed 0.05 s step. Wait for GPU readback and all writes to finish on every tick.
+- Use separate random seeds and the three ego routes in the manifest. The routes share the crossing area to allow occlusion comparisons. Verify from the recorded trajectory that the ego vehicle comes within 10 m of its route's checkpoint after the routes diverge and travels at least 50 m. At least one named background vehicle must travel 5 m.
+- For each segment, verify 2,400 master frames, 14,400 raw fisheye images, 14,400 instance images and 2,400 HSS frames. Decode every image and PLY file. Check source frame IDs, extrinsics, pedestrians, vehicle status and the world object index. No stream may have missing, duplicate, out-of-order or unreadable data. The maximum absolute timestamp offset from the master index is 1 µs.
+- Both pedestrians must reach the opposite side in each segment. Their identities must persist throughout and their world tracks must agree with each tick's snapshot. Adjacent positions may differ by at most the configured speed times the time step plus 0.15 m. Each segment must contain at least one event in which the same camera sees the same instance become fully occluded and then reappear. Each of the three phases must last at least 3 consecutive frames. Confirm occlusion with vehicle geometry and instance pixels. Before and after occlusion, require at least 3 HSS returns inside the box in a frame where the fisheye sees the target. Run the full acceptance procedure from the original scene.
+- Base the batch report on completed segments. For each, report the seed, configuration digest, actual route, sensor counts, clock offset, pedestrians and occlusion events. Include at least one complete event from each accepted segment in the demonstration video. Retain visible context on both sides, source frame IDs, seed and route ID. Decode the output video frame by frame and make each edit traceable to its source frames.
 
-沿用本页三个种子和路线、需要同时验证车辆与行人首帧身份时，使用六机位物理射线与修正渲染的[批量验收流程](TOWN10HD_CORRECTED_BATCH.md)。
+## Capture and rerun
 
-从仓库根目录执行下列命令，在新目录建立独立批次。每段使用独占的离屏服务，批次计划固定遮挡修正配置及其 SHA-256。使用已启动的服务时可省略 `--launch-server`，连接方式见 [本地环境](../AGENTS.md)。
+To check first-frame vehicle and pedestrian identities on the same three routes and seeds, follow the [batch acceptance procedure](TOWN10HD_CORRECTED_BATCH.md) with physical rays at all six camera positions and corrected rendering.
+
+Run these commands from the repository root to create a separate batch in a new directory. Each segment uses a dedicated offscreen server. The batch plan freezes the occlusion correction settings and their SHA-256. To reuse a running server, omit `--launch-server` and follow the [local setup instructions](../AGENTS.md).
 
 ```sh
 .venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected --port 2000 --launch-server
 ```
 
-[批次 YAML](../config/batches/town10hd.yaml) 固定种子 17、73、131。每个种子同时传给 Traffic Manager、行人导航和背景蓝图选择器。自车使用项目现有的官方 BasicAgent 和 GlobalRoutePlanner，按 8 km/h 目标速度依次驶向过街路段后的检查点、路线终点。配置中的目的地使用 CARLA 原生坐标，检查点与输出轨迹统一使用右手系。车辆受交通信号和前方交通约束。[CARLA Traffic Manager Python API](https://carla-ue5.readthedocs.io/en/latest/python_api/#carlatrafficmanager)
+The [batch YAML](../config/batches/town10hd.yaml) fixes the seeds at 17, 73 and 131. Each seed applies to Traffic Manager, pedestrian navigation and background blueprint selection. The ego vehicle uses the project's CARLA BasicAgent and GlobalRoutePlanner to drive toward the checkpoint beyond the crossing and then the route endpoint at a target speed of 8 km/h. The configured destinations use native CARLA coordinates. The checkpoints and output tracks use a right-handed coordinate system. Vehicles obey traffic signals and respond to traffic ahead. [CARLA Traffic Manager Python API](https://carla-ue5.readthedocs.io/en/latest/python_api/#carlatrafficmanager)
 
-同一目录再次执行时，录制器核对配置哈希，复用已完成且未被验收判退的原始录制。中断或判退的目录保留，再录时分配新的目录名。批次锁防止两个进程向同一目录写入。原始传感器帧始终由一个同步客户端推进；前一段的离线验收可与下一段录制并行。可用 `--stage capture`、`--stage audit` 和 `--stage reel` 单独复跑各步。每段日志位于对应的路线目录。
+On a rerun in the same directory, the recorder verifies configuration hashes and reuses completed recordings that passed or await verification. It retains interrupted and rejected runs and allocates a new directory for each retry. A batch lock prevents concurrent writers. One synchronous client always advances the recording clock. Offline verification of one segment may overlap capture of the next. Use `--stage capture`, `--stage audit` and `--stage reel` to repeat stages separately. Each route directory contains its own segment logs.
 
-成功后，`batch_plan.json` 保存参数及各段配置哈希，`batch_acceptance.json` 给出实际轨迹接近检查点的帧号、完整帧计数和遮挡事件。每段录制目录另有完整的 `occlusion_acceptance.json`。合辑 `highlights.mp4` 包含每条路线的遮挡与检查点片段，`edit.json` 给出各剪辑的源帧、输出帧、种子、路线和实际解码帧数。
+After a successful batch, `batch_plan.json` stores the parameters and per-segment configuration hashes. `batch_acceptance.json` records frames near each route checkpoint, complete frame counts and occlusion events. Each recording directory also contains a full `occlusion_acceptance.json`. The `highlights.mp4` reel includes an occlusion clip and checkpoint footage for each route. `edit.json` lists source and output frames, seed, route and actual decoded frame count for each clip.
 
-## 首批正式实录
+## First production batch
 
-2026-12-05，在 CARLA 1.0 客户端和服务器上从干净提交 `f8a0930` 录得三段，每段 120 秒、2,400 个连续世界帧。正式采集前，东向和南向各完成 1,800 帧轻量预验收，自车分别行驶 169.08 米和 140.53 米，距各自检查点最近 0.18 米。两段的两名行人均到达对侧。结果保存在批次目录的 [预验收回执](../raw_data/batches/town10hd_baseline/preflight/results.json)。
+On 2026-12-05, a clean checkout of `f8a0930` recorded three segments using CARLA 1.0 on both client and server. Each covered 120 seconds and 2,400 consecutive world frames. Before production capture, the eastbound and southbound routes each passed a lightweight 1,800-frame check. The ego vehicle traveled 169.08 m and 140.53 m respectively and came within 0.18 m of each checkpoint. Both pedestrians reached the opposite side in both runs. See the [preliminary results](#evidence-1) in the batch directory.
 
-| 路线 | 种子 | 世界帧（含两端） | 自车里程 | 检查点最近距离 | 遮挡重现观测 |
+| Route | Seed | World frames, inclusive | Ego distance | Closest approach to checkpoint | Reappearances |
 |---|---:|---|---:|---:|---:|
-| 西向 | 17 | 109674–112073 | 216.26 m | 0.36 m | 4 |
-| 东向 | 73 | 120297–122696 | 235.22 m | 0.18 m | 4 |
-| 南向 | 131 | 131170–133569 | 196.32 m | 0.18 m | 4 |
+| Westbound | 17 | 109674–112073 | 216.26 m | 0.36 m | 4 |
+| Eastbound | 73 | 120297–122696 | 235.22 m | 0.18 m | 4 |
+| Southbound | 131 | 131170–133569 | 196.32 m | 0.18 m | 4 |
 
-六路鱼眼每路 7,200 张，HSS 共 7,200 帧，六路共机位实例参考各 7,200 张。三段的 93,600 个传感器观测均已解码。全部 39 个“路线 × 传感器”组合的缺帧、重复、乱序及额外帧数均为零，最大时钟偏差为 0 秒。每段两名行人的轨迹都满足逐帧位移上限，分别行走 16.57 米和 18.61 米，距目标 0.45 米和 0.46 米。三条路线共享过街路段，均在分流前捕获同一组过街行为。12 个镜头级事件均对应各段的 `crossing_01`，计数包含同一时段的不同镜头。[批次验收和分传感器计数](../raw_data/batches/town10hd_baseline/batch_acceptance.json)
+Each of the six fisheye cameras produced 7,200 images. HSS supplied 7,200 frames, and each of the six co-located instance cameras produced 7,200 reference images. All 93,600 sensor observations decoded. Across all 39 route and sensor combinations, there were no missing, duplicate, out-of-order or extra frames. The maximum clock offset was 0 s. In each segment both pedestrians met the per-frame displacement limit. They traveled 16.57 m and 18.61 m and stopped 0.45 m and 0.46 m from their goals respectively. All three routes captured the same crossings before diverging. All 12 camera-level events involved `crossing_01` in the corresponding segment. This count includes different views of the same interval. [Batch results and sensor counts](#evidence-2)
 
-| 合辑起点 | 路线与镜头 | 遮挡区间 | 同帧证据 |
+| Reel start | Route and camera | Occlusion duration | Synchronized evidence |
 |---|---|---|---|
-| 0.00 s | 西向，前向鱼眼 | 62 帧，3.10 s | 50 帧无 HSS 框内回波。图像在 109765 帧重现，HSS 在 109767 帧恢复至 8 个框内回波。 |
-| 9.60 s | 东向，左前鱼眼 | 59 帧，2.95 s | 53 帧无框内回波，重现帧 120398 同时检测到 82 个实例参考像素和 35 个 HSS 框内回波。 |
-| 19.00 s | 南向，前向鱼眼 | 5 帧，0.25 s | 遮挡帧 131188–131192 的目标实例像素均为零，HSS 仍有 14–24 个框内回波，重现帧 131193 有 17 个。 |
+| 0.00 s | Westbound, front fisheye | 62 frames, 3.10 s | HSS had no returns inside the box for 50 frames. The target reappeared in the image at frame 109765. HSS recovered to 8 returns inside the box at frame 109767. |
+| 9.60 s | Eastbound, front-left fisheye | 59 frames, 2.95 s | There were no returns inside the box for 53 frames. At reappearance in frame 120398, the instance reference detected 82 pixels and HSS recorded 35 returns inside the box. |
+| 19.00 s | Southbound, front fisheye | 5 frames, 0.25 s | The target had zero instance pixels in frames 131188–131192. HSS still recorded 14–24 returns inside the box and 17 at reappearance in frame 131193. |
 
-各段以路线检查点处的六路环视和 IPM 结束。成片已完整解码核对，为 H.264、1440 × 810、20 fps，共 467 帧，时长 23.35 秒。录制器退出后专用服务恢复异步模式，车辆、行人、控制器和传感器已清理。[演示视频](../raw_data/batches/town10hd_baseline/highlights.mp4) · [逐段剪辑帧表](../raw_data/batches/town10hd_baseline/edit.json)
+Each segment ends with all six surround views and IPM at the route checkpoint. Full decoding verified the 23.35-second H.264 video with 467 frames at 1440 × 810 and 20 fps. The dedicated server returned to asynchronous mode after the recorder exited, with vehicles, pedestrians, controllers and sensors removed. [Demonstration video](#evidence-3) · [Frame list by clip](#evidence-4)
 
-## 标注读取与缺帧回归
+<a name="labels-and-missing-frames"></a>
 
-从仓库根目录运行以下离线检查。第一条列出生产录制。第二条逐帧核对各路观测路径、位姿时间和世界索引。第三条额外解码世界快照，验证行人身份、遮挡和缺帧隔离。
+## Label reading and missing-frame regression
+
+Run the following offline checks from the repository root. The first lists production recordings. The second checks observation paths, pose timestamps and the world index for each stream and frame. The third also decodes world snapshots to verify pedestrian identity, occlusion and isolation of missing frames.
 
 ```sh
 batch=raw_data/batches/town10hd_baseline
@@ -55,20 +59,29 @@ batch=raw_data/batches/town10hd_baseline
 .venv/bin/python tests/validate_label_batch.py "$batch"
 ```
 
-三段录制各有 2,400 个唯一世界帧。每段 31,200 条观测来自六路鱼眼、六路实例参考和 HSS。标注读取器按绝对帧号关联主索引、传感器索引、位姿与世界快照，时钟容差为 1 微秒。检查工具遇到单帧损坏会报告流名与帧号，继续核对后续帧并以非零状态退出。KITTI 和 YOLO 导出器在生成该段标签前要求所选输入齐全。
+Each recording contains 2,400 unique world frames and 31,200 observations from six fisheyes, six instance references and HSS. The label reader joins the master index, sensor indices, poses and world snapshots by absolute frame ID with a clock tolerance of 1 µs. When a frame is corrupt, the checker reports the stream name and frame ID, continues checking later frames and exits with a nonzero status. KITTI and YOLO exporters require all selected inputs before generating labels for a segment.
 
-| 路线 / 种子 | 临时缺失的前向实例帧 | 缺口后核对正确的帧 | 重现行人的世界 actor ID | 图像实例码 | 核实的镜头级遮挡事件 |
+| Route / seed | Temporarily missing front instance frame | Correctly matched frames after the gap | Reappearing pedestrian's world actor ID | Image instance code | Verified camera-level events |
 |---|---:|---:|---:|---:|---:|
-| 西向 / 17 | 110874 | 1199 / 1199 | 188 | 2161 | 4 |
-| 东向 / 73 | 121497 | 1199 / 1199 | 259 | 45322 | 4 |
-| 南向 / 131 | 132370 | 1199 / 1199 | 330 | 37580 | 4 |
+| Westbound / 17 | 110874 | 1199 / 1199 | 188 | 2161 | 4 |
+| Eastbound / 73 | 121497 | 1199 / 1199 | 259 | 45322 | 4 |
+| Southbound / 131 | 132370 | 1199 / 1199 | 330 | 37580 | 4 |
 
-缺帧测试在临时目录链接真实的前向鱼眼、实例参考和 HSS 输入，单独省去中间一张实例 PNG。每段其余 2,399 帧逐帧回查至同一源文件和仿真时间。三段的两名行人在全部世界快照中分别与各自轨迹对应。表中的 12 个镜头级事件均属于各段的 `crossing_01`。遮挡期间以车辆框和遮挡像素核实，重现后再将同一实例掩膜投影到对应鱼眼，用世界行人框核实身份。
+The missing-frame test linked the recorded front fisheye, instance reference and HSS inputs into a temporary directory and omitted a single instance PNG in the middle of each run. The remaining 2,399 frames in each segment matched the original source files and simulation times. In all three segments, both pedestrians matched their tracks in every world snapshot. All 12 camera-level events in the table involved `crossing_01` in their respective segments. Vehicle boxes and occluding pixels confirmed occlusion. After reappearance, the same instance mask was projected into the corresponding fisheye and checked against the pedestrian's world box to verify identity.
 
-实例码按 OpenCV 通道顺序解为 `G + 256 × B`，语义标签取 R。单独检查西向第 109700 帧左前相机可见行人实例 2161 的 39 个像素。查看器默认保留单像素目标，`--min-pixels` 控制显示阈值。
+In OpenCV channel order, the instance code is `G + 256 × B` and the semantic label is R. A separate check of the westbound front-left camera at frame 109700 found 39 visible pixels for pedestrian instance 2161. The viewer retains single-pixel targets by default. Use `--min-pixels` to set the display threshold.
 
 ```sh
 .venv/bin/python tools/viz_instance_segmentation.py "$batch/west_avenue/record_2026_1205_0140/ego_vehicle/instance_front_left/0000109700.png" --no-plot
 ```
 
-批次目录也可传给两个导出入口的 `--record`。KITTI 需要针孔 RGB 和带强度的 LiDAR。YOLO TXT 需要同成像模型、同内参且同安装位姿的 RGB 与语义色板图，现有导出类别为交通标志和交通灯。此批次的实例参考为针孔，RGB 为 Kannala–Brandt 鱼眼，适合以上原始标注检查和基于标定的重投影。只要指定鱼眼直接导出 KITTI，工具即报告实际投影模型。
+Both exporters accept the batch directory through `--record`. KITTI requires a pinhole RGB camera and LiDAR with intensity. YOLO TXT requires RGB and semantic palette images with the same camera model, intrinsics and mount pose. Its current classes are traffic signs and traffic lights. This batch pairs pinhole instance references with Kannala–Brandt fisheye RGB, suitable for the raw label checks above and calibrated reprojection. If you request direct KITTI export from a fisheye, the tool reports the actual projection model.
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>preliminary results — `raw_data/batches/town10hd_baseline/preflight/results.json`
+- <a name="evidence-2"></a>Batch results and sensor counts — `raw_data/batches/town10hd_baseline/batch_acceptance.json`
+- <a name="evidence-3"></a>Demonstration video — `raw_data/batches/town10hd_baseline/highlights.mp4`
+- <a name="evidence-4"></a>Frame list by clip — `raw_data/batches/town10hd_baseline/edit.json`

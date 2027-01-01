@@ -1,61 +1,63 @@
-# CARLA 1.0 首版功能审查
+# CARLA 1.0 first release functional review
 
-## 修复前冻结的验收标准
+[Chinese version](P0_FUNCTIONAL_REVIEW_CN.md)
 
-基线为 `f4b0262`。仅验收项目已承诺支持的 CARLA 1.0 功能。阻断正常入口、损坏或漏写数据、静默错配、校验误放行、故障后漏采或重复发布等可复现问题优先修复。新格式、性能优化、体验和架构建议记入 [TODO](../TODO.md)。每项修复保留失败复现和回归用例。
+## Acceptance criteria agreed before the fixes
 
-| 范围 | 通过条件 |
+The review used `f4b0262` as its baseline and covered the CARLA 1.0 features the project promised to support. We prioritized reproducible issues that blocked normal operation, corrupted or dropped data, silently mismatched observations, passed invalid data, or caused missed captures or duplicate publications after failure. We tracked new formats, performance, usability and architectural proposals in [TODO](../TODO.md). Each fix retains a failure reproduction and regression case.
+
+| Area | Pass criteria |
 | --- | --- |
-| 采集 | 校验原 YAML，专用 1.0 服务录制。Town02_Opt 全传感器短测 20 帧，17 类 20 路共 400 条。Town10HD 六组鱼眼 RGB、距离、实例加 HSS 共 19 路，60 帧共 1,140 条。清单 complete，逐帧与世界轨迹、时间戳、索引和配置一致，按各自已有脚本验收，退出释放服务。 |
-| 解析 | 独立离线复验全传感器和 19 路，各路计数和帧号一致。360 张距离图解码后与写前 float32 摘要逐张一致。沿用几何验收阈值。已有 NPY 距离图仍可读取。对独立副本注入缺失或错帧，必须检出，禁止用相邻帧补位。 |
-| 调度 | 两图两天气，每组至少两份 YAML。注入一次传感器超时、中断调度器、移走源配置后恢复，再重放。按计划逐任务核对唯一正式发布、完整帧组、来源及解码数，未完成尝试不能混入，重放不再录制。并行隔离和重启路径跑自动化测试。 |
-| 工具 | 盘点 tools 的公开命令，核对依赖、参数和输入格式。实际运行生成、校验、单段和批次核验、预览，视频可逐帧解码。对受影响入口检查正确输入与失败退出。图形工具用离屏数据检查，标明未人工验证的交互。 |
+| Capture | Validate the original YAML and record on a dedicated 1.0 server. The Town02_Opt smoke test must cover 17 types, 20 streams and 400 observations in 20 frames. Town10HD must cover six fisheye RGB, distance and instance triplets plus HSS, producing 19 streams and 1,140 observations in 60 frames. Require complete manifests and frame-by-frame agreement with world tracks, timestamps, indices and configuration. Run the existing acceptance scripts and release the servers on exit. |
+| Decoding | Independently verify the all-sensor and 19-stream runs offline. Check stream counts and frame IDs. Compare each of 360 decoded distance images against its original float32 digest. Retain the geometric tolerances and support for legacy NPY distance images. Inject missing and misaligned frames in separate copies. Detect each fault without substituting an adjacent frame. |
+| Scheduling | Cover two maps and two weather presets with at least two YAML requests per combination. Inject a sensor timeout, interrupt the scheduler, move the original configurations away, resume and replay. Check each planned job for exactly one publication, complete groups, provenance and decoded counts. Exclude unfinished attempts and ensure replay makes no new recordings. Exercise parallel isolation and restart paths in automated tests. |
+| Tools | Inventory public commands in `tools` and check dependencies, arguments and input formats. Run configuration generation and validation, single-run and batch verification, and preview generation. Decode every video frame. Check valid inputs and failure exits for affected commands. Test graphical tools with offscreen data and identify interactions without manual coverage. |
 
-全量离线单测通过，实录保留代码版本、配置摘要、退出码及报告。单次 P0 功能审查与发布前长录和百任务压力回归分开记录。只在本地操作。
+Require the full offline test suite to pass. Retain the code revision, configuration digests, exit codes and reports for live runs. Keep this P0 review separate from the long recordings and 100-job stress regression required before release. Run locally.
 
-## 2026-12-26 审查结论
+## Findings on 2026-12-26
 
-按上表四项标准通过。另加的 V2X 每链路每帧恰好一条消息检查失败，详见下文。采集、解析、批量调度和工具分组并行审查。实录使用干净提交 `82aad74`，后续 `fb59410` 只改离线工具、标注及其测试。所有证据保存在本地，含[冻结标准和输入摘要](../raw_data/audits/p0_functional_20261226-VCiIpDnM/frozen.sha256)、[补测配置摘要](../raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/inputs.sha256)和[最终 471 项单测日志](../raw_data/audits/p0_functional_20261226-VCiIpDnM/unit-final.log)。
+All four acceptance areas passed. An additional V2X check requiring exactly one message per link per frame failed, as detailed below. Capture, decoding, batch scheduling and tools were reviewed in parallel. Live tests used the clean commit `82aad74`. Subsequent commit `fb59410` changed only offline tools, labeling and their tests. Local evidence includes the [original criteria and input hashes](#evidence-1), [additional configuration hashes](#evidence-2) and [final log of 471 unit tests](#evidence-3).
 
-### 影响使用的修复
+### Fixes affecting users
 
-- 采集时统一检查 YAML、内置配置及内存请求的背景车生成数。生成不足和自定义 V2X 主动发送失败会终止录制。无传感器的路侧站仍确认世界帧。预检拒绝世界保留名和派生的 `*_raw_file` 列重名，索引构造时再检查重复列。
-- Town02_Opt 仅有 101 个出生点。内置 `kitti` 和 `bev` 将原先无法生成的 200 辆背景车按配置原注释改为 10 辆。修正 `v2x_test` 路侧站坐标，右手系 YAML 的 Y 为 −180 m，对应 CARLA 世界的 +180 m。
-- 核验器补查雷达、IMU、GNSS、CAM 和自定义 V2X 的实际挂载位姿，以及固定路侧站的坐标。此前[仅挪用前帧雷达位姿即可漏检](../raw_data/audits/p0_functional_20261226-VCiIpDnM/parse/before.json)，修复后[六个反例](../raw_data/audits/p0_functional_20261226-VCiIpDnM/parse/controls.json)均拒绝。
-- 串行调度器连接外部服务前探测 RPC 端口，离线时暂停，保留任务尝试次数。参见[恢复方式](S2_BATCH.md#运行和恢复)。
-- JSON 转 YAML 保留内联主体、传感器、录制步数和步长，引用缺失或验证失败会报错，已有文件不覆盖。批量转换用 `python tools/config_convert.py requests/ --batch -o converted/`。生成划分文件需指定新文件，如 `python tools/data_generate_imageset.py NEW.txt 15 25 --step 3`。
-- KITTI、YOLO 自动遍历时警告并跳过缺配对传感器的机位，明确指定不合格机位则失败。修复雷达预览、空帧显示、无桌面 DVS 统计、图像读写失败退出码及配置列表错误处理。调试观察器退出不再重载世界，地图工具仅显式指定地图才切换。
+- Capture now checks background spawn counts consistently for YAML, profiles and in-memory requests. Too few vehicles or a failed custom V2X send stops recording. Roadside units without sensors still acknowledge world frames. Preflight rejects reserved world names and collisions in derived `*_raw_file` columns. Index construction checks for duplicate columns again.
+- Town02_Opt has only 101 spawn points. The bundled `kitti` and `bev` profiles now request 10 background vehicles as their original comments intended, down from the infeasible 200. The corrected `v2x_test` roadside Y coordinate is −180 m in right-handed YAML and +180 m in CARLA world coordinates.
+- Verification now checks the actual mount poses of radar, IMU, GNSS, CAM and custom V2X sensors and the coordinates of fixed roadside units. Previously, [a radar pose copied from the preceding frame escaped detection](#evidence-4). The fix rejects [all six negative controls](#evidence-5).
+- The serial scheduler probes the RPC port before connecting to an external server. It pauses while the server is offline, preserving the attempt budget. See [recovery instructions](S2_BATCH.md#run-and-resume).
+- JSON-to-YAML conversion retains inline actors, sensors, world step count and frame step. It rejects missing references and invalid inputs and preserves existing files. Use `python tools/config_convert.py requests/ --batch -o converted/` for batch conversion. Generate split lists in a new file with a command such as `python tools/data_generate_imageset.py NEW.txt 15 25 --step 3`.
+- KITTI and YOLO warn and skip views without paired sensors during automatic discovery. Explicitly requesting an unsuitable view fails. Fixes cover radar preview, empty frames, headless DVS statistics, image I/O exit codes and configuration listing errors. Exiting the debug viewer leaves the world loaded. Map tools switch maps only on explicit request.
 
-### CARLA 1.0 新实录与负例
+### New CARLA 1.0 captures and negative controls
 
-| 工作负载 | 核验结果 |
+| Workload | Verification result |
 | --- | --- |
-| [Town01_Opt 基础采集](../raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/basic.log) | 同一服务两轮各 3 帧，退出后恢复异步推进。调试观察器中断后世界 ID 保持不变。 |
-| [Town02_Opt 全传感器](../raw_data/audits/p0_functional_20261226-VCiIpDnM/all/report.json) | 10049–10068 帧，当前支持的 17 类、20 路、400 条观测，最大时间差 0。与[独立回读](../raw_data/audits/p0_functional_20261226-VCiIpDnM/all/replay.json)一致。 |
-| [Town10HD_Opt 19 路](../raw_data/audits/p0_functional_20261226-VCiIpDnM/town10/report.json) | 种子 17，8958–9017 帧。六机位 RGB、距离、实例及 HSS 共 1,140 条观测，与世界轨迹逐帧对齐，最大时间差 0。[360 张距离图](../raw_data/audits/p0_functional_20261226-VCiIpDnM/town10/checks.json)的 110,592,000 个 float32 值写前和回读摘要一致，较 NPY 节省 56.08%。 |
-| [破坏副本](../raw_data/audits/p0_functional_20261226-VCiIpDnM/offline.json) | 分别移除鱼眼、HSS、世界对象，保留时钟替换雷达位姿，或在原文件名下换入相邻帧距离图。五次都在 10057 帧返回 1，最后通过帧均为 10056。 |
-| [配置短录](../raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/report.json) | 各保存 3 帧，`kitti` 和 `bev` 背景车均为 10/10。`default` [仅凭清单](../raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/manifest.log)找到 6 个主体、7 路和 21 条观测。无挂载路侧站通过。强制造成背景车 0/1 和 145 字节 V2X 超长消息时均返回 1，提交帧组均为 0。V2X 额外断言见下节。 |
-| [串行故障恢复](../raw_data/audits/p0_functional_20261226-VCiIpDnM/queue/result.json) | Town01_Opt、Town02_Opt 与 ClearNoon、HardRainNight 交叉，各 2 项。共 4 份不同 YAML、8 项任务、9 次尝试。首次 7/8，最终 8/8。[独立批次回读](../raw_data/audits/p0_functional_20261226-VCiIpDnM/queue/again.json)核对 80 帧组和 160 条观测。无漏采、重复发布或尝试重叠。 |
+| [Town01_Opt basic run](#evidence-6) | Two 3-frame runs used the same server. Asynchronous ticking resumed after each exit. Interrupting the debug viewer left the world ID unchanged. |
+| [Town02_Opt all sensors](#evidence-7) | Frames 10049–10068 covered 17 supported types, 20 streams and 400 observations with a maximum time offset of 0. The [independent replay](#evidence-8) agreed. |
+| [Town10HD_Opt, 19 streams](#evidence-9) | Seed 17, frames 8958–9017. Six views of RGB, distance and instance data plus HSS yielded 1,140 observations aligned with world tracks. Maximum time offset was 0. The original and decoded digests matched for 110,592,000 float32 values across [360 distance images](#evidence-10). Storage fell by 56.08% relative to NPY. |
+| [Corrupted copies](#evidence-11) | Separate tests removed a fisheye image, an HSS file or a world snapshot, substituted a radar pose while preserving its clock, or replaced a distance image with an adjacent frame under the original filename. All five exited with code 1 at frame 10057. The last verified frame was 10056. |
+| [Short profile runs](#evidence-12) | Each run saved 3 frames. Both `kitti` and `bev` spawned 10/10 background vehicles. The `default` run identified 6 actors, 7 streams and 21 observations from the [manifest alone](#evidence-13). A roadside unit without sensors passed. A forced 0/1 background spawn and an oversized 145-byte V2X message both returned 1 with 0 committed groups. See the extra V2X assertion below. |
+| [Serial recovery](#evidence-14) | Town01_Opt and Town02_Opt each used ClearNoon and HardRainNight with 2 jobs per combination. The batch used 4 distinct YAML files, 8 jobs and 9 attempts. Completion rose from 7/8 to 8/8. [Independent batch verification](#evidence-15) checked 80 groups and 160 observations. No missed captures, duplicate publications or overlapping attempts occurred. |
 
-[离线启动](../raw_data/audits/p0_functional_20261226-VCiIpDnM/queue/offline_state.json)时没有消耗任何尝试。第 3 项第四帧 RGB 超时，失败尝试的 3 个部分帧组留存但未发布。第 6 项录制中强制结束调度器，移走原 YAML 后从快照恢复，接纳已完成的子进程结果，再次重放新增尝试和录制均为 0。
+[Starting offline](#evidence-16) consumed no attempts. In job 3, RGB timed out on the fourth frame. The failed attempt retained 3 groups without publishing them. The scheduler was forcibly stopped during job 6. After the source YAML files were moved, recovery used the snapshots and accepted the finished child process's result. Replaying again produced 0 new attempts or recordings.
 
-[光追几何标准](RT_LENS.md)按逐帧样本数和中位数验收。天空错配 0，最差边缘距离中位数 1 像素。前向 HSS 每帧最少 27,228 个样本，最差帧中位绝对误差 6.76 cm。合并样本的中位数为 4.56 cm，P95 达 10.08 m。高分位误差仍需按可见性和表面类型排查，不能据此保证每个投影点都重合。
+[Ray-traced geometry checks](RT_LENS.md) use sample counts and medians per frame. Sky mismatches totaled 0 and the worst median edge distance was 1 pixel. Forward HSS had at least 27,228 samples per frame and a worst frame median absolute error of 6.76 cm. The pooled median was 4.56 cm and P95 reached 10.08 m. High-percentile errors need analysis by visibility and surface type. These results cannot guarantee agreement at every projected point.
 
-### V2X 额外检查未通过
+### Additional V2X check that failed
 
-`v2x_test` [常规校验通过](../raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/v2x_test-verify.log)，3 帧共 15 条观测，其中 9 条是接收端帧记录。六条有向链路均收到过消息。额外要求每帧每条链路恰好收到一条时，实际为 14 条，按此假设应为 18 条。因此保留原始 `profiles/report.json` 中的 `passed=false`。
+The `v2x_test` profile [passed standard verification](#evidence-17) with 15 observations in 3 frames, including 9 receiver-frame records. All six directed links received messages. The extra assertion expected exactly one message per link per frame, or 18 messages, but only 14 arrived. The original `profiles/report.json` therefore retains `passed=false`.
 
-按[事件接收语义](SENSOR_LIDAR_NAV_V2X.md)另录两个 20 帧对照。逐帧核对接收时间、站号、主体、消息数及索引，两个配置均保存了 60 条接收端帧记录。[逐链路统计](../raw_data/audits/p0_functional_20261226-VCiIpDnM/radio/messages.json)显示，城市信道收到 116 条，120 个链路帧中有 12 个未收到，另有 8 条同源同帧的额外消息。关闭衰落后收到 120 条，仍有 4 个空位和 4 条额外消息。现有消息没有发送序号，无法分辨迟到、重复或丢失。保留所有原始事件，不补位或去重。
+Two further 20-frame controls used [event reception semantics](SENSOR_LIDAR_NAV_V2X.md). We checked reception time, station ID, actor, message count and index for every frame. Both configurations saved 60 receiver-frame records each. [Per-link statistics](#evidence-18) show 116 messages on the urban channel, with 12 empty slots among 120 link-frame pairs and 8 extra messages from the same sender in the same frame. With fading disabled, 120 messages arrived, with 4 empty slots and 4 extra messages. Without sender sequence numbers, late, duplicate and missing messages cannot be distinguished. Keep every raw event without filling gaps or removing duplicates.
 
-### 工具与历史录制
+### Tools and previous recordings
 
-- [23 个命令](../raw_data/audits/p0_functional_20261226-VCiIpDnM/help-final.tsv)的 `--help` 全部成功。[配置列表](../raw_data/audits/p0_functional_20261226-VCiIpDnM/config_list.log)覆盖 13 个内置配置。全传感器 [JSON 往返](../raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/roundtrip.yaml)保留 3 个主体、20 路、20 步和步长 1。雷达 20 帧 1,857 个点的 XYZ 一致，[DVS](../raw_data/audits/p0_functional_20261226-VCiIpDnM/dvs.log)统计 1,639,161 个事件。预览视频 [72 帧全部可解码](../raw_data/audits/p0_functional_20261226-VCiIpDnM/preview.json)。未人工操作图形桌面。
-- 新录 [KITTI](../raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/kitti.log) 两辆车导出并回读 6 张标注图，指定缺 LiDAR 的路侧站返回 1。该段未产生 YOLO 正样本，另用既有双灯[白天](../raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/day/acceptance.json)与[夜间](../raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/night/acceptance.json)录制重新导出，共 432 个框，类别错误 0。
-- 离线回读既有 [NPY 距离图录制](../raw_data/audits/p0_functional_20261226-VCiIpDnM/npy.json)的 1,140 条观测、[三条 120 秒路线](../raw_data/audits/p0_functional_20261226-VCiIpDnM/town-history.json)的 7,200 帧组及 93,600 条观测、[双实例 100 任务](../raw_data/audits/p0_functional_20261226-VCiIpDnM/parallel-history.json)的 1,000 帧组及 2,000 个来源文件。这两项长录与压力测试仍需在候选版本重新实录，见 [TODO](../TODO.md)。
+- All [23 commands](#evidence-19) returned successfully with `--help`. The [profile list](#evidence-20) covered 13 bundled profiles. The all-sensor [JSON round trip](#evidence-21) retained 3 actors, 20 streams, 20 steps and a frame step of 1. Radar XYZ coordinates matched for 1,857 points in 20 frames. [DVS](#evidence-22) counted 1,639,161 events. [All 72 preview frames decoded](#evidence-23). Desktop interaction was not tested manually.
+- The new [KITTI run](#evidence-24) exported and read back 6 labeled images for two vehicles. Selecting a roadside unit without LiDAR returned 1. This run had no positive YOLO samples. Re-exporting previous two-light [daytime](#evidence-25) and [nighttime](#evidence-26) recordings produced 432 boxes with 0 classification errors.
+- Offline checks covered 1,140 observations from a legacy [NPY distance run](#evidence-27), 7,200 frame groups and 93,600 observations from [three 120-second routes](#evidence-28), and 1,000 groups and 2,000 source files from [100 jobs on two instances](#evidence-29). The release candidate still requires fresh long runs and stress tests. See [TODO](../TODO.md).
 
-### 复跑核心检查
+### Repeat the core checks
 
-按[开发流程](../AGENTS.md)设置环境，在仓库根目录顺序运行。每个服务从指定端口起预留连续四个端口，另留出 Traffic Manager 的 8000 端口。故障注入仅针对测试脚本启动的服务和新目录。
+Follow the [development workflow](../AGENTS.md) to set up the environment. Run the commands in order from the repository root. Reserve four consecutive ports starting at each specified server port and keep port 8000 free for Traffic Manager. Restrict fault injection to servers and new directories created by the test scripts.
 
 ```sh
 set -e
@@ -68,3 +70,37 @@ python tools/verify_recording.py "$out"/town10/takes/record_*
 python tests/smoke_capture_batch.py "$out/queue" --per-cell 2 --port 3780
 python tools/verify_recording.py "$out/queue/batch" --batch --workers 2
 ```
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>original criteria and input hashes — `raw_data/audits/p0_functional_20261226-VCiIpDnM/frozen.sha256`
+- <a name="evidence-2"></a>additional configuration hashes — `raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/inputs.sha256`
+- <a name="evidence-3"></a>final log of 471 unit tests — `raw_data/audits/p0_functional_20261226-VCiIpDnM/unit-final.log`
+- <a name="evidence-4"></a>a radar pose copied from the preceding frame escaped detection — `raw_data/audits/p0_functional_20261226-VCiIpDnM/parse/before.json`
+- <a name="evidence-5"></a>all six negative controls — `raw_data/audits/p0_functional_20261226-VCiIpDnM/parse/controls.json`
+- <a name="evidence-6"></a>Town01_Opt basic run — `raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/basic.log`
+- <a name="evidence-7"></a>Town02_Opt all sensors — `raw_data/audits/p0_functional_20261226-VCiIpDnM/all/report.json`
+- <a name="evidence-8"></a>independent replay — `raw_data/audits/p0_functional_20261226-VCiIpDnM/all/replay.json`
+- <a name="evidence-9"></a>Town10HD_Opt, 19 streams — `raw_data/audits/p0_functional_20261226-VCiIpDnM/town10/report.json`
+- <a name="evidence-10"></a>360 distance images — `raw_data/audits/p0_functional_20261226-VCiIpDnM/town10/checks.json`
+- <a name="evidence-11"></a>Corrupted copies — `raw_data/audits/p0_functional_20261226-VCiIpDnM/offline.json`
+- <a name="evidence-12"></a>Short profile runs — `raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/report.json`
+- <a name="evidence-13"></a>manifest alone — `raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/manifest.log`
+- <a name="evidence-14"></a>Serial recovery — `raw_data/audits/p0_functional_20261226-VCiIpDnM/queue/result.json`
+- <a name="evidence-15"></a>Independent batch verification — `raw_data/audits/p0_functional_20261226-VCiIpDnM/queue/again.json`
+- <a name="evidence-16"></a>Starting offline — `raw_data/audits/p0_functional_20261226-VCiIpDnM/queue/offline_state.json`
+- <a name="evidence-17"></a>passed standard verification — `raw_data/audits/p0_functional_20261226-VCiIpDnM/profiles/v2x_test-verify.log`
+- <a name="evidence-18"></a>Per-link statistics — `raw_data/audits/p0_functional_20261226-VCiIpDnM/radio/messages.json`
+- <a name="evidence-19"></a>23 commands — `raw_data/audits/p0_functional_20261226-VCiIpDnM/help-final.tsv`
+- <a name="evidence-20"></a>profile list — `raw_data/audits/p0_functional_20261226-VCiIpDnM/config_list.log`
+- <a name="evidence-21"></a>JSON round trip — `raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/roundtrip.yaml`
+- <a name="evidence-22"></a>DVS — `raw_data/audits/p0_functional_20261226-VCiIpDnM/dvs.log`
+- <a name="evidence-23"></a>All 72 preview frames decoded — `raw_data/audits/p0_functional_20261226-VCiIpDnM/preview.json`
+- <a name="evidence-24"></a>KITTI run — `raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/kitti.log`
+- <a name="evidence-25"></a>daytime — `raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/day/acceptance.json`
+- <a name="evidence-26"></a>nighttime — `raw_data/audits/p0_functional_20261226-VCiIpDnM/final-tools/night/acceptance.json`
+- <a name="evidence-27"></a>NPY distance run — `raw_data/audits/p0_functional_20261226-VCiIpDnM/npy.json`
+- <a name="evidence-28"></a>three 120-second routes — `raw_data/audits/p0_functional_20261226-VCiIpDnM/town-history.json`
+- <a name="evidence-29"></a>100 jobs on two instances — `raw_data/audits/p0_functional_20261226-VCiIpDnM/parallel-history.json`

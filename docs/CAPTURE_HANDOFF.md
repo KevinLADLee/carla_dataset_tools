@@ -1,31 +1,33 @@
-# 一份 YAML 的生成、复跑和结果核验
+# Generate, rerun and verify a capture from one YAML file
 
-## 验收标准
+[Chinese version](CAPTURE_HANDOFF_CN.md)
 
-2026-12-16。以 [T3、T4](UPSTREAM_CAPTURE_PLAN.md#首个里程碑与交接) 和 [Town12 样例](../config/examples/capture.yaml) 为基准。每次执行独占一套本机 CARLA 1.0 世界，保留命令、退出码、工具版本、输入 SHA-256、运行清单和逐帧校验结果。
+## Acceptance criteria
 
-| 用例 | 通过条件 |
+The 2026-12-16 checks used [T3 and T4](UPSTREAM_CAPTURE_PLAN.md#first-milestone-and-handoff) and the [Town12 example](../config/examples/capture.yaml). Each run had exclusive use of a local CARLA 1.0 world. Retain the commands, exit codes, tool versions, input SHA-256, run manifest and frame-by-frame verification results.
+
+| Case | Pass criteria |
 | --- | --- |
-| A1 只生成 | 无服务时离线生成并校验自包含 YAML。Town12、HardRainNight、5 辆背景车、前视 RGB 与车顶旋转 LiDAR，20 Hz 采 10 秒共 200 步。不得启动服务或创建录制目录。 |
-| A2 执行 | 正式 CLI 读取 A1 的原文件，成功生成 1 辆主车和 5 辆背景车。检查原样归档、两个版本号、地图天气、每路 200 个相同的连续帧号、时钟、位姿、世界标签与 400 条可解码的观测。相对输出根下也要能找到本地模拟器回放日志。 |
-| A3 复跑 | 用同一文件在独立 CLI 进程重跑，生成不同目录。核对配置哈希、地图天气、传感器参数、实际车数及完整组数。允许绝对帧号和像素不同。单独说明复跑操作者。 |
-| A4 局部修改 | 另存 5 秒版本，解析后只有 recording.frame_total 从 200 变为 100。实录并解码 100 组。不得改变原始文件和原归档。 |
-| A5 无效输入 | 拼错字段、传感器重名均离线报出字段路径。重复 YAML 键须定位到行，合法模板继承仍可用。缺图在线报地图名和失败状态，实际车辆和观测数为零，所有失败均返回非零。 |
-| A6 中断与重试 | 只在测试入口阻断第四帧起的前视相机回调。要求非零退出、报告传感器和最后成功帧、前三组可读、第四组不可见。用原配置在新目录重试成功，旧目录保持可核验。 |
+| A1 · Generate only | Generate and validate a self-contained YAML offline without a server. Use Town12, HardRainNight, 5 background vehicles, front RGB and a roof-mounted rotating LiDAR. Record settings must specify 10 seconds at 20 Hz for 200 steps. Leave the server stopped and create no recording directory. |
+| A2 · Capture | Run the standard CLI with the original A1 file. Spawn 1 ego vehicle and 5 background vehicles. Check the unchanged archived file, both versions, map, weather, 200 identical consecutive frame IDs per stream, clocks, poses, world labels and 400 decodable observations. The local simulator replay log must also be discoverable under a relative output root. |
+| A3 · Rerun | Run the same file in a separate CLI process and use a different directory. Compare the configuration hash, map, weather, sensor parameters, actual vehicle counts and complete groups. Absolute frame IDs and pixels may differ. Identify who performed the rerun. |
+| A4 · Change one setting | Save a separate 5-second version. Only `recording.frame_total` may change after parsing, from 200 to 100. Capture and decode 100 groups. Leave the original and its archive intact. |
+| A5 · Invalid input | Report the field path offline for misspelled fields and duplicate sensor names. Identify the line of each duplicate YAML key while allowing valid template inheritance. For a missing map, the live run must report the map name and failure status, with zero vehicles and observations. All failures must exit with a nonzero code. |
+| A6 · Interrupt and retry | Use only the test entry point to suppress front camera callbacks from the fourth frame onward. Require a nonzero exit, the sensor name and the last successful frame. Only the first three groups should be readable. Retry the original configuration successfully in a new directory and keep the old directory verifiable. |
 
-对照验证还要求错配 YAML、缺文件、图像或点云损坏时，逐帧工具返回非零。完整数据通过校验才可报告成功。故障注入不修改生产配置或正常渲染时限。
+Negative controls require the frame verifier to return a nonzero exit code for a mismatched YAML file, missing files, or corrupt images or point clouds. Report success only after verifying all the data. Fault injection leaves production settings and normal rendering timeouts unchanged.
 
-已有 Town10HD 批次还需通过清单核验。只选 `batch_acceptance.json` 发布的正式段，逐段核对配置哈希、首末帧、帧数、各蓝图实际解码数量及批次总数。种子 17、73、131 三段合计 7,200 组、93,600 条观测，预验收与中断尝试不得计入。清单重复引用、段缺失、配置错配或总数不符均返回非零。
+Verify existing Town10HD batches against the manifest too. Select only segments published in `batch_acceptance.json`. Check the configuration hash, first and last frames, frame count and decoded count per blueprint for each segment, then check batch totals. The three segments with seeds 17, 73 and 131 must total 7,200 groups and 93,600 observations. Exclude preliminary and interrupted attempts. Duplicate references, missing segments, mismatched configurations or incorrect totals must cause a nonzero exit.
 
-## 复跑中发现的背景车抽样问题
+## Background vehicle sampling discrepancy
 
-A2、A3 的 25 项请求与结果对照一致，但在两份首帧快照中，5 辆背景车的出生位置全部不同。原来省略 `recording.seed` 时，Traffic Manager 使用 42，而背景车抽样使用未固定的 Python 全局随机数。
+All 25 comparisons of the A2 and A3 requests and results matched, but the first-frame spawn positions differed for all 5 background vehicles. When `recording.seed` was absent, Traffic Manager used 42 while the background sampler used Python's unseeded global random generator.
 
-补充验收要求两处默认种子同为 42，显式种子优先，保留独立的 `pedestrians.seed`。在相同 1.0 发行包上，用相同 Town12 YAML 独立实录两次，按首帧世界标签核对五辆背景车的位置集合，允许 1 cm 误差。用不同种子做对照，要求抽样结果变化。没有记录背景车种子的历史实录不得被报告为已固定默认种子。
+The additional check requires both defaults to be 42, gives explicit seeds precedence and keeps `pedestrians.seed` independent. Repeat the same Town12 YAML twice on the same 1.0 release. Compare the sets of five starting positions in the first-frame world labels within 1 cm. A control run with a different seed must produce a different sample. Do not claim that historical captures used a fixed default when the background seed was never recorded.
 
-## 日常使用
+## Routine use
 
-从项目根目录执行，环境与地图安装见 [AGENTS.md](../AGENTS.md)。生成和验证配置只用本地文件。助手按[项目技能](../.agents/skills/carla-dataset-capture/SKILL.md)区分只生成、修改、执行和复跑。人工操作也可以直接执行这些命令。
+Work from the repository root. See [AGENTS.md](../AGENTS.md) for the environment and map setup. Configuration generation and validation use only local files. The [project skill](../.agents/skills/carla-dataset-capture/SKILL.md) distinguishes generation, editing, execution and reruns. Operators can also run these commands directly.
 
 ```sh
 mkdir -p raw_data
@@ -36,22 +38,22 @@ d=$(mktemp -d "$PWD/raw_data/handoff-XXXXXXXX")
 .venv/bin/python tools/config_capture.py "$d/alternate.yaml" --from-config "$d/capture.yaml" --seed 17
 ```
 
-`--duration` 单位为仿真秒，必须对应整数个世界步。`--map` 指定地图，`--weather` 指定预设，`--background` 指定含固定出生点的背景车总数。`--seed` 接受 0 到 2147483647。未修改的自包含输入原样复制，有修改或引用外部路线时重新序列化 YAML 并嵌入路线，不保留原注释与排版。输出路径必须尚不存在，原文件保持不变。跨机器交接需确保目标主机有相同地图包和可用蓝图。
+`--duration` specifies simulated seconds and must give a whole number of world ticks. Use `--map` for the map, `--weather` for the preset and `--background` for total background vehicles, including fixed spawns. `--seed` accepts 0 through 2147483647. An unchanged self-contained input is copied byte for byte. Edits or external route references cause the generator to serialize the YAML again and embed the route, losing the original comments and formatting. Use a new output path. The source remains unchanged. For a handoff between machines, check that the destination has the same map packs and available blueprints.
 
-下列命令启动本机独占服务。选择连续四个空闲端口，复跑时使用新输出根。已有专用服务可改用 `--host` 和 `--port` 并去掉 `--launch-server`。服务会重载世界，录制期间由该客户端独占 tick。
+These commands start a dedicated local server. Choose four consecutive free ports and a fresh output root for each rerun. To reuse a dedicated server, supply `--host` and `--port` and omit `--launch-server`. The recorder reloads the world and must be the only client advancing it during capture.
 
 ```sh
 .venv/bin/python data_recorder.py --config "$d/capture.yaml" --port 3470 --launch-server --output-root "$d/first"
 .venv/bin/python tools/verify_recording.py "$d/first"/record_* --config "$d/capture.yaml"
 ```
 
-正式录制和核验都应返回 0。核验器只读，输出 JSON。清单的 `status` 和 `failure_reason` 反映当时的录制结果。`passed` 和 `error` 反映本次核验。文件损坏时，即使原来录制完成也会核验失败。中断录制的 `verified_frame_groups` 和 `last_verified_frame` 只覆盖核验通过的已提交部分。每路观测计数按实际成功解码的文件或数据行统计，当前失败组中已经解码的单路观测可能比完整组多一个。[通用核验器](ARCHITECTURE.md)使用 `core/` 和 `config/`，可独立于采集服务与测试目录部署。
+Both capture and verification should exit with code 0. The read-only verifier emits JSON. Manifest fields `status` and `failure_reason` describe the original run. Fields `passed` and `error` describe the current verification. A completed run can fail verification after file corruption. For interrupted runs, `verified_frame_groups` and `last_verified_frame` cover only committed groups that passed verification. Each stream counts successfully decoded files or rows, so streams decoded before a failure in the current group may have one extra observation. The [general verifier](ARCHITECTURE.md) uses `core/` and `config/` and can run independently of the capture server and test directory.
 
-坐标检查包括车辆姿态与世界标签、带相对外参的车载传感器与车体、具名行人轨迹和世界标签。车体与行人位置误差小于 1 mm，车载外参位置误差小于 5 mm，旋转矩阵元素误差小于 0.0001。首帧用车辆标签数量检查已生成数量的下限，静态地图车辆也可有车辆标签，不能单靠这一项识别每辆动态背景车。仅有位姿而无相对外参时仍核对时间和有限数值。路径、索引、时钟和逐帧格式核验的范围见[读取接口](RECORDING_READER.md)和[各传感器验收](SENSOR_ACCEPTANCE.md)。
+Coordinate checks compare vehicle poses with world labels, mounted sensors with the vehicle body when relative extrinsics exist, and named pedestrian tracks with world labels. Vehicle and walker position errors must be below 1 mm. Sensor mount position errors must be below 5 mm. Rotation matrix entries must agree within 0.0001. The first-frame vehicle label count checks a lower bound on the number spawned. Static map vehicles may also carry vehicle labels, so the count alone cannot identify individual moving background vehicles. For poses without relative extrinsics, the verifier still checks clocks and finite values. See the [reader interface](RECORDING_READER.md) and [sensor acceptance criteria](SENSOR_ACCEPTANCE.md) for path, index, clock and per-frame format checks.
 
-## 错误、重试和批次
+## Errors, retries and batches
 
-下列测试入口专门模拟 `ego_vehicle/rgb_front` 从第四个采样组起持续缺失，只缩短该传感器在故障帧的等待时间。前两条预期退出 1，另起一段正常录制重试。保留原目录。
+The test entry point below suppresses `ego_vehicle/rgb_front` from the fourth sampled group onward and shortens only that sensor's timeout on the affected frame. The first two commands should exit with code 1. Retry with a new normal capture and keep the original directory.
 
 ```sh
 .venv/bin/python tests/inject_sensor_timeout.py --config "$d/capture.yaml" --port 3500 --launch-server --output-root "$d/a6"
@@ -62,29 +64,51 @@ d=$(mktemp -d "$PWD/raw_data/handoff-XXXXXXXX")
 .venv/bin/python tests/validate_traffic_seed.py "$d/first"/record_* "$d/retry"/record_* "$d/seed17"/record_*
 ```
 
-对已有 Town10HD 正式批次执行 `.venv/bin/python tools/verify_recording.py --batch 批次目录 --workers 3`。每个子进程只处理一段，默认串行。此命令验证原始数据与批次记录，遮挡再现首帧的物理射线判定仍由[专用验收程序](TOWN10HD_CORRECTED_BATCH.md)完成。
+To check an existing published Town10HD batch, run `.venv/bin/python tools/verify_recording.py --batch BATCH_DIR --workers 3`. Each child process handles one segment at a time. The default mode is serial. This command verifies raw data and batch records. The [dedicated acceptance tool](TOWN10HD_CORRECTED_BATCH.md) uses physical rays to check the first visible frame after occlusion.
 
-## 2026-12-16 实测记录
+## Results from 2026-12-16
 
-Linux、RTX 4090、CARLA 客户端与服务端均为 1.0。官方 MCP `carla-agentic-tools 0.6.0` 通过本机 stdio 发现并读取 `run-carla-ue58-server`，先决条件检查返回 0。[环境证据](../raw_data/audits/handoff_20261216/official_mcp.json) · [所有实录的命令、退出码和最终核验](../raw_data/audits/handoff_20261216/handoff.json)
+The test used Linux, an RTX 4090 and CARLA client and server version 1.0. The official MCP server `carla-agentic-tools 0.6.0` discovered and read `run-carla-ue58-server` over local stdio. The prerequisite check returned 0. [Environment evidence](#evidence-1) · [Capture commands, exit codes and final verification](#evidence-2)
 
-录制时在 `72b8cad` 基础上进行本轮开发，清单记录 `tool_worktree_dirty=true`。A2、A3、A4 和 A6 的故障段在统一默认种子前采集，重试及后两次种子对照使用修正后的代码。下方链接指向本机忽略目录，原始数据不进入 Git。
+Development took place on top of `72b8cad`. The manifest recorded `tool_worktree_dirty=true`. A2, A3, A4 and the failed A6 attempt predated the seed fix. The retry and subsequent seed comparisons used the corrected code. Evidence paths below refer to local ignored directories. Raw data stays outside Git.
 
-| 操作 | 实际结果 |
+| Operation | Observed result |
 | --- | --- |
-| A1 生成 | 无服务时生成，未产生录制目录。输入、样例和输出 SHA-256 均为 `4fdc4d64bb3a22a7bcfaa7a429ea13ece7eb58a9ed2486aa95707d27f5f94c6a`。[校验日志](../raw_data/audits/handoff_20261216/a1.log) |
-| A2 执行 | 132–331 帧，1 辆主车、5 辆背景车，RGB 和 LiDAR 各 200 条。相对输出根下找到模拟器回放日志。[实录](../raw_data/audits/handoff_20261216/a2/record_2026_1216_1225/) |
-| A3 独立执行 | 独立子代理在新会话从终端执行，129–328 帧。配置哈希、参数、实际车数等 25 项通过，仍保留真人交接项。[对照](../raw_data/audits/handoff_20261216/a3.compare.json) |
-| A4 仅改时长 | 解析后只有总步数变为 100。126–225 帧完整，两路各 100 条。另一个子代理按技能生成的两个文件与本轮输入分别逐字节相同。[5 秒 YAML](../raw_data/audits/handoff_20261216/short.yaml) |
-| A5 失败 | 拼写错误、重名和重复键均由校验与录制 CLI 拒绝，未建录制目录。缺图 `TownMissing99` 实机返回 1，状态 failed，未生成车辆和采集传感器。[离线错误](../raw_data/audits/handoff_20261216/a5_offline.json) · [在线错误](../raw_data/audits/handoff_20261216/a5.json) |
-| A6 中断与重试 | 第 102 帧实际丢弃 RGB 回调，1 秒后超时。99–101 帧可读。第 102 帧 LiDAR 已落盘，读取器拒绝该残缺组。相同配置的新目录完成 127–326 帧，重试后旧目录仍可读。[部分录制](../raw_data/audits/handoff_20261216/a6.json) · [重试](../raw_data/audits/handoff_20261216/retry.json) |
+| A1 · Generate | Generation ran without a server and created no recording directory. The input, template and output shared SHA-256 `4fdc4d64bb3a22a7bcfaa7a429ea13ece7eb58a9ed2486aa95707d27f5f94c6a`. [Validation log](#evidence-3) |
+| A2 · Capture | Frames 132–331 contained 1 ego vehicle, 5 background vehicles and 200 observations each for RGB and LiDAR. The simulator replay log was present under the relative output root. [Recording](#evidence-4) |
+| A3 · Independent run | An independent agent ran the CLI from a terminal in a new session, capturing frames 129–328. All 25 checks passed, including configuration hash, settings and actual vehicle counts. A manual handoff remains pending. [Comparison](#evidence-5) |
+| A4 · Duration only | Only the total tick count changed to 100 after parsing. Frames 126–225 were complete, with 100 observations per stream. A second agent generated both files using the skill. Each matched the corresponding input byte for byte. [5-second YAML](#evidence-6) |
+| A5 · Failure cases | The validator and recorder CLI rejected typos, duplicate names and duplicate keys before creating recording directories. The missing map `TownMissing99` caused exit code 1 and status `failed`. No vehicles spawned and no sensor data was captured. [Offline errors](#evidence-7) · [Live error](#evidence-8) |
+| A6 · Interrupt and retry | The test dropped the RGB callback at frame 102 and timed out after 1 second. Frames 99–101 were readable. The reader rejected the incomplete group at 102 even though its LiDAR file was on disk. Retrying in a new directory with the same configuration completed frames 127–326. The old directory remained readable. [Partial recording](#evidence-9) · [Retry](#evidence-10) |
 
-修正后的两次默认种子实录各 200 组，首帧五辆背景车的位置集合最大匹配误差为 0 m。只将种子改成 17 后，113–312 帧的另外 200 组实录有不同的背景车分布。此项检验首帧抽样，未要求像素或此后的全部轨迹完全相同。[原先的差异](../raw_data/audits/handoff_20261216/before_seed.json) · [修正后的三次位置对照](../raw_data/audits/handoff_20261216/seeds.json)
+Both runs with the corrected default seed produced 200 groups. The maximum matching error between the two sets of five initial vehicle positions was 0 m. Changing only the seed to 17 yielded a different distribution over another 200 groups, frames 113–312. This test covers the initial sample. It does not require identical pixels or subsequent trajectories. [Original discrepancy](#evidence-11) · [Three-way position comparison](#evidence-12)
 
-在独立副本中替换输入 YAML、移走或损坏第 133 帧 RGB 和 PLY，五项反例均被检出。[反例结果](../raw_data/audits/handoff_20261216/a2_negative.json) · [无采集主体的 Town01_Opt 三帧实录](../raw_data/audits/handoff_20261216/world.json)
+In independent copies, we substituted the input YAML and removed or corrupted the RGB and PLY files at frame 133. All five negative controls were detected. [Results](#evidence-13) · [Three Town01_Opt frames without capture actors](#evidence-14)
 
-历史短录制复查限于有配置哈希和版本、1–59 个完整帧组的 52 段本机实录。51 段通过，覆盖 15 类传感器、334 组和 1,280 条观测。`record_2026_1130_2300` 第 4416053 帧的鱼眼朝向与记录的光学外参不符。核验失败，保留原始文件。[历史核验结果](../raw_data/audits/handoff_20261216/history.json) · [单元测试](../raw_data/audits/handoff_20261216/unit_final.log)
+The historical review covered 52 local runs with a configuration hash, version information and 1–59 complete frame groups. Of these, 51 passed across 15 sensor types, 334 groups and 1,280 observations. In `record_2026_1130_2300`, the fisheye orientation at frame 4416053 disagreed with the recorded optical extrinsics. Verification failed and the original files were retained. [Historical verification](#evidence-15) · [Unit tests](#evidence-16)
 
-对已有修正渲染的 Town10HD 批次使用 3 个解码进程复核，耗时 4 分 19 秒。种子 17、73、131 各 2,400 个帧组，合计解码 43,200 张鱼眼图、43,200 张实例图、7,200 份 HSS 点云。每帧核对四名行人的名字、ID、时钟和位姿，共 28,800 条轨迹记录，均与世界快照一致。未将预验收或中断尝试计入。此次是离线复核，原始实录保留在原目录。[批次核验报告](../raw_data/audits/handoff_20261216/town10hd_final.json)
+Rechecking the existing Town10HD batch with corrected rendering took 4 minutes 19 seconds using 3 decoder processes. Seeds 17, 73 and 131 each covered 2,400 frame groups. The verifier decoded 43,200 fisheye images, 43,200 instance images and 7,200 HSS point clouds. It checked the names, IDs, clocks and poses of four pedestrians in every frame. All 28,800 track records matched world snapshots. Preliminary and interrupted attempts were excluded. This offline review left the original recordings in place. [Batch report](#evidence-17)
 
-最终通过 243 项单元测试和项目技能格式校验。实录服务均已关闭。
+All 243 unit tests and the project skill format check passed. All capture servers shut down.
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>Environment evidence — `raw_data/audits/handoff_20261216/official_mcp.json`
+- <a name="evidence-2"></a>Capture commands, exit codes and final verification — `raw_data/audits/handoff_20261216/handoff.json`
+- <a name="evidence-3"></a>Validation log — `raw_data/audits/handoff_20261216/a1.log`
+- <a name="evidence-4"></a>Recording — `raw_data/audits/handoff_20261216/a2/record_2026_1216_1225/`
+- <a name="evidence-5"></a>Comparison — `raw_data/audits/handoff_20261216/a3.compare.json`
+- <a name="evidence-6"></a>5-second YAML — `raw_data/audits/handoff_20261216/short.yaml`
+- <a name="evidence-7"></a>Offline errors — `raw_data/audits/handoff_20261216/a5_offline.json`
+- <a name="evidence-8"></a>Live error — `raw_data/audits/handoff_20261216/a5.json`
+- <a name="evidence-9"></a>Partial recording — `raw_data/audits/handoff_20261216/a6.json`
+- <a name="evidence-10"></a>Retry — `raw_data/audits/handoff_20261216/retry.json`
+- <a name="evidence-11"></a>Original discrepancy — `raw_data/audits/handoff_20261216/before_seed.json`
+- <a name="evidence-12"></a>Three-way position comparison — `raw_data/audits/handoff_20261216/seeds.json`
+- <a name="evidence-13"></a>Results — `raw_data/audits/handoff_20261216/a2_negative.json`
+- <a name="evidence-14"></a>Three Town01_Opt frames without capture actors — `raw_data/audits/handoff_20261216/world.json`
+- <a name="evidence-15"></a>Historical verification — `raw_data/audits/handoff_20261216/history.json`
+- <a name="evidence-16"></a>Unit tests — `raw_data/audits/handoff_20261216/unit_final.log`
+- <a name="evidence-17"></a>Batch report — `raw_data/audits/handoff_20261216/town10hd_final.json`

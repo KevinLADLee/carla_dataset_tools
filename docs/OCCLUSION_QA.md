@@ -1,28 +1,30 @@
-# 遮挡与实例身份专项验收
+# Occlusion and instance identity checks
 
-## 开发前确定的验收标准
+[Chinese version](OCCLUSION_QA_CN.md)
 
-1. 日常采集 YAML 只描述交通参与者、行人路线、交通灯、传感器和录制参数。移除 `occlusion`，新请求带旧字段时提示迁移并在启动服务前拒绝。旧 CARLA 1.0 实录保留原 YAML 与哈希，离线仍可核验。
-2. 通用录制器、交通流和 S2 默认任务不初始化遮挡探针，不发射验收射线，不写射线文件或对应清单字段。保留既有 GPU 渲染修正。独立工具显式启动专项采集，复用同一个录制器的采样快照，不额外推进世界，不增加场景脚本。无射线的普通段不得通过几何首帧验收。
-3. 用同一份 YAML 在 CARLA 1.0 Town10HD_Opt 西向路线各录一段普通与专项实录。两段均为 ClearNoon、种子 42、20 Hz、480 帧，保留 7 辆车、4 名官方控制器行人、原有交通灯周期和机位。配置哈希、渲染设置一致，按各自世界帧和时间戳验收，不假定跨段 actor ID 或像素实例码相同。
-4. 两段均须完整解码六路鱼眼、六路配对实例和 HSS，每路 480 条。缺帧、重复、乱序、错配为 0。传感器、车辆、行人、信号灯与世界快照最大时差 ≤1 微秒。自车移动至少 10 m，至少一辆背景车移动 5 m，四名行人到达对侧，轨迹连续。普通段也须从原始视图、轨迹和 HSS 找到自然遮挡和再现。
-5. 专项段在六个实例机位对八个目标逐帧采样。按[既有几何标准](TOWN10HD_CORRECTED_BATCH.md)先锁定原码，连续至少三帧完全遮挡后，在同机位几何确认可见的第一帧检查原码和命中像素。至少一例车、一例行人，所有完整事件的首帧漏画和错码均须为 0。实录副本中交换车和行人的实例码、错移 HSS 时间戳均须检出，原件保持不变。
+## Acceptance criteria set before development
 
-## 日常怎么用
+1. Routine capture YAML describes only traffic participants, pedestrian routes, traffic lights, sensors and recording parameters. Remove `occlusion`. Reject new requests that use the old field before starting the server and explain how to migrate. Preserve the original YAML and hashes for existing CARLA 1.0 recordings so they can still be verified offline.
+2. The general recorder, traffic flow and default S2 jobs must never initialize occlusion probes, cast validation rays or write ray files or corresponding manifest fields. Keep the existing GPU rendering fixes. A dedicated tool must explicitly start the occlusion capture and reuse the recorder's sample snapshots without advancing the world again or adding scenario scripts. A routine run without rays must fail the geometric check on the first frame of reappearance.
+3. Use the same YAML to record one routine run and one run with probes on the westbound route in CARLA 1.0 Town10HD_Opt. Use ClearNoon, seed 42, 20 Hz and 480 frames for both. Retain 7 vehicles, 4 pedestrians using the official controller, the original traffic light cycles and the same camera positions. Match configuration hashes and rendering settings. Validate each run against its own world frames and timestamps. Actor IDs and pixel instance codes may differ across runs.
+4. Fully decode all six fisheye streams, six paired instance streams and HSS for both runs, with 480 samples per stream. Missing, duplicate, out-of-order and mismatched frames must all total 0. The maximum time offset between the world snapshot and any sensor, vehicle, pedestrian or traffic light must be ≤1 µs. The ego vehicle must travel at least 10 m, at least one background vehicle must travel 5 m and all four pedestrians must reach the opposite side with continuous tracks. The raw views, tracks and HSS must also show natural occlusion and reappearance in the routine run.
+5. In the run with probes, sample eight targets from six instance camera positions every frame. First lock onto the original instance code using the [existing geometric criteria](TOWN10HD_CORRECTED_BATCH.md). After at least three consecutive frames of full occlusion, check the original code and hit pixels in the first frame where geometry confirms visibility from the same camera. Require at least one vehicle and one pedestrian event. Across all complete events, the number of missing renderings and incorrect codes on that first frame must be 0. Detect both vehicle and pedestrian instance code swaps and a shifted HSS timestamp in copies of the recordings. Keep the originals unchanged.
 
-[交通流 YAML](../config/examples/town10hd_flow.yaml) 只设置实际交通参与者、传感器和世界参数。过街行人经过车辆背后时自然发生遮挡。普通录制保留可见性渲染修正，六路实例相机也是原始传感器，是否保留它们取决于数据需求。普通录制没有额外物理射线。
+## Routine use
 
-| 目的 | 使用方式 | 能判断什么 |
+Set only the actual traffic participants, sensors and world parameters in the [traffic flow YAML](../config/examples/town10hd_flow.yaml). Occlusion occurs naturally as pedestrians cross behind vehicles. Routine recording retains the visibility fix in the renderer. The six instance cameras are also raw sensors. Keep them if your dataset requires them. Routine recording casts no additional physics rays.
+
+| Purpose | Commands | What the checks establish |
 | --- | --- | --- |
-| 日常采集与完整性检查 | `data_recorder.py` 和 `tools/verify_recording.py` | 检查文件、逐帧时钟、真实解码、安装位置和世界轨迹，无需遮挡事件 |
-| 从示例实录复查自然遮挡 | `tools/occlusion_qa.py audit RUN --tracks-only` | 通过世界包围盒、实例图和 HSS 检查行人遮挡前后是否接回同一轨迹。结果中的 `first_frame_identity` 为 `null` |
-| 独立判定车辆和行人刚露出时有无漏画或错码 | `tools/occlusion_qa.py record` 后执行 `tools/occlusion_qa.py audit RUN` | 专项采集时从同一世界帧的实例机位发射物理射线。核验会同时检查轨迹和首帧几何证据。缺少证据直接失败 |
+| Routine capture and integrity checks | `data_recorder.py` and `tools/verify_recording.py` | Check files, per-frame timing, actual decoding, mounting positions and world trajectories. No occlusion event is required. |
+| Review natural occlusions in the sample recording | `tools/occlusion_qa.py audit RUN --tracks-only` | Use world bounding boxes, instance images and HSS to check whether pedestrians rejoin the same track after occlusion. The result sets `first_frame_identity` to `null`. |
+| Independently check for missing renderings or incorrect codes when vehicles and pedestrians first reappear | `tools/occlusion_qa.py record` followed by `tools/occlusion_qa.py audit RUN` | During capture, cast physics rays from the instance camera positions in the same world frame. The audit checks tracks and geometric evidence for the first frame. Missing evidence causes an immediate failure. |
 
-两个专项核验入口针对 Town10HD 移动自车基线，假设六对鱼眼与实例相机、HSS、多名过街行人、连续 20 Hz 且至少 400 帧。交通流不一定会形成满足条件的完整遮挡。缺少合格事件时，专项验收不会通过，普通完整性核验仍可单独执行。物理射线只能在原世界状态尚未推进时采样，无法从历史图片或点云重建同等证据。
+Both occlusion audit modes target the Town10HD moving-ego baseline. They assume six fisheye and instance camera pairs, HSS, multiple crossing pedestrians and at least 400 consecutive frames at 20 Hz. Traffic may never produce a qualifying full occlusion. Without a qualifying event, the occlusion audit fails. You can still run the routine integrity check independently. Physics rays must be sampled before the world advances. Archived images and point clouds cannot provide equivalent evidence.
 
-### 复跑日常段
+### Reproduce the routine run
 
-从仓库根目录执行。以下两段使用同一个配置文件和一组空闲端口，前一段退出后再录下一段。
+Run the commands from the repository root. Both runs use the same configuration file and the same set of free ports. Wait for the first run to exit before starting the second.
 
 ```sh
 set -e
@@ -36,9 +38,9 @@ out=$(mktemp -d "$PWD/raw_data/occlusion-qa-XXXXXXXX")
 "$py" tools/occlusion_qa.py audit "$out"/normal/record_* --tracks-only
 ```
 
-最后一条命令为可选的自然遮挡分析，写入 `occlusion_acceptance.json`，其中保留每个机位的可见状态和标记为遮挡的帧区间。
+The final command optionally analyzes natural occlusions and writes `occlusion_acceptance.json`. This file records visibility for each camera and the frame intervals classified as occluded.
 
-### 复跑专项段
+### Reproduce the run with probes
 
 ```sh
 "$py" tools/occlusion_qa.py record --config "$cfg" --output-root "$out/qa" --port 3690
@@ -46,50 +48,50 @@ out=$(mktemp -d "$PWD/raw_data/occlusion-qa-XXXXXXXX")
 "$py" tools/occlusion_qa.py audit "$out"/qa/record_* --expected-frames 480
 ```
 
-`record` 启动并清理独占的本地 CARLA 服务，默认使用修正渲染。默认选择 `ego_vehicle` 的所有实例相机，观测其余具名车和全部过街行人。可以给该命令重复传入 `--visibility-probes 机位 目标名 ...` 选择子集。完整首帧验收仍要求车辆与行人两类事件。
+`record` starts a dedicated local CARLA server and shuts it down afterward. By default, it uses the corrected rendering settings and selects all instance cameras on `ego_vehicle` to observe the other named vehicles and all crossing pedestrians. Repeat `--visibility-probes CAMERA TARGET ...` to select a subset. The full first-frame check still requires both vehicle and pedestrian events.
 
-[QualityRecorder](../tools/quality/capture.py) 复用正式会话的 `on_sample` 接口，在相应传感器写入成功后、索引提交前记录 `visibility_rays.jsonl`。每帧保留机位、世界 ID、蓝图、目标和射线命中信息。视场外或距机位超过 65 m 保留空列表。探针不修改控制器、交通参与者和渲染参数。
+[QualityRecorder](../tools/quality/capture.py) uses the recording session's `on_sample` hook to write `visibility_rays.jsonl` after the corresponding sensor writes succeed and before the index is committed. Each frame records the camera position, world ID, blueprint, target and ray hits. Targets outside the field of view or more than 65 m from the camera have empty hit lists. The probes leave controllers, traffic participants and rendering parameters unchanged.
 
-离线核验使用 [trajectory](../tools/quality/trajectory.py) 与 [reappearance](../tools/quality/reappearance.py)。专项段额外输出 `reappearance_frames.csv` 与 `reappearance.json`，逐机位记录物理遮挡、首次出现的轮廓、几何首帧、同码像素和 HSS 框内点数。每段重新绑定世界 ID 和像素实例码。首个轮廓像素可能早于几何采样点露出，HSS 也可能暂时看不到目标。两者都单独报告。
+Offline verification uses [trajectory](../tools/quality/trajectory.py) and [reappearance](../tools/quality/reappearance.py). Runs with probes also produce `reappearance_frames.csv` and `reappearance.json`, recording physical occlusion, the first visible outline, the first frame with geometrically confirmed visibility, matching instance pixels and in-box HSS point counts per camera. The audit binds world IDs to pixel instance codes separately for each run. The first outline pixel may appear before the geometric sample points become visible. HSS may also temporarily miss the target. The audit reports both observations separately.
 
-专项段通过后，可在临时副本中交换再现首帧的同类实例码，并将一帧 HSS 时间戳偏移 50 ms。脚本检查是否定位到两个错码帧和时钟异常，同时核对原文件哈希，输出 `negative_controls.json`。
+After the run with probes passes, you can swap instance codes within the same class in the first frame of reappearance and shift one HSS timestamp by 50 ms in temporary copies. The script checks that the audit identifies both frames with incorrect codes and the clock discrepancy. It also verifies the original file hashes and writes `negative_controls.json`.
 
 ```sh
 "$py" tests/check_reappearance_faults.py "$out"/qa/record_*
 ```
 
-## Town10HD 实录回归
+## Town10HD regression results from live recordings
 
-实录及核验输出保存在本机 `raw_data/audits/occlusion_quality_20261218/`。两段均使用 CARLA 1.0 客户端和服务端，按 20 Hz 各录 24 秒。每段的 2,880 张鱼眼 RGB、2,880 张实例图、480 帧 HSS 均完整解码。没有缺帧、重复、乱序或错配，传感器、车辆、行人和灯态相对世界时钟的最大偏差为 0 秒。自车行驶 52.17 m，移动背景车分别行驶 89.26 m 和 124.83 m，四名行人均连续到达对侧。
+Recordings and audit outputs are stored locally in `raw_data/audits/occlusion_quality_20261218/`. Both runs used the CARLA 1.0 client and server and recorded for 24 seconds at 20 Hz. Each run fully decoded 2,880 fisheye RGB images, 2,880 instance images and 480 HSS frames. No frames were missing, duplicated, out of order or mismatched. The maximum offset from the world clock was 0 seconds for sensors, vehicles, pedestrians and traffic light states. The ego vehicle traveled 52.17 m and the moving background vehicles traveled 89.26 m and 124.83 m respectively. All four pedestrians reached the opposite side with continuous tracks.
 
-普通段 `record_2026_1220_1638` 的世界帧为 6911–7390。清单没有探针字段，目录没有射线文件。正常完整性核验通过，严格核验因缺少射线证据拒绝给出首帧结论。可选的轨迹分析确认了两名行人的三次机位级遮挡。
+The routine run `record_2026_1220_1638` covered world frames 6911–7390. Its manifest contained no probe fields and its directory contained no ray files. The routine integrity check passed. The strict audit declined to issue a first-frame verdict because ray evidence was missing. The optional track analysis confirmed three camera-specific occlusion events involving two pedestrians.
 
-| 行人 | 机位 | 自然遮挡区间 | 遮挡帧数 | 遮挡前后可同时核对影像、轨迹和 HSS 的帧 |
+| Pedestrian | Camera | Natural occlusion interval | Occluded frames | Frames with matching images, tracks and HSS before and after occlusion |
 | --- | --- | --- | ---: | --- |
-| `return_02` | 左前 | 7036–7127 | 92 | 7034 → 7128 |
-| `return_02` | 前 | 7050–7101 | 52 | 7042 → 7127 |
-| `crossing_01` | 左前 | 6948–6994 | 47 | 6944 → 6998 |
+| `return_02` | Front left | 7036–7127 | 92 | 7034 → 7128 |
+| `return_02` | Front | 7050–7101 | 52 | 7042 → 7127 |
+| `crossing_01` | Front left | 6948–6994 | 47 | 6944 → 6998 |
 
-联合可见需要目标框内有 HSS 回波。传感器逐帧同步时，不同机位的可见区间仍可不同。普通段的事件按行人轨迹与传感器观测判断，专项段按独立物理射线判断车辆和行人，两种事件计数应分别解读。
+Joint visibility requires HSS returns inside the target box. Visibility intervals may differ by camera even when sensors are synchronized frame by frame. Interpret event counts separately. The routine run identifies events from pedestrian tracks and sensor observations. The run with probes uses independent physics rays for both vehicles and pedestrians.
 
-专项段 `record_2026_1220_1650` 的世界帧为 7480–7959。六个机位、八个目标共 23,040 组逐帧记录，含视野外的空记录。八个目标均已绑定到实例码。三个完整事件均在几何确认可见的第一帧接回遮挡前已锁定的实例，漏画和错码均为零。
+The run with probes `record_2026_1220_1650` covered world frames 7480–7959. Six cameras and eight targets yielded 23,040 per-frame records, including empty records for targets outside the field of view. All eight targets were mapped to instance codes. In all three complete events, the first frame with geometrically confirmed visibility matched the instance locked before occlusion. There were no missing renderings or incorrect codes.
 
-| 目标与机位 | 世界 ID / 原实例码 | 完全遮挡帧数 | 首个轮廓帧 | 几何首帧 | 首帧同码像素 / 命中像素 | HSS 框内点 |
+| Target and camera | World ID / original instance code | Fully occluded frames | First visible outline | First frame with geometric confirmation | First-frame matching pixels / hit pixels | In-box HSS points |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 行人 `return_02` 前 | 75 / 2241 | 52 | 7671 | 7673 | 243 / 5 | 0 |
-| 行人 `return_02` 左前 | 75 / 2241 | 92 | 7697 | 7697 | 176 / 8 | 78 |
-| 停放车 `parked_target` 左前 | 53 / 1931 | 62 | 7698 | 7703 | 4,533 / 2 | 412 |
+| Pedestrian `return_02`, front | 75 / 2241 | 52 | 7671 | 7673 | 243 / 5 | 0 |
+| Pedestrian `return_02`, front left | 75 / 2241 | 92 | 7697 | 7697 | 176 / 8 | 78 |
+| Parked vehicle `parked_target`, front left | 53 / 1931 | 62 | 7698 | 7703 | 4,533 / 2 | 412 |
 
-第 7673 帧的 HSS 点云包含 80,935 个点，行人框内为零。该帧通过文件、时钟与解码核验，首帧身份由物理射线与相机同码像素确认。
+The HSS point cloud for frame 7673 contained 80,935 points, with none inside the pedestrian box. The frame passed the file, timing and decoding checks. Physics rays and camera pixels with the original instance code confirmed identity on the first frame.
 
-在副本上将 7703 帧停放车的实例码 1931 与同类实例码 1708 交换，将 7673 帧行人码 2241 与 2227 交换。核验定位到两处错码。另将 7703 帧 HSS 时间戳偏移 50 ms，逐路时钟检查拒绝该段，三个原文件哈希均未变。
+In copies of the files, we swapped parked vehicle code 1931 with same-class code 1708 in frame 7703 and pedestrian code 2241 with 2227 in frame 7673. The audit identified both incorrect codes. We also shifted the HSS timestamp in frame 7703 by 50 ms. The per-stream timing check rejected the run. The hashes of all three original files remained unchanged.
 
-两段使用同一份 YAML 和相同的 Epic 渲染设置。按段内相对帧序号对齐，五辆具名车和四名行人的 XYZ 坐标最大差值为 0 m。15 盏交通灯按 OpenDRIVE ID 核对，7,200 条状态全部相同，各段均有 15 次换相。普通段与拆分前的[交通流实录](TRAFFIC_FLOW.md)按同一方法比较也得到相同轨迹和灯态。
+Both runs used the same YAML and identical Epic rendering settings. After alignment by relative frame index within each run, the maximum difference in XYZ coordinates for five named vehicles and four pedestrians was 0 m. Matching 15 traffic lights by OpenDRIVE ID showed that all 7,200 states agreed, with 15 phase changes per run. Comparing the routine run with the [traffic flow recording](TRAFFIC_FLOW.md) made before the workflows were separated also yielded identical trajectories and traffic light states.
 
-额外比对了 480 对 HSS 文件和六个机位的 2,880 对实例图。HSS 全部逐字节一致。全景实例图中有 1.89% 的像素类别或实例码不同，其中 89.84% 涉及植被。用各段独立绑定的行人码提取 11,520 对二值掩码，仅 `crossing_01` 前视 7143 / 7712 和 7149 / 7718 两对各有一个行人与道路交界像素不同。两帧行人实例码均保持 2195，差异未出现在再现首帧。此次回归确认时序和身份连续，跨次渲染不保证逐像素复现。详细结果见本地 `report.json` 和 `masks.json`。
+We also compared 480 pairs of HSS files and 2,880 pairs of instance images across six cameras. All HSS files matched byte for byte. Across the full instance images, 1.89% of pixels differed in class or instance code. Of these differences, 89.84% involved vegetation. We extracted 11,520 pairs of binary masks using the pedestrian codes bound independently in each run. Only two pairs differed, both for `crossing_01` in the front view, at frames 7143 / 7712 and 7149 / 7718. Each pair differed by one pixel at the pedestrian–road boundary. The pedestrian instance code remained 2195 in both frames. Neither difference occurred on the first frame of reappearance. This regression confirmed timing and identity continuity. Pixel-perfect reproducibility across renders is not guaranteed. See the local `report.json` and `masks.json` for details.
 
-## 迁移旧请求
+## Migrate legacy requests
 
-- 新提交或重新执行的 YAML 删除旧 `occlusion` 段。通用命令和 `RecorderOptions` 已移除探针参数。显式选机位的旧命令把 `data_recorder.py` 改成 `tools/occlusion_qa.py record`，按需保留 `--visibility-probes`。原有 `tools/town10hd_batch.py --reappearance` 已转至该入口。
-- 已有归档不要改写。旧版 YAML 含探针的实录和已发布 S2 批次可按原始哈希读取。需要继续执行含旧字段的未完成计划时，保留旧目录，给尚未交付的请求删除此字段后另建队列。需要采集射线的任务单独运行专项命令。
-- 日常通用核验遇到已声明的专项证据时仍会检查其完整性。普通段不会凭空附加几何通过结论。
+- Remove the old `occlusion` section from new or resubmitted YAML files. The general command and `RecorderOptions` no longer accept probe parameters. In old commands that specify cameras explicitly, replace `data_recorder.py` with `tools/occlusion_qa.py record` and keep `--visibility-probes` as needed. The existing `tools/town10hd_batch.py --reappearance` option now uses this entry point.
+- Leave existing archives intact. Recordings whose original YAML includes probes and published S2 batches can still be read using their original hashes. To resume an unfinished plan that includes the old field, preserve the old directory, remove the field from undelivered requests and create a separate queue. Run the dedicated command separately for jobs that need rays.
+- Routine verification still checks the integrity of any declared probe evidence. A routine run without this evidence receives no passing verdict for geometric visibility.

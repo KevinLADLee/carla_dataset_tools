@@ -226,18 +226,12 @@ class TestCSVUtils(unittest.TestCase):
 
     def test_safe_append_to_csv_unicode_data(self):
         """Test CSV writing with Unicode characters"""
-        unicode_data = {
-            'frame': 1,
-            'timestamp': 1234567890.123,
-            'x': 1.23,
-            'y': 4.56,
-            'z': '测试数据'  # Unicode characters
-        }
+        unicode_data = 'Temperature → 25 °C'
 
         result = safe_append_to_csv(
             csv_path=self.test_csv_path,
             fieldnames=self.test_fieldnames + ['z_unicode'],
-            data={**self.test_data, 'z_unicode': '测试数据'},
+            data={**self.test_data, 'z_unicode': unicode_data},
             is_first_write=True
         )
 
@@ -246,7 +240,7 @@ class TestCSVUtils(unittest.TestCase):
         # Verify Unicode is correctly encoded
         with open(self.test_csv_path, 'r', encoding='utf-8') as f:
             content = f.read()
-            self.assertIn('测试数据', content)
+            self.assertIn(unicode_data, content)
 
     # ==================== CSV Writer Creation Tests ====================
 

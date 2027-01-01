@@ -3,15 +3,15 @@
 # Minimal configuration for quick testing and simple scenarios
 
 # ============================================================================
-# Recording Settings - 录制设置
+# Recording Settings
 # ============================================================================
 recording:
-  frame_total: 1000         # Shorter recording for testing - 较短的录制时长用于测试
-  frame_step: 1             # Save every frame - 保存每一帧
-  map: Town01_Opt               # Simpler map - 更简单的地图
+  frame_total: 1000         # Shorter recording for testing
+  frame_step: 1             # Save every frame
+  map: Town01_Opt               # Simpler map
 
 # ============================================================================
-# Spectator Camera Position - 观察者相机位置
+# Spectator Camera Position
 # ============================================================================
 spectator:
   x: 50.0
@@ -22,17 +22,17 @@ spectator:
   yaw: 0.0
 
 # ============================================================================
-# World Physics Settings - 世界物理设置
+# World Physics Settings
 # ============================================================================
 world_settings:
   synchronous_mode: true
-  fixed_delta_seconds: 0.05    # Faster time step - 更快的时间步长
+  fixed_delta_seconds: 0.05    # Faster time step
   substepping: true
   max_substep_delta_time: 0.01
   max_substeps: 10
 
 # ============================================================================
-# Traffic Light Settings - 交通灯设置
+# Traffic Light Settings
 # ============================================================================
 traffic_lights:
   red_time: 5.0
@@ -40,17 +40,17 @@ traffic_lights:
   yellow_time: 1.0
 
 # ============================================================================
-# Simple Sensor Templates - 简单传感器模板
+# Simple Sensor Templates
 # ============================================================================
 sensor_templates:
-  # Basic RGB camera - 基础RGB相机
+  # Basic RGB camera
   simple_camera: &simple_camera
     type: sensor.camera.rgb
     image_size_x: 800
     image_size_y: 600
     fov: 90.0
 
-  # Basic LiDAR - 基础激光雷达
+  # Basic LiDAR
   simple_lidar: &simple_lidar
     type: sensor.lidar.ray_cast
     range: 50
@@ -62,15 +62,15 @@ sensor_templates:
     noise_stddev: 0.0
 
 # ============================================================================
-# Single Vehicle Configuration - 单车配置
+# Single Vehicle Configuration
 # ============================================================================
 actors:
-  # Single ego vehicle with minimal sensors - 单一自车，最少传感器
+  # Single ego vehicle with minimal sensors
   - type: vehicle.tesla.model3
     name: ego_vehicle
     spawn_point: 1
     sensors:
-      # Front camera - 前置相机
+      # Front camera
       - <<: *simple_camera
         name: rgb_front
         spawn_point:
@@ -81,7 +81,7 @@ actors:
           pitch: 0.0
           yaw: 0.0
 
-      # Roof-mounted LiDAR - 车顶激光雷达
+      # Roof-mounted LiDAR
       - <<: *simple_lidar
         name: lidar
         spawn_point:
@@ -93,8 +93,8 @@ actors:
           yaw: 0.0
 
 # ============================================================================
-# Minimal Background Traffic - 最少背景交通
+# Minimal Background Traffic
 # ============================================================================
 other_vehicles:
-  count: 10                 # Just a few vehicles - 少量车辆
-  spawn_points: [5, 10, 15] # Specific positions - 特定位置
+  count: 10                 # Just a few vehicles
+  spawn_points: [5, 10, 15] # Specific positions

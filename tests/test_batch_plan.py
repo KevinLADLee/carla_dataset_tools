@@ -20,8 +20,8 @@ class BatchPlanTests(unittest.TestCase):
         self.batch = self.directory / 'batch'
         self.batch.mkdir()
         self.plan = self.batch / 'batch_plan.json'
-        self.first = self.directory / '晴天.yaml'
-        self.second = self.directory / '雨夜.yaml'
+        self.first = self.directory / 'sunny-☀.yaml'
+        self.second = self.directory / 'rainy-night-☂.yaml'
         template = Path(__file__).resolve().parents[1] / 'config/examples/capture.yaml'
         config = yaml.safe_load(template.read_bytes())
         config['recording'].update(map='Town01_Opt', weather='ClearNoon', frame_total=5, frame_step=2)
@@ -171,7 +171,7 @@ class BatchPlanTests(unittest.TestCase):
     def test_recomputed_plan_hash_cannot_bypass_metadata_and_path_checks(self):
         plan = open_plan(self.batch, [self.first])
         plan.pop('plan_sha256')
-        for changes in ({'job_id': 'job-000002'}, {'config': '../晴天.yaml'}, {'frames': 5},
+        for changes in ({'job_id': 'job-000002'}, {'config': f'../{self.first.name}'}, {'frames': 5},
                         {'map': 'Town02_Opt'}, {'weather': 'HardRainNight'}):
             forged = dict(plan, jobs=[plan['jobs'][0] | changes])
             payload = json.dumps(forged, sort_keys=True, separators=(',', ':')).encode('utf-8')

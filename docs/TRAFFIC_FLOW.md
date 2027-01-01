@@ -1,12 +1,14 @@
-# Town10HD 基础交通流
+# Traffic flow in Town10HD
 
-在同一份采集 YAML 中指定车辆、行人、路口配时和传感器。遮挡由车辆与行人的相对位置自然产生，日常录制没有探针开销。需要核对遮挡后第一帧是否画出原实例时，使用[独立的遮挡质检工具](OCCLUSION_QA.md)。
+[Chinese version](TRAFFIC_FLOW_CN.md)
 
-## 如何组合
+Configure vehicles, pedestrians, traffic light timing and sensors in a single capture YAML. Occlusion occurs naturally as vehicles and pedestrians move. Routine recording incurs no probe overhead. Use the [standalone occlusion checks](OCCLUSION_QA.md) to verify that the same instance appears on the first visible frame after occlusion.
 
-只需要基础车流和人流时，使用[按数量生成的完整示例](../config/examples/town10hd_population.yaml)。`other_vehicles` 和 `pedestrians` 各自接受 `count`、`radius_m` 和 `seed`。生成器自动选择行人起终点，按需保留少量固定的 `crossings`。详见[采样规则、清单与实录复跑](TRAFFIC_POPULATION.md)。
+## Compose a scene
 
-[可直接录制的 YAML](../config/examples/town10hd_flow.yaml) 使用现有顶层字段。先选地图、车辆与机位，再按需添加过街行人和路口配时。以下片段来自示例里的一个过街方向。
+For basic vehicle and pedestrian traffic, use the [complete population example](../config/examples/town10hd_population.yaml). Both `other_vehicles` and `pedestrians` accept `count`, `radius_m` and `seed`. The generator selects pedestrian start and end points automatically. You can also specify a few fixed `crossings`. See [sampling rules, manifests and rerun instructions](TRAFFIC_POPULATION.md).
+
+The [ready-to-run YAML](../config/examples/town10hd_flow.yaml) uses the existing top-level fields. Choose the map, vehicles and camera positions first, then add pedestrian crossings and traffic light timing as needed. The excerpt below shows one crossing direction from the example.
 
 ```yaml
 pedestrians:
@@ -22,17 +24,17 @@ pedestrians:
 traffic_lights: {red_time: 3.0, green_time: 15.0, yellow_time: 1.0, record_states: true}
 ```
 
-| 需求 | 配置与行为 |
+| Requirement | Configuration and behavior |
 | --- | --- |
-| 主车和普通交通 | 在 `actors` 配置具名车。指定 `parked: true` 停车，使用 `tm_speed_kmh` 让 Traffic Manager 控制行驶，也可固定路线。用 `other_vehicles` 增加匿名背景交通。 |
-| 过街 | 每条 `crossings` 对应一个行人和一个 `controller.ai.walker`。由官方控制器导航，到达时停住。行人起终点和车辆出生点使用工具的右手坐标，严格路线的途经点使用 CARLA 原生坐标。 |
-| 信号灯 | 省略 `traffic_lights` 沿用地图默认周期。只写 `{record_states: true}` 可记录默认周期。自定义配时需同时给出红、绿、黄三项秒数，作用于全图。路口灯组由 CARLA 调度，不保证每盏灯按三项之和独立循环。记录开关默认关闭。 |
+| Ego vehicle and other traffic | Define named vehicles in `actors`. Use `parked: true` for a parked vehicle, `tm_speed_kmh` for Traffic Manager control or a fixed route. Add unnamed background traffic with `other_vehicles`. |
+| Crossings | Each entry in `crossings` creates one pedestrian and one `controller.ai.walker`. The CARLA controller navigates to the destination and stops there. Pedestrian endpoints and vehicle spawn positions use the toolkit's right-handed coordinates. Strict route waypoints use native CARLA coordinates. |
+| Traffic lights | Omit `traffic_lights` to retain the map's default cycles. Set only `{record_states: true}` to record those cycles. Custom timing requires red, green and yellow durations in seconds and applies across the map. CARLA schedules groups of lights at intersections, so an individual light's cycle may differ from the sum of the three durations. State recording is off by default. |
 
-正式采集由 [DataRecorder](../recorder/session.py) 推进每个世界步。[TrafficFlow](../recorder/traffic_flow.py) 在当前世界中组合 [Crossings](../recorder/pedestrians.py) 和 [TrafficLights](../recorder/traffic_lights.py)。行人控制器生成后需要一次预热同步，发生在采样开始前。采样期间没有额外 tick。组件写入失败时该帧组不进索引，恢复只承认已经提交的帧组。
+[DataRecorder](../recorder/session.py) advances every world step during production capture. [TrafficFlow](../recorder/traffic_flow.py) combines [Crossings](../recorder/pedestrians.py) and [TrafficLights](../recorder/traffic_lights.py) in the current world. Pedestrian controllers require one synchronization step after spawning and before sampling starts. There are no extra ticks during sampling. If a component fails to write, the recorder leaves that frame group out of the index. Recovery accepts only committed groups.
 
-## 复跑与核验
+## Repeat and verify
 
-从仓库根目录运行，使用本机发行包和连续四个空闲端口。可以将同一份 YAML 直接交给 [S2 批量入口](S2_BATCH.md)。
+Run from the repository root using the local release and four consecutive free ports. The same YAML also works with the [S2 batch CLI](S2_BATCH.md).
 
 ```sh
 set -e
@@ -45,43 +47,63 @@ out=$(mktemp -d "$PWD/raw_data/flow-XXXXXXXX")
 "$py" tools/verify_recording.py "$out"/record_* --config "$cfg"
 ```
 
-通用核验按主索引对齐每路观测，并校验以下文件。核验通过要求输出 `passed=true` 和 `status=complete`。读取未完成的录制时只检查已提交部分，报告中会说明中断。
+The standard verifier aligns each stream with the master index and checks the following files. A successful report contains `passed=true` and `status=complete`. For an incomplete recording, the verifier checks only the committed portion and reports the interruption.
 
-| 文件 | 内容 |
+| File | Contents |
 | --- | --- |
-| `pedestrian_tracks.csv` | 世界帧、仿真时间、行人名字、世界 actor ID、姿态、是否在行车道和是否到达 |
-| `traffic_light_states.csv` | 每个采样帧按数值 actor ID 升序记录灯态。清单的 `traffic_lights.actors` 保存 OpenDRIVE ID 和预热后回读的配时。报告的 `traffic_light_changes` 统计同一盏灯在相邻采样间的状态变化，跳采时中间变化可能不可见 |
+| `pedestrian_tracks.csv` | World frame, simulation time, pedestrian name, world actor ID, pose, driving lane occupancy and arrival status. |
+| `traffic_light_states.csv` | Light states in ascending numeric actor ID order for each sampled frame. The manifest's `traffic_lights.actors` stores OpenDRIVE IDs and timings read back after warm-up. The report's `traffic_light_changes` counts state changes for the same light between consecutive samples. Subsampling can hide intermediate transitions. |
 
-## 历史基线
+## Historical baseline
 
-以下记录对应提交 `359c3d2` 的三份旧请求。历史报告中的遮挡观测由当时的 YAML 开关启用，所列配置哈希只适用于对应归档。新请求使用上面的示例，普通段与专项段的复跑结果见[本轮验收](OCCLUSION_QA.md)。
+These results cover three older requests from commit `359c3d2`. A YAML switch enabled the occlusion observations in the historical reports. The listed configuration hashes apply only to their respective archives. Use the example above for new requests. See the [updated acceptance results](OCCLUSION_QA.md) for routine and dedicated reruns.
 
-下列链接指向本机保留的原始录制和报告，未纳入 Git。[汇总 JSON](../raw_data/audits/traffic_flow_20261218/report.json) 含每一路的计数、配置 SHA-256、轨迹和故障注入结果。三段均由官方 CARLA 1.0 Linux 发行包及对应 Python wheel 完成，客户端和服务端均为 1.0，地图 Town10HD_Opt，天气 ClearNoon，种子 42，5 辆具名车和 2 辆背景车全部生成。录制和通用核验均退出 0，三份报告均为 `complete`、`passed=true`。
+The links below point to local raw recordings and reports excluded from Git. The [summary JSON](#evidence-1) includes counts by stream, configuration SHA-256, tracks and fault injection results. All three runs used the official CARLA 1.0 Linux release and matching Python wheel, with client and server both at 1.0, map Town10HD_Opt, ClearNoon weather and seed 42. All 5 named vehicles and 2 background vehicles spawned. Capture and standard verification both exited with code 0. All three reports showed `complete` and `passed=true`.
 
-| 实录及核验 | 世界帧 | 采样 | 结果 |
+| Recording and verification | World frames | Sampling | Results |
 | --- | --- | --- | --- |
-| [完整交通流](../raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/) · [逐路核验](../raw_data/audits/traffic_flow_20261218/full.verify.json) | 6822–7301 | 每步，480 组 | 六路鱼眼 2,880 张、六路实例 2,880 张、HSS 480 帧，每路 480 条共 6,240 条。丢帧、重复、乱序、错配均为 0 |
-| [仅车辆和地图灯态](../raw_data/audits/traffic_flow_20261218/vehicle_only.yaml) · [核验](../raw_data/audits/traffic_flow_20261218/vehicle_only.verify.json) | 7750–7762 | 每 3 步，5 组 | 仅前视实例和 HSS 各 5 帧，无行人。一个机位两台车，10 条遮挡观测、75 条灯态。默认红、绿、黄分别 2、10、3 秒 |
-| [仅车辆和传感器](../raw_data/audits/traffic_flow_20261218/plain.yaml) · [核验](../raw_data/audits/traffic_flow_20261218/plain.verify.json) | 8427–8439 | 每 3 步，5 组 | 前视实例和 HSS 各 5 帧，没有额外行人、灯态或射线文件 |
+| [Full traffic](#evidence-2) · [Per-stream checks](#evidence-3) | 6822–7301 | Every tick, 480 groups | 2,880 images from six fisheyes, 2,880 images from six instance cameras and 480 HSS frames. Each stream supplied 480 observations, for 6,240 total. Zero missing, duplicate, out-of-order or mismatched frames. |
+| [Vehicles and map light states only](#evidence-4) · [Verification](#evidence-5) | 7750–7762 | Every 3 ticks, 5 groups | Front instance camera and HSS only, 5 frames each, no pedestrians. One camera and two vehicles yielded 10 occlusion observations. The run recorded 75 light states. Default red, green and yellow durations were 2, 10 and 3 seconds respectively. |
+| [Vehicles and sensors only](#evidence-6) · [Verification](#evidence-7) | 8427–8439 | Every 3 ticks, 5 groups | Front instance camera and HSS each recorded 5 frames. There were no additional pedestrian, light state or ray files. |
 
-完整配置 SHA-256 为 `cadf8702813ec3e3c69caf89500999b2768cb542b9b1691035c5aa95b8b1abce`。[时钟对照](../raw_data/audits/traffic_flow_20261218/full.sync.json)覆盖 1,920 条行人轨迹、7,200 条灯态和 23,040 条机位目标记录，三段最大时差均为 0。主段的 15 盏灯按红、绿、黄分别 3、15、1 秒设置并读回。第 7102 帧有 5 盏绿转黄，第 7122 帧这 5 盏黄转红，第 7183 帧另 5 盏红转绿。控制器自主调度，共观测到 15 次单灯状态变化。
+The full configuration had SHA-256 `cadf8702813ec3e3c69caf89500999b2768cb542b9b1691035c5aa95b8b1abce`. The [clock comparison](#evidence-8) covered 1,920 pedestrian track entries, 7,200 light states and 23,040 camera-target records. The maximum offset in all three runs was 0. In the main run, all 15 lights reported the configured red, green and yellow durations of 3, 15 and 1 seconds. At frame 7102, 5 lights changed from green to yellow. At frame 7122, those 5 changed from yellow to red. At frame 7183, another 5 changed from red to green. The controller scheduled the lights autonomously, with 15 observed changes across individual lights.
 
-自车行驶 52.17 m，两辆具名移动车行驶 89.26 和 124.83 m。四名行人的世界 ID 分别为 69、71、73 和 75，轨迹连续，均过街到达，终点误差小于 0.5 m。六路鱼眼每帧均与共机位实例图重投影，边界误差中位数均为 0.955 px。[运动、对齐与过街报告](../raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/occlusion_acceptance.json)
+The ego vehicle traveled 52.17 m, and the two named moving vehicles traveled 89.26 and 124.83 m. All four pedestrians, with world IDs 69, 71, 73 and 75, had continuous tracks and finished their crossings within 0.5 m of their destinations. Each of the six fisheyes supported reprojection from its co-located instance image on every frame. The median boundary error was 0.955 px for each camera. [Motion, alignment and crossing report](#evidence-9)
 
-### 遮挡与首帧
+### Occlusion and the first visible frame
 
-关联系统给八个具名目标全部绑定了实例码。[逐机位报告](../raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/reappearance.json)中有三次完整再现，涉及同一名行人和一辆车。三次均在首个几何确认帧找到遮挡前的原码，错码与漏画均为 0。有限的物理采样点可能晚于轮廓边缘露出。
+The association procedure bound instance codes to all eight named targets. The [per-camera report](#evidence-10) contains three complete reappearances involving one pedestrian and one vehicle. In every case, the first geometrically confirmed frame contained the pre-occlusion code, with zero incorrect codes or missing renders. A silhouette can become visible before the finite set of physical samples detects the target.
 
-| 目标与机位 | 世界 ID / 实例码 | 连续全遮挡帧 | 轮廓首帧 | 几何首帧 | 几何首帧同码命中像素 | HSS 框内点 |
+| Target and camera | World ID / instance code | Consecutive fully occluded frames | First silhouette frame | First geometric confirmation | Matching ray-hit pixels at confirmation | HSS points inside box |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| return_02 正前 | 75 / 2241 | 52 | 7013 | 7015 | 5 | 0 |
-| return_02 左前 | 75 / 2241 | 92 | 7039 | 7039 | 8 | 78 |
-| parked_target 左前 | 53 / 1931 | 62 | 7040 | 7045 | 2 | 412 |
+| return_02 front | 75 / 2241 | 52 | 7013 | 7015 | 5 | 0 |
+| return_02 front-left | 75 / 2241 | 92 | 7039 | 7039 | 8 | 78 |
+| parked_target front-left | 53 / 1931 | 62 | 7040 | 7045 | 2 | 412 |
 
-第 7015 帧 HSS 文件含 80,935 个点，行人框内为零。检查雷达原点到该行人包围盒中心和八角的线段，均与前方车辆包围盒相交。包围盒只提供粗略的几何解释。第 7038 帧行人框内再次测得 9 个点。同步判据是点云文件、帧号、位姿与时钟完整一致，单个目标回波单独报告。[逐帧点云复核](../raw_data/audits/traffic_flow_20261218/lidar_7015.json)
+The HSS file for frame 7015 contained 80,935 points, with zero inside the pedestrian box. Segments from the LiDAR origin to the center and eight corners of that box all intersected a vehicle box in front. Bounding boxes provide only an approximate geometric explanation. Frame 7038 again contained 9 points inside the pedestrian box. Synchronization requires complete and consistent point cloud files, frame IDs, poses and timestamps. Returns for each target are reported separately. [Frame-by-frame point cloud review](#evidence-11)
 
-### 错误对照与兼容性
+### Negative controls and compatibility
 
-- 在[实录副本](../raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/negative_controls.json)交换第 7045 帧车辆码 1931 与 1708、第 7015 帧行人码 2241 与 2227，并独立核对第 7045 帧 HSS 偏移 50 ms。三处均检出，原件哈希一致。
-- [短段副本](../raw_data/audits/traffic_flow_20261218/flow_negative.json)在第 7753 帧分别错移灯态时钟 50 ms、把射线横坐标改为 −1，两次都拒绝该帧，最后通过的帧为 7750。
-- [349 项单测](../raw_data/audits/traffic_flow_20261218/unit-final.log)通过。原 A/B 和两套三路线批次生成的七份配置逐字节不变，继续使用各自原有的 CLI 探针。原 [480 帧 CLI 实录](../raw_data/audits/traffic_flow_20261218/prior-ab-final.json)通过，历史串行和并行各 100 项的离线核验 JSON 与本轮修改前一致。此次实录限于西向主段和两段短对照。
+- In [recording copies](#evidence-12), we swapped vehicle codes 1931 and 1708 at frame 7045 and pedestrian codes 2241 and 2227 at frame 7015. We separately shifted the HSS timestamp at frame 7045 by 50 ms. The checks detected all three changes. Original file hashes remained intact.
+- In separate [short-run copies](#evidence-13), we shifted the light state timestamp by 50 ms and changed a ray's horizontal coordinate to −1 at frame 7753. Both tests rejected that frame. The last verified frame was 7750.
+- [349 unit tests](#evidence-14) passed. The seven configuration files generated by the original A/B and two three-route batch workflows remained byte-identical, and those workflows retained their existing CLI probes. The original [480-frame CLI recording](#evidence-15) passed. Offline verification JSON for the historical serial and parallel batches of 100 jobs each matched the reports from before this change. New live captures covered only the westbound main run and two short controls.
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>summary JSON — `raw_data/audits/traffic_flow_20261218/report.json`
+- <a name="evidence-2"></a>Full traffic — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/`
+- <a name="evidence-3"></a>Per-stream checks — `raw_data/audits/traffic_flow_20261218/full.verify.json`
+- <a name="evidence-4"></a>Vehicles and map light states only — `raw_data/audits/traffic_flow_20261218/vehicle_only.yaml`
+- <a name="evidence-5"></a>Verification — `raw_data/audits/traffic_flow_20261218/vehicle_only.verify.json`
+- <a name="evidence-6"></a>Vehicles and sensors only — `raw_data/audits/traffic_flow_20261218/plain.yaml`
+- <a name="evidence-7"></a>Verification — `raw_data/audits/traffic_flow_20261218/plain.verify.json`
+- <a name="evidence-8"></a>clock comparison — `raw_data/audits/traffic_flow_20261218/full.sync.json`
+- <a name="evidence-9"></a>Motion, alignment and crossing report — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/occlusion_acceptance.json`
+- <a name="evidence-10"></a>per-camera report — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/reappearance.json`
+- <a name="evidence-11"></a>Frame-by-frame point cloud review — `raw_data/audits/traffic_flow_20261218/lidar_7015.json`
+- <a name="evidence-12"></a>recording copies — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/negative_controls.json`
+- <a name="evidence-13"></a>short-run copies — `raw_data/audits/traffic_flow_20261218/flow_negative.json`
+- <a name="evidence-14"></a>349 unit tests — `raw_data/audits/traffic_flow_20261218/unit-final.log`
+- <a name="evidence-15"></a>480-frame CLI recording — `raw_data/audits/traffic_flow_20261218/prior-ab-final.json`

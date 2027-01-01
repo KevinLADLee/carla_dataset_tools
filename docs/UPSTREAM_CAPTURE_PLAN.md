@@ -1,76 +1,78 @@
-# CARLA 1.0 原始数据采集开发计划
+# CARLA 1.0 raw data capture plan
 
-2026-11-30。目标是让一份可移交的 YAML 经由 CARLA Python API 生成可核验的原始数据，并将同一条录制链路扩展到长时、批量作业。首个里程碑采用《单智能体采集开发任务书.md》和随附的 `capture.yaml`。任务书引用的基线为 `dev@633fa9a`，当前进度以本页的实测记录为准。[已验收的迁移基线](../TODO.md)
+[Chinese version](UPSTREAM_CAPTURE_PLAN_CN.md)
 
-## 离线采集与仿真时钟
+The goal on 2026-11-30 was to turn a portable YAML request into verifiable raw data using the CARLA Python API and extend the same recorder to long runs and batches. The first milestone used the external single-agent capture brief and its accompanying `capture.yaml`. The brief starts from `dev@633fa9a`. The measurements on this page track subsequent progress. [Verified migration baseline](../TODO.md)
 
-数据集按仿真时间采样。一个客户端驱动固定步长世界，默认每个 tick 渲染并保存一组观测，等这一组写完再推进。容量规划统计墙钟耗时、存储和吞吐；验收依据是请求的图像、物理量、标定和同帧时钟。正式采集优先选择在目标硬件上通过验收的高质量模型，运行时间由场景和传感器组合决定。色彩、曝光、镜头畸变和点云角分辨率是实验参数，随数据保存。事件传感器保留事件自身的时间与语义。[逐传感器验收](SENSOR_ACCEPTANCE.md)
+## Offline dataset generation and the simulation clock
 
-## 现状与缺口
+The dataset samples simulation time. One client drives a fixed-step world. By default each tick renders and saves one group of observations, and the client waits for all writes to finish before advancing. Capacity planning measures wall time, storage and throughput. Acceptance checks the requested images, physical quantities, calibration and frame timing. For production capture, prefer high-quality models that passed on the target hardware. Runtime depends on the scene and sensor mix. Save color, exposure, lens distortion and point cloud angular resolution with the data as experiment parameters. Retain each event sensor's native timestamps and semantics. [Per-sensor criteria](SENSOR_ACCEPTANCE.md)
 
-- **Town12 雨夜样例已实跑。** 附件与仓内样例的 SHA-256 均为 `4fdc4d64bb3a22a7bcfaa7a429ea13ece7eb58a9ed2486aa95707d27f5f94c6a`。通过 `--config` 生成 1 辆主车和 5 辆背景车，保存并解码连续 200 组 RGB 和旋转 LiDAR。初次加载 Town12 遇到 10 秒 RPC 时限，运行留有失败记录。地图加载和重载时限调整到 120 秒后，同一配置复跑通过。[仓内样例](../config/examples/capture.yaml)
-- **T1/T2 已接入正常入口。** 文件配置逐字节归档，显式地图可独立复跑。离线拒绝未知字段、同车重名和不满足逐组采集的采样周期。运行记录区分成功、部分完成和失败，记录每路数量和最后完整帧。[配置校验](../config/config_manager.py) · [结果契约](../recorder/session.py) · [模块与扩展](ARCHITECTURE.md)
-- **每种传感器单独验收。** 相机组负责 7 类，点云、导航与通信组负责 8 类，集成组维护同一份录制目录的逐帧复核；其余 13 个运行时蓝图均有独立接入条件。新增写入器必须带上对应的解码验证、受控场景和反例。本轮已跑四组短录制、Town12 样例和一组物理参考，详细结果与后续场景见验收表。[传感器总表与复跑命令](SENSOR_ACCEPTANCE.md)
-- 动态光流、DVS 亮度切换、带已知运动目标的雷达已完成受控实录。[结果与离线复核](CONTROLLED_MOTION.md)
-- 独立色板、5 m 和 15 m 深度平面、双车遮挡再现和 V2X 超距均已有实录。实例验收使用独立渲染配置，V2X 在同一位置改变阈值做了对照。[结果与适用条件](CONTROLLED_TARGETS.md)
-- **S1 已接入正式录制器。** 使用有界队列和分段索引，支持读取异常退出前的已提交段。[长时验收](S1_CAPTURE.md) · [流式读取](RECORDING_READER.md)
-- **T3 与 T4 的自动化验收已完成。** [项目技能](../.agents/skills/carla-dataset-capture/SKILL.md) 和命令行工具已覆盖生成、修改、运行、复跑与逐帧核验。A3 由独立子代理从终端执行，保留真人交接复核项。[A1–A6 操作证据与边界](CAPTURE_HANDOFF.md)
+## Progress and remaining gaps
 
-## 当前优先级
+- **Town12 rainy night example.** At capture time, the supplied file and the repository example shared SHA-256 `4fdc4d64bb3a22a7bcfaa7a429ea13ece7eb58a9ed2486aa95707d27f5f94c6a`. The [current example](../config/examples/capture.yaml) has the same settings but a different digest because its comments were translated. Use the archived `capture.yaml` to verify the original run. The `--config` run spawned 1 ego vehicle and 5 background vehicles and saved and decoded 200 consecutive RGB and rotating LiDAR groups. The first Town12 load hit the 10-second RPC timeout. We retained that failure record. Increasing the map load and reload timeout to 120 seconds let the same configuration pass.
+- **T1 and T2 use the standard entry point.** The recorder archives configuration files byte for byte. Explicit maps allow independent reruns. Offline validation rejects unknown fields, duplicate names on the same vehicle and sampling periods that cannot supply every group. The run record distinguishes complete, partial and failed runs and reports per-stream counts and the last complete frame. [Configuration validation](../config/config_manager.py) · [Result contract](../recorder/session.py) · [Modules and extensions](ARCHITECTURE.md)
+- **Independent acceptance per sensor.** The camera group covers 7 types and the point cloud, navigation and communications group covers 8. Integration checks examine every frame of the same recording directory. Each of the remaining 13 runtime blueprints has its own integration criteria. New writers require a decoder check, a controlled scene and negative controls. This round covered four short captures, the Town12 example and a physical reference. See the [sensor matrix and rerun commands](SENSOR_ACCEPTANCE.md) for results and follow-up scenarios.
+- Controlled captures covered moving optical flow, DVS brightness transitions and radar with a target of known motion. [Results and offline checks](CONTROLLED_MOTION.md)
+- Further captures covered an independent palette, depth planes at 5 m and 15 m, two vehicles reappearing after occlusion and V2X beyond its range. The instance test used a dedicated render configuration. The V2X control changed the range threshold at fixed positions. [Results and applicability](CONTROLLED_TARGETS.md)
+- **S1 uses the production recorder.** Bounded queues and segmented indices allow readers to recover segments committed before an abnormal exit. [Long-run acceptance](S1_CAPTURE.md) · [Streaming reader](RECORDING_READER.md)
+- **Automated T3 and T4 acceptance is complete.** The [project skill](../.agents/skills/carla-dataset-capture/SKILL.md) and CLI tools cover generation, editing, execution, reruns and per-frame verification. An independent agent ran A3 from a terminal. A human handoff check remains open. [A1–A6 evidence and limits](CAPTURE_HANDOFF.md)
 
-先补齐会阻断录制、漏采、让结果无法核验或让任务无法复跑的功能。S2 的[单实例队列](S2_BATCH.md)和[双实例并行采集](S2_PARALLEL.md)均已通过短作业验收。扩大单段时长或并发前，需针对六路鱼眼与 HSS 重新测量持续吞吐、磁盘、内存和显存。实机客户端内存缓慢增长与故障时的 TM 连接等待继续单独记录。
+## Current priorities
 
-## 官方能力与项目分工
+Address issues that block recording, drop data, prevent verification or make a job impossible to repeat. The S2 [single-server queue](S2_BATCH.md) and [dual-server parallel capture](S2_PARALLEL.md) passed short-job acceptance. Before increasing run length or concurrency, remeasure sustained throughput, disk, RAM and GPU memory for six fisheyes and HSS. Track slow client memory growth and Traffic Manager connection delays during outages separately.
 
-| 能力 | 复用方式 | 项目负责的接口 |
+## CARLA features and project responsibilities
+
+| Capability | Existing CARLA support | Project interface and responsibilities |
 | --- | --- | --- |
-| **操作采集工具的助手** | 首个客户端采用 Codex。临时通过 stdio 启动本机发行包的 `Util/AgenticTools/bin/carla-agentic-tools.js`，完成握手，报告 `carla-agentic-tools 0.6.0`；实际调用 `list_skills` 和 `read_skill` 找到并读回 `run-carla-ue58-server`。服务也公布了 `check_prerequisites`。开发机注册与任务 YAML 独立管理。 | 一个项目 Skill 负责意图、配置映射、正式 CLI 和结果解释。执行时先检查并复用可用的专用服务，需要时按官方技能启动。录制器接手后独占该世界的 tick、场景和采集传感器；官方单传感器示例可独立诊断。 |
-| **驾驶自车、背景车** | 首轮沿用已实测的 Traffic Manager。指定路线需要客户端驾驶时，优先使用随包 `PythonAPI/carla/agents`。在当前 venv 加入该发行包的 `PythonAPI/carla` 后，已验证能从发行包导入 `BasicAgent`、`BehaviorAgent`、`ConstantVelocityAgent` 和 `GlobalRoutePlanner`。 | 当前路线逻辑仍引用仓内 `recorder/agents`。后续用一条已知路线对照后切换依赖，沿用官方路线规划与 `run_step()`。同一主车每步只接受一个控制源，记录来源及实际施加的控制；TM 继续管理背景车。导入检查与路线实驾分别验收。 |
-| **高级场景和外部驾驶栈** | 发行包已有 ScenarioRunner、Leaderboard 的配套技能，以及 Alpamayo、Autoware 示例。后两者各有运行环境和时钟约定。 | 有相应用例时优先接官方方案。接入前定清由谁持有 tick、生成车辆和挂载传感器。首轮 200 帧使用现有 RGB、旋转 LiDAR 和 TM 即可验收。 |
+| **Assistant operating the capture tools** | Codex was the first client. Starting the local release's `Util/AgenticTools/bin/carla-agentic-tools.js` temporarily over stdio completed the handshake and reported `carla-agentic-tools 0.6.0`. Calls to `list_skills` and `read_skill` located and retrieved `run-carla-ue58-server`. The server also advertised `check_prerequisites`. Manage workstation registration independently of the request YAML. | One project skill interprets intent, maps settings to the production CLI and explains results. Check for a suitable dedicated server and reuse it where available. Follow the official skill to launch one when needed. Once the recorder takes over, it owns world ticks, scene setup and capture sensors exclusively. Run official single-sensor examples separately for diagnosis. |
+| **Ego and background vehicle control** | The first iteration used the tested Traffic Manager. Prefer the bundled `PythonAPI/carla/agents` for routes requiring client control. Adding the release's `PythonAPI/carla` to the virtual environment made `BasicAgent`, `BehaviorAgent`, `ConstantVelocityAgent` and `GlobalRoutePlanner` importable from the release. | At this planning stage, route logic referenced the repository's `recorder/agents`. Compare a known route before switching to the official planner and `run_step()`. Each ego vehicle accepts one control source per tick. Record the source and applied control. Traffic Manager continues to drive background vehicles. Test imports separately from live route driving. |
+| **Advanced scenarios and external driving stacks** | The release includes skills for ScenarioRunner and Leaderboard, plus Alpamayo and Autoware examples. The latter two each have their own runtime and clock conventions. | Prefer the official integration when a use case requires it. Decide who advances the world, spawns vehicles and attaches sensors before integration. The existing RGB, rotating LiDAR and Traffic Manager paths suffice for the first 200-frame run. |
 
-官方 MCP 提供技能发现、步骤和先决条件检查。采集数据由录制器通过 Python API 获取。查阅依据：[CARLA 1.0 发行说明](https://carla.org/2026/11/17/release-1.0/) · [官方技能与 MCP](https://carla-ue5.readthedocs.io/en/latest/agent_skills/) · [Traffic Agents](https://carla-ue5.readthedocs.io/en/latest/core_agents/) · [同步时钟](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/) · [仓内自车控制入口](../recorder/vehicle.py)
+The official MCP server provides skill discovery, procedures and prerequisite checks. The recorder collects data through the Python API. See the [CARLA 1.0 release notes](https://carla.org/2026/11/17/release-1.0/), [official skills and MCP](https://carla-ue5.readthedocs.io/en/latest/agent_skills/), [Traffic Agents](https://carla-ue5.readthedocs.io/en/latest/core_agents/), [synchronous clock](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/) and [ego control entry point](../recorder/vehicle.py).
 
-## 首个里程碑与交接
+## First milestone and handoff
 
-样例使用 Town12、`HardRainNight`、1 辆主车及 5 辆背景车。前视 `rgb_front` 为 800 × 600、90°；车顶 `lidar_roof` 为 32 线、50 m、320000 点/秒的配置值。两路均每 0.05 秒采样。10 秒仿真时间对应 200 个世界步，`frame_step=1` 时应得到 200 个完整组。初始化和车辆稳定用的 tick 单计；首末样本时间戳相差 199 个间隔，即 9.95 秒。每帧点数以 PLY 和索引实测为准。
+The example uses Town12, `HardRainNight`, 1 ego vehicle and 5 background vehicles. Front camera `rgb_front` has an 800 × 600 image and 90° field of view. Roof LiDAR `lidar_roof` is configured for 32 channels, 50 m and 320000 points per second. Both sample every 0.05 s. Ten simulated seconds equal 200 world ticks. With `frame_step=1`, expect 200 complete groups. Count initialization and vehicle stabilization ticks separately. The first and last timestamps span 199 intervals, or 9.95 seconds. Use the PLY files and index for actual per-frame point counts.
 
-| 工单 | 负责人及依赖 | 交付和完成证据 |
+| Task | Owner and dependencies | Deliverable and evidence of completion |
 | --- | --- | --- |
-| T1　配置与预检 | 配置维护者，先行 | 将样例原样纳入 `config/examples/capture.yaml`，从 `simple` 提取可复用的字段说明。区分用户明示值、时长换算和模板默认值。离线检查结构、未知字段、同主车重名和采样周期；错误指向 YAML 路径。在线检查 wheel/服务版本、地图、天气、蓝图属性，在加载目标地图后核对出生点，再生成采集演员。 |
-| T2　录制结果契约 | 录制器维护者，依赖 T1 | 在现有 `--config` 入口读取一次原始字节、计算哈希、据此解析并归档。复用独立运行目录，提前建立运行记录，使预检失败也有诊断。扩展 `dataset_info.json` 记录运行 ID、工具提交、客户端/服务端版本、配置哈希、状态、请求/实得车数、逐路观测数、完整组数、最后完整帧和失败原因。成功返回 0；未达到请求目标返回非零并保留已有文件。 |
-| T3　一个项目 Skill | 助手集成维护者，T1 后与 T2 并行，联调依赖 T2 | 交付 `.agents/skills/carla-dataset-capture/SKILL.md`。覆盖只生成、执行、局部修改和复跑。只生成时仅写文件并离线校验；执行时调用官方环境准备流程，再调用录制 CLI。四种操作各保留一份交接记录，列出所用 YAML、命令、结果和数据位置。 |
-| T4　独立验收 | 测试者或另一位同事，依赖 T2、T3 | 在干净会话逐项执行 A1–A6，保留配置哈希、提交号、命令、退出码、索引和数据目录。首轮人工复跑可完全脱离助手。任务书的 4–6 个工作日估算只覆盖 T1–T4，前提为专用 1.0 服务和现有 RGB/LiDAR 链路可用。 |
+| T1 · Configuration and preflight | Configuration maintainer, first | Add the example unchanged at `config/examples/capture.yaml`. Reuse field descriptions from `simple`. Distinguish user settings, duration conversions and template defaults. Offline, check structure, unknown fields, duplicate names on one vehicle and sampling periods. Point errors to YAML paths. Online, verify wheel and server versions, map, weather and blueprint attributes. Validate spawn points after loading the target map and before creating capture actors. |
+| T2 · Recording result contract | Recorder maintainer, after T1 | Read the original bytes once through `--config`. Hash, parse and archive the same bytes. Keep separate run directories and initialize run records early enough to diagnose preflight failures. Extend `dataset_info.json` with run ID, tool revision, client and server versions, configuration hash, status, requested and actual vehicle counts, per-stream observations, complete groups, last complete frame and failure reason. Return 0 on success. If the request falls short, return a nonzero code and preserve existing files. |
+| T3 · Project skill | Assistant integration maintainer, alongside T2 after T1. Integration requires T2. | Deliver `.agents/skills/carla-dataset-capture/SKILL.md` for generation only, execution, partial edits and reruns. Generation writes and validates the file offline. Execution follows the official environment checks before invoking the recorder CLI. Retain a handoff record for each operation with its YAML, command, outcome and data location. |
+| T4 · Independent acceptance | Tester or colleague, after T2 and T3 | Run A1–A6 in a fresh session. Retain configuration hashes, revision, commands, exit codes, indices and data directories. The manual rerun can proceed without an assistant. The brief's estimate of 4–6 working days covers only T1–T4 and assumes a dedicated 1.0 server and working RGB and LiDAR pipelines. |
 
-从仓库根目录运行以下命令，将 `--port` 指向专用服务。录制结束后，把实际输出目录传给离线验收器。
+Run the commands from the repository root with `--port` set to the dedicated server's RPC port. Pass the actual recording directory to the offline verifier after capture.
 
 ```sh
 .venv/bin/python tools/config_validate.py config/examples/capture.yaml
 .venv/bin/python data_recorder.py --config config/examples/capture.yaml --port 2000
 ```
 
-| 首轮验收 | 判定方法 |
+| First-round check | Pass criteria |
 | --- | --- |
-| A1　只生成 | 无运行中服务时，助手交付静态校验通过的自包含 YAML、配置摘要和复跑命令。检查没有启动服务或写入录制数据。 |
-| A2　助手执行 | 读取 A1 的 YAML；从生成响应核对 1 辆主车和 5 辆背景车。两路各 200 个**不同**帧号，交集为连续的 200 帧；每帧时间、位姿和索引一致，400 个观测文件逐个可打开。车辆碰撞导致数量不足时，有限次补生或报告未达标。 |
-| A3　人工复跑 | 同事用相同 YAML 和 CLI 获取独立运行目录。对照输入和归档的 SHA-256、实际地图、天气、传感器参数、完整组数。跨会话绝对帧号和像素可以变化。 |
-| A4　只改时长 | 10 秒改成 5 秒，解析后唯一差异为 `recording.frame_total: 200 → 100`。实测 100 组，原归档可核查。 |
-| A5　错误输入 | 分别注入字段拼写错误、同车重名和服务端缺图。前两项离线报字段路径，缺图在线报地图名；三项均以失败结束，采集传感器生成数为零。 |
-| A6　运行中断 | 注入一路持续超时，首次非零退出，报告传感器、最后完整帧和部分数据路径。重试输出到新目录，配置哈希相同，旧目录可读；专用服务恢复或可受控重启。 |
+| A1 · Generate only | With no running server, the assistant delivers a self-contained YAML that passes static validation, a configuration summary and a rerun command. Verify that it started no server and wrote no recording data. |
+| A2 · Assistant execution | Read the A1 file. Confirm 1 ego vehicle and 5 background vehicles in the spawn responses. Both streams must contain 200 **distinct** frame IDs with a shared sequence of 200 consecutive frames. Times, poses and indices must agree on each frame and all 400 observation files must open. If collisions prevent the requested spawn count, retry a bounded number of times or report the shortfall. |
+| A3 · Manual rerun | A colleague uses the same YAML and CLI in a separate run directory. Compare the input and archived SHA-256, actual map, weather, sensor parameters and complete group counts. Absolute frame IDs and pixels may vary between sessions. |
+| A4 · Duration only | Change 10 seconds to 5 seconds. The only parsed change must be `recording.frame_total: 200 → 100`. Verify 100 groups and confirm the original archive remains available. |
+| A5 · Invalid input | Inject a misspelled field, a duplicate name on one vehicle and a missing server map separately. The first two errors must report field paths offline. The third must name the missing map online. Each case must fail with zero capture sensors spawned. |
+| A6 · Interruption | Force a persistent timeout on one stream. The first attempt must exit nonzero and report the sensor, last complete frame and partial data path. Retry in a new directory with the same configuration hash. The old directory must remain readable. The dedicated server must recover or support a controlled restart. |
 
-## S1 单实例长时采集与解析
+## S1 long single-server runs and decoding
 
-本阶段直接使用 T2 的 Python API 录制入口。以下为单实例验收目标，负载及测试边界见 [S1 单实例长时采集验收](S1_CAPTURE.md)。
+This phase uses the T2 Python API recording entry point directly. The following targets apply to one instance. See the [S1 long-run acceptance report](S1_CAPTURE.md) for workload and test boundaries.
 
-1. **分段写入和恢复。** 保留原始观测格式，按段持久化索引和完成标记。只有应到的观测、位姿和索引都写完，帧组才算完整。区分高频、低频和事件流，记录观测自身时间与仿真帧；按采样计划判断缺帧。给队列设上限，对慢盘施加背压或明确失败。任务遭遇进程强停、盘满或服务断开时，解析器可读取已提交段，尾段标为不完整。
-2. **提供读取原始数据的 Python 接口。** 按运行、车辆、传感器、绝对帧或时间窗读取数据。交付可离线读取的配置、地图与版本、传感器标定、世界及车体位姿、控制和物体 ID。按需增加路线指令和交通灯状态。用一段含转弯或停车的 30 秒数据验证轨迹与同帧 RGB/LiDAR 对齐；人工移走一个观测，读取器应定位到具体帧和传感器。
-3. **量化稳定性。** 在申报的地图、硬件和传感器配置上，以 20 Hz、单实例连续采集 1 小时仿真时间作为首个压力用例。成功目标为 72000 个完整帧组、重复组和静默丢组均为零。记录耗用墙钟时间、每仿真小时磁盘占用、队列高水位、峰值内存/显存和写入耗时 P95；核对内存随分段趋稳。实测后给出该设备可持续运行的配置与容量。
+1. **Segment writes and recovery.** Keep the raw observation formats. Persist indices and completion markers by segment. A group becomes complete only after every expected observation, pose and index has been written. Distinguish high-rate, low-rate and event streams. Record native observation times and simulation frames. Detect missing frames against the sampling plan. Bound queues and apply backpressure or fail explicitly when storage is slow. After process termination, disk exhaustion or server loss, the reader must expose committed segments and mark the unfinished tail incomplete.
+2. **Python reader for raw data.** Support selection by run, vehicle, sensor, absolute frame or time window. Provide offline access to configuration, map and version, calibration, world and vehicle poses, controls and object IDs. Add route commands and traffic light states as needed. Use a 30-second turn or stop sequence to check trajectories and same-frame RGB and LiDAR alignment. Remove an observation and require the reader to identify the exact frame and sensor.
+3. **Quantify stability.** On the declared map, hardware and sensor configuration, start with a single instance running continuously at 20 Hz for 1 simulated hour. Target 72000 complete groups with zero duplicates or silent losses. Record wall time, disk usage per simulated hour, peak queue depth, peak RAM and GPU memory, and P95 write latency. Check that memory stabilizes across segments. Report sustainable settings and capacity for the measured hardware.
 
-## S2 批量作业与容量
+## S2 batch jobs and capacity
 
-依赖 S1。作业清单引用采集 YAML 和哈希，调度器调用同一录制入口。作业 ID 区分用户有意安排的重复实验，尝试 ID 区分故障重试。持久化运行状态、进度心跳和结果路径。配置错误直接报告，临时服务或 I/O 故障按有限次数重试；调度器恢复时先核对已发布结果和仍在运行的实例。
+S2 depends on S1. The job manifest references capture YAML files and hashes. The scheduler invokes the same recording entry point. Job IDs distinguish intentional repeats, while attempt IDs distinguish retries. Persist run state, progress heartbeats and result paths. Report configuration errors directly and bound retries for temporary service or I/O failures. On recovery, reconcile published results and running instances first.
 
-一个 CARLA 世界只有一个时钟驱动者。多实例使用独立进程、输出目录、RPC/流端口和 TM 端口。多实例和本地自管服务使用 RPC 端口加 3 作为 TM 端口，单实例外部服务默认使用 8000。背景车和 TM 已统一使用 `recording.seed`，默认 42，实际值写入 `dataset_info.json` 的 `traffic_seed`。行人保留独立种子。根据 S1 实测磁盘用量进行作业准入，剩余空间不足时保留检查点、暂停领取新作业。按 GPU 和磁盘容量逐级增加并发。[当前服务与 TM 初始化](../data_recorder.py) · [官方 Traffic Manager](https://carla-ue5.readthedocs.io/en/latest/core_traffic_manager/)
+Each CARLA world has exactly one clock driver. Separate processes, output directories, RPC and streaming ports and Traffic Manager ports by instance. Parallel instances and locally managed servers use the RPC port plus 3 for Traffic Manager. A single external server defaults to 8000. Background vehicles and Traffic Manager share `recording.seed`, defaulting to 42. The effective value appears as `traffic_seed` in `dataset_info.json`. Pedestrians retain an independent seed. Base job admission on measured S1 disk consumption. When space runs low, preserve checkpoints and pause new dispatches. Increase concurrency gradually within GPU and disk capacity. [Server and Traffic Manager setup](../data_recorder.py) · [Official Traffic Manager guide](https://carla-ue5.readthedocs.io/en/latest/core_traffic_manager/)
 
-2026-12-16，Town01_Opt 与 Town02_Opt 交叉 ClearNoon 和 HardRainNight 各 25 项。100 项首次通过 99%，自动重试后通过 100%。强制重启调度器后接回原录制，终态重跑未增加尝试。全部 1,000 个正式帧组、2,000 条观测通过逐帧核验，折合每墙钟小时 3,415.65 组和每仿真小时 14.15 GB。[实测条件、重试规则与结果](S2_BATCH.md)
+On 2026-12-16, Town01_Opt and Town02_Opt each ran ClearNoon and HardRainNight with 25 jobs per combination. Of 100 jobs, 99% passed initially and 100% passed after automatic retry. A forced scheduler restart recovered the original recording. Replaying the terminal state added no attempts. All 1,000 published groups and 2,000 observations passed per-frame checks, equivalent to 3,415.65 groups per wall-clock hour and 14.15 GB per simulated hour. [Conditions, retry policy and results](S2_BATCH.md)
 
-2026-12-18，按相同 100 项请求补跑单实例对照，再做双实例并行实录。完整任务吞吐从 342.28 提高到 575.44 项/小时，已计入一次服务故障和一次调度器强制重启。峰值显存从 13.22 增至 22.22 GiB。逐帧检查未发现串帧、漏采或重复发布，跨实例交换图像、点云的负例均在出错帧被检出。[实机容量与复跑](S2_PARALLEL.md)
+On 2026-12-18, a single-instance control repeated the same 100 requests before a dual-instance run. End-to-end throughput rose from 342.28 to 575.44 jobs per hour, including one server outage and one forced scheduler restart. Peak GPU memory rose from 13.22 to 22.22 GiB. Frame checks found no cross-instance contamination, missed captures or duplicate publications. Both image and point cloud swaps between instances were detected on the affected frame. [Measured capacity and rerun instructions](S2_PARALLEL.md)

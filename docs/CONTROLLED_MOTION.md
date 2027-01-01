@@ -1,43 +1,45 @@
-# 匿名主体与动态传感器实录验收
+# Live acceptance tests for unnamed actors and sensor motion
 
-用 CARLA 1.0 配套客户端与服务端，以同步固定步长录制。保存生效配置、世界帧、仿真时间、独立参考及逐帧测量。下列标准在本轮采集前确定。
+[Chinese version](CONTROLLED_MOTION_CN.md)
 
-| 项目 | 通过条件 |
+Record with matching CARLA 1.0 client and server versions in synchronous mode at a fixed time step. Save the effective configuration, world frame IDs, simulation times, independent references and per-frame measurements. We set the following criteria before capture.
+
+| Test | Pass criteria |
 | --- | --- |
-| 默认配置清单 | 用正常录制入口保持 `default` 的主体、传感器、地图和采样配置，将录制缩为三帧。仅以运行目录和 `dataset_info.json` 为入口，通过登记的主体、传感器及索引找到 6 个不同主体、7 路不同观测流。连续三帧共解码 21 条观测，逐路验证类型、载荷、位姿、同帧关联与时间戳（≤1 µs）。同名传感器不能覆盖其他主体。 |
-| 动态光流 | 固定高对比纹理参照，保留静止段和两个方向的单轴相对运动。静止内部 ROI 的中位位移模 <0.5 px。横向、纵向各用至少 12 个非遮挡内部 RGB 特征，参考位移 5–20 px。逐帧比较原始光流与 RGB 对应点位移，运动帧中位向量误差 <2 px；交换分量、翻转方向的负例必须失败。 |
-| DVS 明暗切换 | 固定机位、曝光和阈值，关闭正负阈值噪声。在同一 ROI 内重复三次暗→亮→暗。独立 RGB 验证刺激方向，每次亮窗须有 ON 事件，每次暗窗须有 OFF 事件。保留事件原生像素、纳秒时间、极性，以及每个静止帧的回调状态。逐个报告六次刺激的两种极性计数，反转极性必须使判定失败。 |
-| 运动目标雷达 | 固定雷达，保留车辆身份、实际速度和位姿。车辆分别沿视线接近、远离，各段至少一个可确认属于靶车的回波，逐帧报告靶回波数和实测、参考径向速度。按 CARLA 1.0 原生速度符号与每个回波的视线方向比较，靶回波速度投影误差 ≤0.25 m/s，翻转速度符号必须失败。 |
+| Default profile manifest | Use the standard recorder with the actors, sensors, map and sampling settings in `default`. Shorten the run to three frames. Starting only from the run directory and `dataset_info.json`, use the registered actors, sensors and indices to locate 6 distinct actors and 7 observation streams. Decode 21 observations across three consecutive frames. For every stream, verify type, payload, pose, frame association and timestamp alignment (≤1 µs). Sensors that share a name across actors must never overwrite each other. |
+| Optical flow in motion | Fix a high-contrast textured reference. Include a stationary segment and separate single-axis motions along both axes. In the stationary interior ROI, median displacement magnitude must be <0.5 px. Use at least 12 unoccluded interior RGB features for each horizontal and vertical test with reference displacements of 5–20 px. Compare raw flow to displacement of matched RGB features in each frame. Require median vector error <2 px in moving frames. Swapping components or reversing direction must fail. |
+| DVS light transitions | Fix camera pose, exposure and thresholds. Disable positive and negative threshold noise. Repeat dark → bright → dark three times in the same ROI. Verify the direction of each stimulus with independent RGB images. Require ON events in each brightening window and OFF events in each darkening window. Retain native pixel coordinates, nanosecond event times, polarities and callback status for each stationary frame. Report both polarity counts for all six transitions. Reversing polarity must fail. |
+| Moving radar target | Fix the radar and retain the vehicle's identity, actual velocity and pose. Drive toward and away from the radar along the line of sight. Require at least one confirmed target return in each segment. Report target return counts and measured and reference radial velocities per frame. Compare each return against the velocity projection along its own line of sight using the native CARLA 1.0 sign convention. Require an error ≤0.25 m/s for every target return. Reversing the velocity sign must fail. |
 
-光流、DVS 和雷达的原始格式、坐标与独立对照方法见[相机验收](SENSOR_CAMERAS.md)和[雷达验收](SENSOR_LIDAR_NAV_V2X.md)。
+See the [camera checks](SENSOR_CAMERAS.md) and [radar checks](SENSOR_LIDAR_NAV_V2X.md) for raw formats, coordinate conventions and independent reference methods for optical flow, DVS and radar.
 
-## 2026-12-05 实录结果
+## Live results from 2026-12-05
 
-本次使用 CARLA 1.0 服务端和配套 Python wheel。每项实录均从本地原始文件离线复算。下列链接相对于本机仓库，原始数据由 Git 忽略。
+We used a CARLA 1.0 server and its matching Python wheel. We recomputed each result offline from local raw files. The following links are relative to the local repository. Git ignores raw recordings.
 
-| 实录 | 逐项核对结果 |
+| Recording | Results |
 | --- | --- |
-| 默认配置，Town02_Opt，68801–68803 | 保留默认的五辆采集车、一个路侧单元和 63 辆背景车，63 辆全部生成。读取器只接收运行目录，以清单和索引找到六路 RGB 和一路旋转 LiDAR。18 张 PNG 和 3 份非空 PLY 均成功解码，21 条观测的位姿与世界帧最大时间差为 0。修复前的缺项清单回放时仍能检出错误。[逐条文件清单](../raw_data/audits/manifest-motion-qh0clu/manifest/acceptance.json) |
-| 动态光流，Town02_Opt，514389–514411 | 静止 7 帧的 ROI 位移中位数均为 0 px。向左、右、下、上各 4 帧，共 2,803 对独立 RGB 特征，每帧 171–177 对。逐帧中位端点误差最大 0.6051 px。交换分量和整体反号各使 16/16 个运动帧失败。原始浮点场转成右、下为正的像素位移使用 `(u × W / 2, −v × H / 2)`。[逐帧误差](../raw_data/audits/manifest-motion-qh0clu/flow/record_2026_1205_2244/motion_flow_acceptance.json) |
-| DVS，Town02_Opt，41–82 | 固定机位看向 OpenDRIVE 465 号灯，同位姿 RGB 独立测量中间灯面的亮度。42 帧均收到原生 DVS 回调。6 个切换窗及其首帧的主要极性均与 RGB 方向一致。在临时副本反转 42 个原始事件包的极性，RGB 检查仍全部通过，6 个窗口的极性检查全部失败。[逐帧计数](../raw_data/audits/manifest-motion-qh0clu/dvs/record02/measurements.csv) · [反转对照](../raw_data/audits/manifest-motion-qh0clu/dvs/inverted-control.json) |
-| 运动目标雷达，Town10HD_Opt，275463–275522 | 固定雷达，单辆靶车关闭重力，在高于路面的水平路径上静止、以 4 m/s 接近、以 4 m/s 远离，各 20 帧。每个波束用世界射线和靶车包围盒独立确认归属，再用同帧靶车速度计算视线投影。各段各有 400 个靶回波，全部通过。最大径向速度误差 2.40 × 10⁻⁷ m/s，最大静止斜距误差 0.1241 m。运动段 800 个回波反号后均超差。另把一条回波反号或将一帧位姿错开一个 tick，均检出。[逐回波对照](../raw_data/audits/manifest-motion-qh0clu/radar/recording/per_hit.csv) · [单点负例](../raw_data/audits/manifest-motion-qh0clu/radar/negative_faults.json) |
+| Default profile, Town02_Opt, 68801–68803 | The run retained the five default recording vehicles, one roadside unit and 63 background vehicles. All 63 spawned. Given only the run directory, the reader used the manifest and indices to locate six RGB streams and one rotating LiDAR stream. All 18 PNGs and 3 nonempty PLYs decoded. Across 21 observations, the maximum pose timestamp offset from the world frame was 0. Replaying the incomplete manifest from before the fix still detected the error. [Per-file inventory](#evidence-1) |
+| Optical flow in motion, Town02_Opt, 514389–514411 | All 7 stationary frames had a median ROI displacement of 0 px. Motion to the left, right, down and up covered 4 frames each, yielding 2,803 independent RGB feature pairs at 171–177 pairs per frame. The highest per-frame median endpoint error was 0.6051 px. Swapping the components and reversing both signs each failed 16/16 moving frames. Convert raw floating-point flow to pixel displacement positive to the right and down with `(u × W / 2, −v × H / 2)`. [Per-frame errors](#evidence-2) |
+| DVS, Town02_Opt, 41–82 | A fixed camera faced traffic light 465 in OpenDRIVE. An RGB camera at the same pose independently measured the brightness of the middle lamp. Native DVS callbacks arrived in all 42 frames. In all 6 transition windows, the dominant polarity agreed with the RGB change for both the whole window and its first frame. Reversing polarity in a temporary copy of all 42 raw packets left every RGB check passing and failed all 6 polarity checks. [Per-frame counts](#evidence-3) · [Reversed polarity control](#evidence-4) |
+| Moving radar target, Town10HD_Opt, 275463–275522 | With the radar fixed and gravity disabled for the single target vehicle, the vehicle remained stationary, approached at 4 m/s and receded at 4 m/s along a level path above the road. Each segment lasted 20 frames. World rays and the vehicle bounding box independently identified target returns for each beam. The same frame's vehicle velocity supplied the line-of-sight projection. All 400 target returns in each segment passed. Maximum radial velocity error was 2.40 × 10⁻⁷ m/s and maximum stationary slant range error was 0.1241 m. Reversing the signs of all 800 moving returns put each outside tolerance. The checks also detected a single sign reversal and a one-tick pose shift in one frame. [Per-return comparison](#evidence-5) · [Single-error controls](#evidence-6) |
 
-### DVS 六次切换
+### Six DVS transitions
 
-每次切换保持 6 帧，步长 0.05 s。下表的亮度是固定 ROI 的灰度第 95 百分位，取切换前一帧和窗口末帧。即使关闭阈值噪声，开始的 6 个静止暗帧在同一 ROI 中仍有 40,581 个事件。两种极性计数均保留，用主要极性与独立 RGB 比较。[完整窗口报告](../raw_data/audits/manifest-motion-qh0clu/dvs/record02/acceptance.json)
+Each stimulus lasted 6 frames at 0.05 s per step. Brightness below is the 95th percentile grayscale value of a fixed ROI in the frame before the transition and in the window's last frame. Even with threshold noise disabled, the first 6 static dark frames produced 40,581 events in this ROI. We retained both polarity counts and compared the dominant polarity with independent RGB measurements. [Full window report](#evidence-7)
 
-| 世界帧 | 刺激 | RGB 灰度 | 窗口 ON / OFF | 首帧 ON / OFF |
+| World frames | Stimulus | RGB grayscale | Window ON / OFF | First frame ON / OFF |
 | --- | --- | --- | --- | --- |
-| 47–52 | 亮 | 114 → 255 | 24,237 / 18,084 | 14,942 / 7,029 |
-| 53–58 | 暗 | 255 → 113 | 24,340 / 31,841 | 6,831 / 14,283 |
-| 59–64 | 亮 | 113 → 255 | 25,194 / 17,783 | 15,825 / 6,708 |
-| 65–70 | 暗 | 255 → 112 | 25,337 / 31,382 | 7,438 / 14,425 |
-| 71–76 | 亮 | 112 → 255 | 24,314 / 18,104 | 14,840 / 6,798 |
-| 77–82 | 暗 | 255 → 113 | 24,999 / 31,465 | 6,840 / 14,545 |
+| 47–52 | Brighten | 114 → 255 | 24,237 / 18,084 | 14,942 / 7,029 |
+| 53–58 | Darken | 255 → 113 | 24,340 / 31,841 | 6,831 / 14,283 |
+| 59–64 | Brighten | 113 → 255 | 25,194 / 17,783 | 15,825 / 6,708 |
+| 65–70 | Darken | 255 → 112 | 25,337 / 31,382 | 7,438 / 14,425 |
+| 71–76 | Brighten | 112 → 255 | 24,314 / 18,104 | 14,840 / 6,798 |
+| 77–82 | Darken | 255 → 113 | 24,999 / 31,465 | 6,840 / 14,545 |
 
-## 复跑
+## Rerun the tests
 
-从仓库根目录使用配套虚拟环境。实录脚本使用独立 CARLA 服务。单卡显存有限时可顺序运行，各项输出使用新目录。DVS 和雷达实验由 Python API 控制刺激，并使用项目的传感器写入器。雷达使用服务当前的空场景，以下命令在该项录制前加载本次使用的 Town10HD_Opt。
+Use the matching virtual environment from the repository root. The capture scripts require a dedicated CARLA server. On a single GPU with limited memory, run the tests sequentially. Give each test a fresh output directory. The DVS and radar tests control stimuli through the Python API and use the project's sensor writers. Radar uses the server's current empty scene. The commands below load Town10HD_Opt before radar capture to reproduce the test scene.
 
 ```sh
 .venv/bin/python -c "from pathlib import Path; import yaml; p = yaml.safe_load(Path('config/profiles/default.yaml').read_text()); p['recording']['frame_total'] = 3; Path('raw_data/default-three.yaml').write_text(yaml.safe_dump(p, sort_keys=False))"
@@ -48,7 +50,7 @@
 .venv/bin/python tests/smoke_moving_radar.py raw_data/controlled-radar --port 2000 --record
 ```
 
-复核本次实录只需要落盘数据和虚拟环境。
+To check this run offline, only the saved files and the virtual environment are required.
 
 ```sh
 audit=raw_data/audits/manifest-motion-qh0clu
@@ -57,3 +59,15 @@ audit=raw_data/audits/manifest-motion-qh0clu
 .venv/bin/python tests/smoke_dvs_stimulus.py "$audit/dvs/record02" --check-only
 .venv/bin/python tests/smoke_moving_radar.py "$audit/radar/recording"
 ```
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>Per-file inventory — `raw_data/audits/manifest-motion-qh0clu/manifest/acceptance.json`
+- <a name="evidence-2"></a>Per-frame errors — `raw_data/audits/manifest-motion-qh0clu/flow/record_2026_1205_2244/motion_flow_acceptance.json`
+- <a name="evidence-3"></a>Per-frame counts — `raw_data/audits/manifest-motion-qh0clu/dvs/record02/measurements.csv`
+- <a name="evidence-4"></a>Reversed polarity control — `raw_data/audits/manifest-motion-qh0clu/dvs/inverted-control.json`
+- <a name="evidence-5"></a>Per-return comparison — `raw_data/audits/manifest-motion-qh0clu/radar/recording/per_hit.csv`
+- <a name="evidence-6"></a>Single-error controls — `raw_data/audits/manifest-motion-qh0clu/radar/negative_faults.json`
+- <a name="evidence-7"></a>Full window report — `raw_data/audits/manifest-motion-qh0clu/dvs/record02/acceptance.json`

@@ -1,5 +1,7 @@
 # CARLA 数据集工具 - 用户指南
 
+[English version](USER_GUIDE.md)
+
 本指南涵盖 CARLA 数据集工具的安装、使用和常见工作流程。
 
 ## 目录
@@ -35,7 +37,7 @@
 ### 步骤 1: 克隆代码库
 
 ```bash
-git clone https://github.com/KevinLADLee/carla_dataset_tools.git
+git clone --branch migration/carla-1.0 https://github.com/KevinLADLee/carla_dataset_tools.git
 cd carla_dataset_tools
 ```
 
@@ -92,7 +94,7 @@ python tests/smoke_all_sensors.py --output "$out" --port 3760
 python tests/smoke_all_sensors.py --verify-only "$out"/record_*
 ```
 
-两次均应返回 0 且报告 `passed=true`。核对 17 类、20 路、400 条观测。[验收标准](SENSOR_ACCEPTANCE.md)
+两次均应返回 0 且报告 `passed=true`。核对 17 类、20 路、400 条观测。[验收标准](SENSOR_ACCEPTANCE_CN.md)
 
 ### 2. 录制自己的场景
 
@@ -133,11 +135,9 @@ python3 label_tools/kitti_objects_label.py -r record_2022_0119_1303 -o my_datase
 python3 label_tools/yolo_label.py -r record_2022_0119_1303
 ```
 
-#### Argoverse 格式 (实验性)
+#### Argoverse 相机配置
 
-```bash
-python3 label_tools/argoverse_label.py -r record_2022_0119_1303
-```
+本分支提供 [Argoverse 相机配置](../config/profiles/argoverse.yaml)，可用于采集环视和双目图像，尚未提供 Argoverse 标注导出器。
 
 ---
 
@@ -390,7 +390,7 @@ dataset/record_YYYY_MMDD_HHMM/vehicle_name/kitti_object/
 python3 label_tools/yolo_label.py -r <record_name>
 ```
 
-同一帧里的每个灯头单独判定。训练类别为通用交通灯 9、绿灯 81 和红灯 82。两盏灯同时交换状态的复现命令及逐框核对方法见[多灯验收](YOLO_TRAFFIC_LIGHTS.md)。
+同一帧里的每个灯头单独判定。训练类别为通用交通灯 9、绿灯 81 和红灯 82。两盏灯同时交换状态的复现命令及逐框核对方法见[多灯验收](YOLO_TRAFFIC_LIGHTS_CN.md)。
 
 输出包括:
 - YOLO 格式的图像
@@ -475,7 +475,7 @@ python tools/viz_lidar.py --type radar --source "$out"/record_*/ego/radar
 
 ### 原始数据结构
 
-下例节选自全传感器短测。主体和传感器目录取自 YAML。文件名中的十位数字为 CARLA 绝对帧号。按 `master_index.csv` 和各主体的 `sensor_index.csv` 定位文件，再用 `poses.csv` 对齐时间戳和位姿。[离线读取示例](RECORDING_READER.md)
+下例节选自全传感器短测。主体和传感器目录取自 YAML。文件名中的十位数字为 CARLA 绝对帧号。按 `master_index.csv` 和各主体的 `sensor_index.csv` 定位文件，再用 `poses.csv` 对齐时间戳和位姿。[离线读取示例](RECORDING_READER_CN.md)
 
 ```text
 record_YYYY_MMDD_HHMM/
@@ -521,10 +521,10 @@ dataset/
 
 录制的车体和 LiDAR 坐标为 X 前、Y 左、Z 上。相机使用 X 右、Y 下、Z 前的光学坐标。原生 CARLA 路线点采用 Y 向右的约定。
 
-- RGB 和实例图保存为 PNG。光追距离图以单帧 [ZST](RT_DISTANCE_STORAGE.md) 无损保存，读取为米制 float32 射线距离。
+- RGB 和实例图保存为 PNG。光追距离图以单帧 [ZST](RT_DISTANCE_STORAGE_CN.md) 无损保存，读取为米制 float32 射线距离。
 - 旋转 LiDAR 和 HSS 使用 PLY，包含 x、y、z、intensity。语义 LiDAR 的 PLY 包含 x、y、z、cos_angle、obj_idx、obj_tag。
 - 雷达逐帧保存 CSV，含 x、y、z、depth、velocity、azimuth、altitude。
-- 世界标签为 PKL，只读取可信录制。各传感器的编码和验收见[传感器总表](SENSOR_ACCEPTANCE.md)。
+- 世界标签为 PKL，只读取可信录制。各传感器的编码和验收见[传感器总表](SENSOR_ACCEPTANCE_CN.md)。
 
 ---
 
@@ -544,7 +544,7 @@ dataset/
 
 ### 录制耗时超过仿真时长
 
-离线采集按固定仿真步长推进。例如步长为 0.05 秒时，即使某帧的光追和写盘需要 200 毫秒，相邻采样时间仍相差 0.05 秒。检查运行日志的 tick 和写入耗时可定位瓶颈。按主索引、原生测量时间和完整帧组数判断采集是否成功。默认配置逐 tick 保存；需要更稀疏的时间采样时可显式配置 `frame_step`。[离线验收与实测](SENSOR_ACCEPTANCE.md)
+离线采集按固定仿真步长推进。例如步长为 0.05 秒时，即使某帧的光追和写盘需要 200 毫秒，相邻采样时间仍相差 0.05 秒。检查运行日志的 tick 和写入耗时可定位瓶颈。按主索引、原生测量时间和完整帧组数判断采集是否成功。默认配置逐 tick 保存；需要更稀疏的时间采样时可显式配置 `frame_step`。[离线验收与实测](SENSOR_ACCEPTANCE_CN.md)
 
 ### 问题: Numpy 版本冲突
 
@@ -584,7 +584,7 @@ pip3 install "numpy>=1.24.4,<2.0"
 如果遇到此处未涵盖的问题:
 
 - **GitHub Issues**: [https://github.com/KevinLADLee/carla_dataset_tools/issues](https://github.com/KevinLADLee/carla_dataset_tools/issues)
-- **CARLA 文档**: [https://carla.readthedocs.io/](https://carla.readthedocs.io/)
+- **CARLA 文档**: [https://carla-ue5.readthedocs.io/en/latest/](https://carla-ue5.readthedocs.io/en/latest/)
 - **开发者指南**: 查看 [DEVELOPER_CN.md](DEVELOPER_CN.md) 了解高级主题
 
 ---

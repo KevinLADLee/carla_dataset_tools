@@ -1,109 +1,121 @@
-# CARLA 1.0 迁移清单
+# CARLA 1.0 migration checklist
 
-开发分支为 `migration/carla-1.0`，起点为 `dev` 的 `633fa9a`。本分支仅面向 CARLA 1.0，依赖、API 选择和验收均以 1.0 服务端和配套 wheel 为准。环境启动、GitNexus 查询和回归命令见 [开发流程](AGENTS.md)。
+The `migration/carla-1.0` branch started at `633fa9a` on `dev`. This branch targets CARLA 1.0 only. Use the 1.0 server and its matching wheel to select dependencies and APIs and to verify behavior. See the [development workflow](AGENTS.md) for environment setup, GitNexus queries and regression commands.
 
-## 当前优先级 · 面向 CARLA 1.0 的首版
+## First release priorities
 
-本轮优先保证安装、采集、逐帧核验、离线读取和故障恢复可复现。继续使用现有原始目录格式。首版以当前 17 类传感器为验收范围，优先修复影响使用的问题。
+Make installation, capture, frame-by-frame verification, offline reading and recovery reproducible. Keep the current raw recording layout. The first release covers the 17 supported sensor types and prioritizes issues that affect users.
 
-- [x] **干净环境与基础实录。** 2026-12-26 从 `644228a` 导出源码，用独立的 CPython 3.12 环境、[项目依赖](requirements.txt)及随包 CARLA 1.0 wheel 重装。依赖检查和 [444 项单测](raw_data/audits/first_release_20261226-NI1aQo4Q/source-unit.log)通过。Town01_Opt [连续两轮各三帧](raw_data/audits/first_release_20261226-NI1aQo4Q/p0.log)均通过，退出后服务继续推进。
-- [x] **采集与读取。** [Town02_Opt 全传感器一秒实录](raw_data/audits/first_release_20261226-NI1aQo4Q/live/report.json)覆盖 17 类、20 路、400 条观测，最大时间差为零。独立环境回读 Town10HD 的 [ZST](raw_data/audits/first_release_20261226-NI1aQo4Q/town10.json) 和 [NPY](raw_data/audits/first_release_20261226-NI1aQo4Q/npy.json) 两段 19 路实录，每段 60 帧、1,140 条观测通过。
-- [x] **点云预览。** 在未安装 Matplotlib 的环境中改用 OpenCV 的 Inferno 色表。核对[实录的 66 帧点云](raw_data/audits/first_release_20261226-NI1aQo4Q/clouds.json)，普通、语义与 HSS 点云坐标和颜色通过离屏检查。新增颜色通道顺序测试后，[445 项单测](raw_data/audits/first_release_20261226-NI1aQo4Q/final-unit.log)通过。
-- [x] **P0 功能完整性审查。** 采集、解析、调度与工具四组并行审查。471 项单测通过。新录 17 类全传感器、Town10HD 19 路和 8 个故障恢复任务。5 项数据破坏均检出，重启后无漏采或重复发布。见[验收标准、证据及 V2X 额外检查失败说明](docs/P0_FUNCTIONAL_REVIEW.md)。
-- [ ] **发布回归。** 在候选提交上复跑基础实录、[全传感器短测](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)、[19 路无损录制](docs/RT_DISTANCE_STORAGE.md)、[长录与双实例故障恢复](docs/POST_REFACTOR_REGRESSION.md)。核对逐帧同步、已提交帧组可读、无串帧、漏采或重复发布。保留配置、提交号和验收报告。
-- [ ] **T4 人工交接。** 由另一位使用者在独立环境中按[交接说明](docs/CAPTURE_HANDOFF.md)复跑 A1–A6，记录命令、配置哈希、退出码和输出位置。已有子代理验收记录，人工复跑仍待确认。
+- [x] **Clean installation and basic recording.** On 2026-12-26, we exported `644228a` and installed the [project dependencies](requirements.txt) and bundled CARLA 1.0 wheel in a separate CPython 3.12 environment. Dependency checks and [444 unit tests](#evidence-1) passed. [Two consecutive three-frame runs](#evidence-2) passed on Town01_Opt. The server continued ticking after each run.
+- [x] **Capture and replay.** The [one-second Town02_Opt run](#evidence-3) covered 17 sensor types, 20 streams and 400 observations with zero clock offset. The separate environment read both 19-stream Town10HD recordings, [ZST](#evidence-4) and [NPY](#evidence-5). All 60 frames and 1,140 observations passed in each run.
+- [x] **Point cloud preview.** The viewer uses OpenCV's Inferno color map without Matplotlib. Offscreen checks verified coordinates and colors for [66 recorded frames](#evidence-6) of standard, semantic and HSS LiDAR. After adding a color channel order test, [445 unit tests](#evidence-7) passed.
+- [x] **P0 functional review.** Four parallel reviews covered capture, decoding, scheduling and tools. All 471 unit tests passed. New runs covered all 17 sensor types, the 19-stream Town10HD rig and eight recovery jobs. The verifier detected all five corruption cases. Restarting the scheduler caused no missed captures or duplicate publications. See [acceptance criteria, evidence and the failed additional V2X check](docs/P0_FUNCTIONAL_REVIEW.md).
+- [ ] **Release regression.** On the release candidate, repeat basic recording, the [all-sensor smoke test](docs/SENSOR_ACCEPTANCE.md#all-sensor-smoke-test), [19-stream lossless capture](docs/RT_DISTANCE_STORAGE.md) and [long runs and dual-server recovery](docs/POST_REFACTOR_REGRESSION.md). Check synchronization, readability of committed groups, frame identity, missed captures and duplicate publications. Retain the configuration, commit ID and reports.
+- [ ] **T4 manual handoff.** Have another user repeat A1–A6 in a separate environment using the [handoff instructions](docs/CAPTURE_HANDOFF.md). Record commands, configuration hashes, exit codes and output paths. An independent agent completed the automated checks. A manual run is still pending.
 
-### P0 审查后的非阻断项
+### Nonblocking follow-ups from the P0 review
 
-- [ ] **V2X 送达追踪。** 在 100 字节上限内评估加入发送序号和仿真步，分别统计迟到、丢失及重复。当前按接收帧保存所有事件，同源多条消息不能直接去重。
-- [ ] **同名内容替换。** 评估普通单实例文件和 IMU、GNSS 追加式 CSV 每行的摘要开销。用相邻帧替换仍可解码的 RGB 或传感器数值做反例。现有距离图摘要、并行文件来源校验和时钟检查继续保留。
-- [ ] **物理子步。** `kitti` 和 `bev` 短录触发 CARLA 对 `max_substeps: 20` 超出 1–16 的警告，`cosmos` 有同一设置。保持 0.1 秒世界步长，联合调整子步数量和时长后复核车辆轨迹，确保已录数据能离线回读。
-- [ ] **工具使用体验。** 补测图形桌面交互和 Graphviz 渲染。给 `viz_map.py` 的 `/tmp/map_info.pkl` 增加输出参数。考虑让 `config_convert.py` 在混有共享 JSON 片段的目录中只选择入口文件，目前批量转换请使用独立请求目录。
+- [ ] **V2X delivery tracking.** Evaluate adding a sender sequence number and simulation step within the 100-byte limit. Count late, missing and duplicate packets separately. The recorder saves every event under its receiving frame. Multiple messages from one sender may be legitimate.
+- [ ] **File replacement under the same name.** Measure the cost of hashing ordinary single-server payloads and individual IMU and GNSS rows in append-only CSVs. Test substitutions with decodable RGB images or values from adjacent frames. Retain distance hashes, parallel capture provenance checks and clock checks.
+- [ ] **Physics substeps.** Short `kitti` and `bev` runs triggered CARLA warnings because `max_substeps: 20` exceeds the supported range of 1–16. The `cosmos` profile has the same setting. Keep the 0.1 s world step, adjust substep count and duration together, then verify vehicle trajectories and offline access to existing recordings.
+- [ ] **Tool usability.** Test desktop interactions and Graphviz rendering. Add an output option for `viz_map.py`, which currently writes `/tmp/map_info.pkl`. Consider selecting only entry files in `config_convert.py` when a directory also contains shared JSON fragments. For now, use a separate directory for batch conversion requests.
 
-## 首版后评估
+## After the first release
 
-- [ ] **MCAP 可选离线导出与回读。** 从通过验收的录制目录经 [RecordingReader.frame_groups()](docs/RECORDING_READER.md) 导出。先用 Town10HD 19 路样本逐帧比对 1,140 条观测、标定、帧号、仿真时间和距离图原始摘要，再比较分片大小、容量、随机读取、截断恢复和 Foxglove 回放。根据实测决定是否扩展到全部传感器或原生写入。首版不引入 MCAP 依赖。
-- [ ] **下游格式。** 保留 KITTI、YOLO 基线，采集和解析稳定后再评估 COCO 等新格式。
+- [ ] **Optional offline MCAP export and replay.** Export verified recordings through [RecordingReader.frame_groups()](docs/RECORDING_READER.md). First compare all 1,140 observations, calibrations, frame IDs, simulation timestamps and original distance hashes in the 19-stream Town10HD sample. Then compare shard size, storage requirements, random access, recovery after truncation and Foxglove playback. Use the results to decide whether to support every sensor or native writes. Keep the first release free of MCAP dependencies.
+- [ ] **Downstream formats.** Retain the KITTI and YOLO baselines. Evaluate COCO and other formats once capture and decoding are stable.
 
-## 迁移前基线（633fa9a）
+## Baseline before migration (633fa9a)
 
-- [x] Linux 主包和 AdditionalMaps 均匹配 `carla-1.0-Linux`。安装器校验了 35 个文件，运行中的服务列出 16 张地图，覆盖附加包的全部 12 张。
-- [x] uv 虚拟环境使用 CPython 3.12.3 和随包 wheel。客户端与服务端均返回 `1.0`，`uv pip check` 通过。
-- [x] 在 RTX 4090 上以离屏模式从默认地图切换至 `Town01_Opt`，得到 255 个出生点。直接通过 API 读取到一帧 320 × 240 的 RGB 图像（307200 字节）和一帧非空 LiDAR 数据。
-- [x] `python -m unittest discover -s tests` 通过 65 项测试。对真实录制器的 3 帧测试在创建车辆前退出，未产生数据集。首次异常位于 `DataRecorder.setting_world_and_actors` 的 `self.tm.set_respawn_dormant_vehicles(True)`。
+- [x] The Linux release and AdditionalMaps packages matched `carla-1.0-Linux`. The installer verified 35 files. The running server listed 16 maps, including all 12 additional maps.
+- [x] The uv environment used CPython 3.12.3 and the bundled wheel. Both client and server reported `1.0`. `uv pip check` passed.
+- [x] On an RTX 4090, the offscreen server switched from the default map to `Town01_Opt` and returned 255 spawn points. Direct API calls retrieved one 320 × 240 RGB frame (307200 bytes) and one nonempty LiDAR frame.
+- [x] `python -m unittest discover -s tests` passed 65 tests. The three-frame recorder test exited before vehicle creation and produced no dataset. The first exception occurred at `self.tm.set_respawn_dormant_vehicles(True)` in `DataRecorder.setting_world_and_actors`.
 
-## 已完成的迁移工作
+## Completed migration work
 
-- [x] **P0 · 恢复 Traffic Manager 初始化。** 录制入口使用 CARLA 1.0 的 TM 接口。实机验证了自车自动驾驶和部分生成失败两条路径。两台指定车辆争用同一出生点时，CLI 返回 1 并报告失败车辆。退出后场景中的车辆和传感器均为零，世界恢复异步推进，同一服务可再次录制。
-- [x] **P0 · 打通最小录制。** 在 `Town01_Opt` 上连续录制两轮，每轮三帧，分别保存到独立目录。逐帧解码 800 × 600 的 PNG、读取非空 PLY 并核对点数。`poses.csv`、`vehicle_status.csv`、`master_index.csv` 和车辆 `sensor_index.csv` 的帧号及时间戳一致，传感器元数据可追溯至自车。
-- [x] **P1 · 迁移地图、蓝图和路线。** 13 个内置配置均通过 1.0 实机检查。按服务端已安装地图解析配置，逐个核对出生点、路线车道、传感器蓝图属性，并在替换后的三种车型上实测挂载变换。
-- [x] **P1 · 鱼眼 RGB 和混合固态 LiDAR。** `fisheye_hss` 通过同帧录制、内外参、重投影和点云验收。`full_sensors_test` 和 `v2x_test` 另有三帧回归，检查各传感器文件、位姿及自定义 V2X 双向消息。
-- [x] **RT Lens Distance 无损存储。** 对比九种单帧方案，按行整数差分、字节重排和 Zstandard 1 级压缩。Town10HD 19 路重录，360 张距离图逐张比对原始字节摘要，节省 56.08%，旧 NPY 回读通过。[验收结果与复跑](docs/RT_DISTANCE_STORAGE.md)
-- [x] **P0 光追镜头联合采集。** 接入 RT Lens Distance 和 Instance，统一三路标定与读取。Town10HD 六机位加 HSS 共 19 路、1,140 条观测通过逐帧验收。全传感器短测扩展至 17 类、20 路、400 条观测。跨视点的 HSS 远端误差仍需按可见性处理。[实录标准、成本与复跑](docs/RT_LENS.md)
-- [x] **全传感器一秒回归初版。** Town02_Opt 同时录制 15 类、18 路传感器，逐帧验证 360 条观测和双车、路侧通信，支持 JSON 报告和离线复验。鱼眼缺帧、HSS 截断、CAM 站号错误、自定义消息身份错配、全黑 RGB、全零 IMU 均检出。[验收和复跑](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
-- [x] **城市环视展示与 IPM。** `surround_demo` 在 Town10HD_Opt 实录 180 个同步帧，六台鱼眼、HSS 和独立俯拍 RGB/深度共 1620 条原始观测均通过解码。六个接缝和六台相机的外侧视场通过地面几何验收。离线回放可导出视频及逐帧带标尺定义的 IPM。[验收标准及实测](docs/SENSOR_CAMERAS.md#环视鱼眼与地面-ipm-验收)
-- [x] **Town10HD 行人过街。** `pedestrian_crossing` 通过 YAML 使用官方行人控制器，停车采集六路鱼眼、HSS 及实例参考。210 个同步帧均与动态行人轨迹对齐，连续 138 帧通过跨传感器联合验收。[标准、复跑命令与实测](docs/PEDESTRIAN_CROSSING.md)
-- [x] **Town10HD 移动自车与行人遮挡。** 480 帧实录覆盖移动自车、背景交通与两名过街行人。六路鱼眼、实例参考、HSS 和世界轨迹逐帧验收通过，左前方连续遮挡 71 帧后恢复同一行人身份。[配置、验收结果与视频复跑](docs/PEDESTRIAN_OCCLUSION.md)
-- [x] **Town10HD 多分钟批量采集。** 种子 17、73、131 在三条路线上各录 120 秒，7,200 个世界帧全部通过六路鱼眼、HSS 和行人轨迹验收。三段典型事件及检查点画面已在本地剪成 23.35 秒视频。[实录结果、视频与复跑方法](docs/TOWN10HD_BATCH.md)
-- [x] **标注工具与批次读取。** 统一实例码，按绝对帧号和仿真时间关联观测、位姿与世界快照。KITTI 校验针孔模型，预览支持批次发现。三段实录分别注入一次缺帧，后续帧均正确配对，12 个镜头级遮挡事件通过复核。[结果与复跑命令](docs/TOWN10HD_BATCH.md#标注读取与缺帧回归)
-- [x] **逐传感器验收与 T1/T2。** 15 类已有写入器接入离线解码和正常入口实景，另为 13 个蓝图定义接入标准。原始语义图、float32 光流、语义点云和两种 V2X 已有回归。Town12 雨夜录制 200 个完整帧组且全量解码通过。[验收总表](docs/SENSOR_ACCEPTANCE.md)
-- [x] **默认配置匿名主体。** CARLA 1.0 原配置缩为三帧，按清单和索引找到 6 个主体、7 路传感器并解码全部 21 条观测。[实录与复跑](docs/CONTROLLED_MOTION.md)
-- [x] **动态光流、DVS 明暗切换、运动目标雷达。** 逐帧核对 16 个运动光流帧、6 次明暗切换、1,200 个雷达靶回波，分量或符号错误的对照均被检出。[验收明细](docs/CONTROLLED_MOTION.md)
-- [x] **色板、双距离深度、双车实例与 V2X 通信距离。** 实录逐帧验证了颜色与深度、同一实例在完全遮挡后的首帧恢复，以及 35 m 阈值两侧的双向 CAM 和自定义收包。保留默认 Low 渲染漏画首帧的负例及通过两轮复录的独立渲染配置。[实录数据、错误对照与复跑](docs/CONTROLLED_TARGETS.md)
-- [x] **正式采集的遮挡首帧修正。** 单段与批次入口支持独占的修正渲染服务。Town10HD Epic 默认和修正各录 480 帧，车辆与行人的三个镜头级再现事件均接回原实例，六路鱼眼、实例参考、HSS 和世界轨迹逐帧对齐。两组在此场景均无首帧漏画。[标准、实录对照及错帧错码回归](docs/TOWN10HD_RENDER_AB.md)
-- [x] **修正配置的 Town10HD 批次复录。** 在原三条路线用种子 17、73、131 各录 120 秒。7,200 个世界帧、93,600 条传感器观测均逐帧对齐，车辆 3 次、行人 6 次机位级再现均在首帧接回原实例。三段实录已剪成 50.45 秒演示。[验收、逐帧证据与视频](docs/TOWN10HD_CORRECTED_BATCH.md)
-- [x] **CARLA 1.0 代码复查。** 校正静态物体框、路侧机位和 DVS 光学坐标，按实测相位同步混合采样，冻结文件路线并修正导航、BEV 和 KITTI 导出。[实录证据、旧数据边界与复跑](docs/CARLA_1_0_REVIEW.md)
-- [x] **T3 · 一个助手、一份 YAML、一个录制入口。** 已交付[项目技能](.agents/skills/carla-dataset-capture/SKILL.md)、离线配置生成、按原文件复跑和单段及批次核验。通过官方 MCP 检查环境，复用正式录制入口。已跑 A1–A6 自动化验收，A3 由独立子代理从终端执行。[记录和边界](docs/CAPTURE_HANDOFF.md)
-- [x] **背景车复现。** 背景车抽样与 Traffic Manager 使用相同的 `recording.seed`，默认 42，清单保存实际值。两次 Town12 实录的 5 辆背景车首帧位置一致，改用 17 后抽样不同。
-- [x] **S1 · 单实例长时采集与解析。** 在 Town01_Opt 连续录制一小时仿真，360 次索引提交覆盖 72,000 个完整帧组、144,000 条 RGB 和 LiDAR 观测。已逐帧解码并验证轨迹、时钟、标定和中断恢复。[压力实测与复跑](docs/S1_CAPTURE.md) · [流式读取接口](docs/RECORDING_READER.md)
-- [x] **S2 · 单实例通用批量作业。** 多份自包含 YAML 按序执行，保存计划、心跳、有限重试和发布清单。两张地图、两种天气共 100 项，注入相机超时并强制重启调度器，101 次尝试发布 100 项，1,000 帧组、2,000 条观测逐帧通过。漏采和重复发布均为零。[操作、实录与故障证据](docs/S2_BATCH.md)
-- [x] **S2 · 多实例并行采集。** 双实例重放相同 100 项，真实单服务故障和调度器重启后仅重试第 41 项，接回两项在途录制。1,000 组逐帧来源与 2,000 条观测通过，无串帧、漏采或重复发布。全批吞吐 1.68 倍，前 40 项无故障吞吐 1.94 倍。[并行启动、容量对照与验收](docs/S2_PARALLEL.md)
-- [x] **采集架构与复用。** 录制会话、批次和核验器提供独立 Python 接口，车辆和路侧单元共用生成流程，支持多主体单次流式扫描。328 项测试通过，15 种传感器及两种场景钩子通过实录，串并行各 8 项通过短批次复跑。两批历史 100 项核验报告与原提交逐字节一致。[接口、边界与实测](docs/ARCHITECTURE.md)
-- [x] **基础交通流组合。** YAML 配置车辆、行人过街、信号配时和灯态记录，遮挡随交通流自然产生。[配置与历史实测](docs/TRAFFIC_FLOW.md)
-- [x] **遮挡质检独立运行。** 从场景 YAML 和日常录制中移除遮挡探针。Town10HD 同配置普通段和专项段各 480 帧，合计 12,480 条传感器观测逐帧对齐。专项段行人两次、车辆一次在几何首帧接回原实例码。错码与 HSS 错帧对照均检出。[验收与复跑](docs/OCCLUSION_QA.md)
-- [x] **基础交通流按数量生成。** YAML 独立配置背景车和行人数量、出生半径、种子。官方 Traffic Manager 与行人控制器负责运动。Town10HD 主段的 8 辆背景车和 12 名行人全部生成且连续移动，120 帧六路鱼眼、HSS 和世界轨迹通过核验。[配置示例、复跑与验收](docs/TRAFFIC_POPULATION.md)
-- [x] **交通流职责拆分。** 共用采样配置，独立保存各段的候选点和种子状态，失败清单保留已登记的背景车 ID。两段 Town10HD 复录轨迹与原段逐帧一致，五份历史核验报告未变。[模块边界与实录](docs/ARCHITECTURE.md#交通流模块的分工)
-- [x] **采集、调度与离线读取的边界。** 统一单次与批量请求、检查点终态及批次发布，隔离模拟器和预览依赖。三次 Town10HD 短录共 32 组、272 条观测通过，恢复无新增采集，历史两批各 100 项离线报告一致。[架构](docs/ARCHITECTURE.md) · [验收与实测](docs/ARCHITECTURE_REGRESSION.md)
-- [x] **重构后长录与双实例故障恢复。** Town10HD 三段各 120 秒，93,600 条观测与世界轨迹同步，9 次遮挡再现首帧全部接回原实例码。双实例实录 100 项，仅断服任务重试，调度器恢复两个在途任务，串帧、漏采与重复发布均为 0。[验收与复跑](docs/POST_REFACTOR_REGRESSION.md)
+- [x] **P0 · Traffic Manager initialization.** The recorder uses the CARLA 1.0 Traffic Manager API. Live runs covered ego autopilot and partial spawn failure. When two requested vehicles competed for one spawn point, the CLI returned 1 and identified the failed vehicle. No vehicles or sensors remained after exit. The world returned to asynchronous operation and the server accepted another recording.
+- [x] **P0 · Minimal recording.** Two consecutive runs on `Town01_Opt` each saved three frames to a separate directory. Each frame had a decodable 800 × 600 PNG and a nonempty PLY with the expected point count. Frame IDs and timestamps matched across `poses.csv`, `vehicle_status.csv`, `master_index.csv` and the vehicle's `sensor_index.csv`. Sensor metadata identified the ego vehicle.
+- [x] **P1 · Maps, blueprints and routes.** All 13 bundled profiles passed live CARLA 1.0 checks. We resolved installed maps, checked spawn points, route lanes and sensor blueprint attributes, and measured mount transforms on three replacement vehicle models.
+- [x] **P1 · Fisheye RGB and hybrid solid-state LiDAR.** `fisheye_hss` passed synchronized capture, intrinsic and extrinsic calibration, reprojection and point cloud checks. Three-frame runs of `full_sensors_test` and `v2x_test` checked sensor files, poses and bidirectional custom V2X messages.
+- [x] **Lossless RT lens distance storage.** After comparing nine per-frame methods, we chose horizontal integer deltas, byte shuffling and Zstandard level 1. All 360 distance images from a new 19-stream Town10HD run matched their original byte digests. Storage fell by 56.08%, and legacy NPY files remained readable. [Results and rerun instructions](docs/RT_DISTANCE_STORAGE.md)
+- [x] **P0 · Synchronized ray-traced cameras.** RT lens distance and instance sensors share calibration and reading logic with RGB. Six Town10HD views and HSS passed frame-by-frame checks for 19 streams and 1,140 observations. The all-sensor smoke test grew to 17 types, 20 streams and 400 observations. Cross-view HSS errors at long range still require visibility analysis. [Criteria, costs and rerun instructions](docs/RT_LENS.md)
+- [x] **Initial one-second all-sensor regression.** Town02_Opt recorded 15 types and 18 streams together. Checks covered 360 observations and communications between two vehicles and a roadside unit. The test supports JSON reports and offline replay. It detected a missing fisheye frame, truncated HSS data, the wrong CAM station ID, a custom message identity mismatch, black RGB frames and zero IMU readings. [Acceptance and replay](docs/SENSOR_ACCEPTANCE.md#all-sensor-smoke-test)
+- [x] **Urban surround views and inverse perspective mapping (IPM).** The `surround_demo` profile captured 180 synchronized frames on Town10HD_Opt. All 1,620 observations from six fisheyes, HSS and independent overhead RGB and depth cameras decoded successfully. Ground geometry checks covered all six seams and the outer field of each camera. Offline replay can export video and scaled IPM images for each frame. [Criteria and measurements](docs/SENSOR_CAMERAS.md#surround-view-and-ipm)
+- [x] **Town10HD pedestrian crossing.** The `pedestrian_crossing` YAML used CARLA pedestrian controllers. The stationary vehicle recorded six fisheyes, HSS and an instance reference. All 210 frames aligned with moving pedestrian tracks, and 138 consecutive frames passed joint sensor checks. [Criteria, commands and results](docs/PEDESTRIAN_CROSSING.md)
+- [x] **Town10HD moving ego vehicle and pedestrian occlusion.** A 480-frame run covered a moving ego vehicle, background traffic and two crossing pedestrians. Six fisheyes, instance references, HSS and world tracks passed frame checks. The front-left view recovered the same pedestrian identity after 71 consecutive frames of occlusion. [Configuration, results and video replay](docs/PEDESTRIAN_OCCLUSION.md)
+- [x] **Multi-minute Town10HD batch.** Three routes ran for 120 seconds each with seeds 17, 73 and 131. All 7,200 world frames passed checks for the six fisheyes, HSS and pedestrian tracks. Three representative events and checkpoint views form a local 23.35-second video. [Results, video and rerun instructions](docs/TOWN10HD_BATCH.md)
+- [x] **Label tools and batch reading.** The tools use consistent instance codes and join observations, poses and world snapshots by absolute frame ID and simulation time. KITTI checks the pinhole camera model. The preview tool discovers batches. Removing one frame from each of three recordings left subsequent frames correctly paired. All 12 camera-level occlusion events passed review. [Results and commands](docs/TOWN10HD_BATCH.md#labels-and-missing-frames)
+- [x] **Per-sensor acceptance and T1/T2.** Offline decoders and live runs through the standard recorder covered the 15 existing writers. We defined integration criteria for 13 more blueprints. Regression tests cover raw semantic images, float32 optical flow, semantic point clouds and both V2X types. A rainy night run in Town12 produced 200 complete frame groups, all successfully decoded. [Sensor acceptance matrix](docs/SENSOR_ACCEPTANCE.md)
+- [x] **Unnamed actors in the default profile.** A three-frame version of the original CARLA 1.0 configuration yielded six actors and seven streams. The manifest and indices identified all 21 observations for decoding. [Results and replay](docs/CONTROLLED_MOTION.md)
+- [x] **Optical flow, DVS light transitions and moving radar targets.** We checked 16 moving optical flow frames, six lighting transitions and 1,200 radar target returns. The checks detected incorrect components and signs in the negative controls. [Detailed results](docs/CONTROLLED_MOTION.md)
+- [x] **Palette, depth at two distances, vehicle instances and V2X range.** Live checks covered color and depth, recovery of the same instance on the first visible frame after total occlusion, and bidirectional CAM and custom packet reception on both sides of the 35 m threshold. We retained the first-frame rendering failure at the default Low setting and the separate render configuration that passed two reruns. [Data, controls and rerun instructions](docs/CONTROLLED_TARGETS.md)
+- [x] **First visible frame after occlusion.** Single and batch capture can launch a dedicated server with corrected render settings. We recorded 480 frames each with stock and corrected Epic settings in Town10HD. All three camera-level reappearances of vehicles and pedestrians retained their original instances. Six fisheyes, instance references, HSS and world tracks aligned on every frame. Both configurations rendered the first visible frame in this scene. [Comparison and tests for shifted frames and incorrect codes](docs/TOWN10HD_RENDER_AB.md)
+- [x] **Town10HD batch with corrected settings.** The original three routes ran for 120 seconds each with seeds 17, 73 and 131. All 7,200 world frames and 93,600 observations aligned. Three vehicle and six pedestrian reappearances recovered the original instance on the first visible frame. The three runs yielded a 50.45-second demonstration. [Acceptance, frame evidence and video](docs/TOWN10HD_CORRECTED_BATCH.md)
+- [x] **CARLA 1.0 code review.** We corrected static object boxes, roadside camera poses and DVS optical axes, synchronized mixed sampling rates using observed phases, froze file-backed routes and fixed navigation, BEV and KITTI export. [Live evidence, legacy limits and reruns](docs/CARLA_1_0_REVIEW.md)
+- [x] **T3 · One assistant, one YAML file and one recorder entry point.** The [project skill](.agents/skills/carla-dataset-capture/SKILL.md) supports offline generation, rerunning the original file and verifying single recordings and batches. It checks the environment via the official MCP server and uses the standard recorder. Automated checks covered A1–A6. An independent agent ran A3 from the terminal. [Evidence and limitations](docs/CAPTURE_HANDOFF.md)
+- [x] **Reproducible background vehicles.** Background sampling and Traffic Manager share `recording.seed`, which defaults to 42. The manifest records the effective value. Two Town12 runs had identical initial positions for five background vehicles. Changing the seed to 17 changed the sample.
+- [x] **S1 · Long single-server capture and reading.** A continuous simulated hour on Town01_Opt produced 360 index commits covering 72,000 complete frame groups and 144,000 RGB and LiDAR observations. Frame decoding, trajectories, clocks, calibration and recovery after interruption passed. [Stress test and rerun](docs/S1_CAPTURE.md) · [Streaming reader](docs/RECORDING_READER.md)
+- [x] **S2 · Single-server batches.** Self-contained requests run in order with a persisted plan, heartbeat, bounded retries and publication manifest. A 100-job batch across two maps and two weather presets included an injected camera timeout and a forced scheduler restart. It published 100 jobs in 101 attempts. All 1,000 frame groups and 2,000 observations passed with no missed captures or duplicate publications. [Operation, recordings and fault evidence](docs/S2_BATCH.md)
+- [x] **S2 · Parallel capture.** Two instances replayed the same 100 jobs. After a server failure and scheduler restart, only job 41 required a retry. The scheduler recovered two active recordings. Provenance checks covered 1,000 groups and 2,000 observations with no mixed frames, missed captures or duplicate publications. Throughput reached 1.68× overall and 1.94× for the first 40 fault-free jobs. [Startup, capacity and acceptance](docs/S2_PARALLEL.md)
+- [x] **Capture architecture and reuse.** Recording sessions, batches and verification have separate Python interfaces. Vehicles and roadside units share spawn logic. A single streaming pass can cover multiple actors. All 328 tests passed. Live runs covered 15 sensor types and two scene hooks. Serial and parallel batches each passed eight jobs. Two historical 100-job reports matched their originals byte for byte. [Interfaces and live results](docs/ARCHITECTURE.md)
+- [x] **Traffic composition.** YAML controls vehicles, pedestrian crossings, traffic light timing and state recording. Occlusions arise naturally from traffic. [Configuration and historical results](docs/TRAFFIC_FLOW.md)
+- [x] **Independent occlusion checks.** We removed occlusion probes from scene YAML and routine capture. A standard run and a dedicated check used the same Town10HD configuration for 480 frames each. All 12,480 observations aligned. Two pedestrian and one vehicle reappearances recovered the original instance on the first geometrically visible frame. The checks detected incorrect codes and shifted HSS frames. [Acceptance and replay](docs/OCCLUSION_QA.md)
+- [x] **Traffic by population size.** YAML specifies counts, spawn radii and seeds separately for background vehicles and pedestrians. CARLA Traffic Manager and pedestrian controllers handle motion. All eight background vehicles and twelve pedestrians in the main Town10HD run spawned and kept moving. Six fisheyes, HSS and world tracks passed 120 frames of checks. [Examples and results](docs/TRAFFIC_POPULATION.md)
+- [x] **Traffic responsibilities.** Runs share sampling settings but keep candidate points and seed state separate. Failure manifests retain registered background vehicle IDs. Two Town10HD reruns reproduced the original trajectories frame by frame. Five historical verification reports remained unchanged. [Module boundaries and recordings](docs/ARCHITECTURE.md#traffic-module-responsibilities)
+- [x] **Capture, scheduling and offline reading.** We unified single and batch requests, terminal checkpoint handling and batch publication, and isolated simulator and preview dependencies. Three short Town10HD runs passed 32 groups and 272 observations. Recovery required no new captures. Both historical 100-job reports matched. [Architecture](docs/ARCHITECTURE.md) · [Regression results](docs/ARCHITECTURE_REGRESSION.md)
+- [x] **Long runs and dual-server recovery after refactoring.** Three 120-second Town10HD runs aligned 93,600 observations with world tracks. All nine reappearances retained the original instance on the first visible frame. In a 100-job dual-server run, only the job affected by the outage retried. The scheduler recovered two active jobs with no mixed frames, missed captures or duplicate publications. [Results and rerun instructions](docs/POST_REFACTOR_REGRESSION.md)
 
-## 已知问题与后续排查
+## Known issues and follow-up work
 
-- [ ] **记录待查 · 服务故障等待。** 真实断服时 TM 初始化沿用 120 秒渲染等待上限。评估单独的连接超时与恢复时限，保留耗时渲染的等待预算。
-- [ ] **记录待查 · 长时容量边界。** 实机客户端整体仍有约 0.19 KiB/帧的 RSS 增长。扩大单段时长和并发前再测六路鱼眼与 HSS 的持续吞吐、磁盘和内存。[S1 实测](docs/S1_CAPTURE.md)
-- [ ] **记录待查 · 旧数据与部署。** 早期实录 `record_2026_1130_2300` 从第 4416053 帧起存在鱼眼外参与位姿朝向不一致，保留为反例。Town12 独占服务退出时重载地图较慢，后续评估清理耗时。
+- [ ] **Server failure timeout.** During a server outage, Traffic Manager initialization uses the 120-second rendering timeout. Evaluate separate connection and recovery timeouts while allowing slow rendering to finish.
+- [ ] **Long-run capacity.** Client RSS still grows by about 0.19 KiB per frame on the test machine. Measure sustained throughput, disk usage and memory use for six fisheyes and HSS before increasing run length or concurrency. [S1 measurements](docs/S1_CAPTURE.md)
+- [ ] **Legacy data and deployment.** In `record_2026_1130_2300`, fisheye extrinsics and pose orientation disagree from frame 4416053 onward. Retain this as a negative test case. Measure cleanup time for the slow map reload when a dedicated Town12 server shuts down.
 
-## 地图与新传感器的验收标准
+## Acceptance criteria for maps and new sensors
 
-| 范围 | 通过条件 |
+| Area | Pass criteria |
 | --- | --- |
-| 配置清单 | 在没有地图环境变量覆盖的条件下，逐个加载所有内置 profile。在装有 AdditionalMaps 的 1.0 服务上加载各 profile 使用的地图，确认指定出生点索引有效、路线位于可驾驶车道、车辆蓝图可用。自定义地图按服务端实际清单解析；缺失地图的报错应包含名称。 |
-| 蓝图参数 | 对每个配置的传感器，用录制器的构造路径在真实蓝图上设置每一项显式属性。检查属性值；未知属性报出传感器名和字段名。覆盖会被旧实现忽略的嵌套 `attributes`。 |
-| 新数据类型 | 新增鱼眼 RGB 和混合固态 LiDAR。通过常规 CLI 同步录制至少三个连续帧。实际解码鱼眼 PNG，核对宽高、投影模型、内参及畸变参数；读取 LiDAR PLY，核对有限的 XYZ、强度、点数和右手系约定。两种传感器的文件、位姿、索引按相同的绝对帧号和时间戳关联。 |
-| 回归 | 已有单元测试、针对配置或新格式的回归测试，以及 P0 的双轮真实录制均通过。记录使用的地图、profile 和实机结果。 |
+| Profiles | Load every bundled profile without a map environment override. On a CARLA 1.0 server with AdditionalMaps, load each requested map and verify spawn indices, drivable route lanes and vehicle blueprints. Resolve custom maps against the server's map list. Errors must name the missing map. |
+| Blueprint attributes | Use the recorder's construction path to set every explicit attribute on a real sensor blueprint and check its value. Errors for unknown attributes must identify the sensor and field. Cover nested `attributes` that earlier versions ignored. |
+| New sensor types | Capture at least three consecutive synchronized frames of fisheye RGB and hybrid solid-state LiDAR through the standard CLI. Decode each PNG and verify dimensions, projection model, intrinsics and distortion. Read each PLY and check finite XYZ coordinates, intensity, point counts and right-handed axes. Join files, poses and indices for both sensors by absolute frame ID and timestamp. |
+| Regression | Pass the existing unit tests, targeted configuration or format tests and both live P0 runs. Record the maps, profiles and observed results. |
 
-## 复跑地图与传感器验收
+## Repeat the map and sensor checks
 
-启动独立的 CARLA 1.0 渲染服务，安装 AdditionalMaps，并使用支持硬件光线追踪的 GPU。从仓库根目录运行以下命令。第一条命令生成可直接使用的三帧数据集，第二条命令检查全部配置并重新采集验收样本。
+Use a dedicated CARLA 1.0 rendering server with AdditionalMaps installed and a GPU that supports hardware ray tracing. Run both commands from the repository root. The first produces a three-frame dataset. The second checks all profiles and records fresh acceptance samples.
 
 ```sh
 .venv/bin/python data_recorder.py --profile fisheye_hss --port 2000
 .venv/bin/python tests/smoke_sensor_profiles.py --port 2000
 ```
 
-- 四张地图实测出生点数量为 `Town01_Opt` 255、`Town02_Opt` 101、`Town03_Opt` 265、`Town10HD_Opt` 155。完整遍历 13 个 profile 中的 88 组传感器配置，核对显式属性。额外挂载验证覆盖 Lincoln MKZ、Dodge Charger 警车、Mini Cooper。
-- 鱼眼采用 `sensor.camera.rt_lens` 的 Kannala–Brandt 投影。640 × 480 样本的像素焦距为 (211.2, 211.2)，主点为 (320, 240)。`sensor_metadata.json` 和 `camera_info.csv` 保存模型、归一化及像素内参、按顺序排列的四个畸变系数。相机采用光学坐标，外参将传感器坐标变换到车辆坐标，`poses.csv` 保存世界位姿。独立同机位针孔对拍要求至少 12 对特征的重投影误差小于 3 像素，全部筛选匹配的中位误差也小于 3 像素。[CARLA 1.0 镜头说明](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera)
-- 混合固态 LiDAR 使用 `sensor.lidar.hss_lidar`，保存 128 通道配置和水平角分辨率。PLY 每个顶点包含 float32 的 x、y、z、intensity。点云坐标为前、左、上。实机逐帧读取点数并核对索引；已知输入点的单元测试检查 Y 轴符号和强度。
-- 在本机 Linux 发行包、RTX 4090 和 Low 离屏设置下，另行对拍的 `sensor.camera.rgb_fisheye` 光栅相机原生图像出现颜色与纹理异常。本配置使用通过重投影验收的光追相机。
-- 验收脚本会另外运行三帧 `full_sensors_test` 和 `v2x_test`。后者核对两辆车和一个路侧单元接收到的对方广播，消息内容和帧号均可从传感器 JSON 复查。多车使用相同传感器名时，`dataset_info.json` 用 `车辆或路侧单元名/传感器名` 分别索引；单独出现的名字仍可直接查找。
+- The server reported 255 spawn points for `Town01_Opt`, 101 for `Town02_Opt`, 265 for `Town03_Opt` and 155 for `Town10HD_Opt`. Checks covered the explicit attributes of 88 sensor configurations across 13 profiles. Additional mount checks covered the Lincoln MKZ, Dodge Charger police car and Mini Cooper.
+- The fisheye uses the Kannala–Brandt model on `sensor.camera.rt_lens`. The 640 × 480 sample has focal lengths of (211.2, 211.2) pixels and a principal point at (320, 240). `sensor_metadata.json` and `camera_info.csv` store the model, normalized and pixel intrinsics and four ordered distortion coefficients. The camera uses optical axes. Extrinsics map sensor coordinates to vehicle coordinates, and `poses.csv` stores world poses. An independent pinhole camera at the same location must yield at least 12 matched feature pairs with reprojection error below 3 pixels. The median across all filtered matches must also be below 3 pixels. [CARLA 1.0 lens reference](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera)
+- The `sensor.lidar.hss_lidar` metadata records the 128-channel configuration and horizontal angular resolution. Each PLY vertex contains float32 x, y, z and intensity values. Point cloud axes point forward, left and up. Live checks compare the point count in each frame with its index. Unit tests use known points to verify the Y sign and intensity.
+- A separate comparison of the rasterized `sensor.camera.rgb_fisheye` camera on the local Linux release with an RTX 4090 and Low offscreen settings showed color and texture artifacts in native images. The profile uses the ray-traced camera that passed reprojection checks.
+- The script also runs `full_sensors_test` and `v2x_test` for three frames each. The latter checks broadcasts received by two vehicles and one roadside unit. Sensor JSON files retain message content and frame IDs. When actors reuse a sensor name, `dataset_info.json` indexes each as `actor_name/sensor_name`. Unique names remain directly accessible.
 
-2026-11-30 在本机 CARLA 1.0 上通过 87 项单元测试及上述实机验收。鱼眼与 HSS 的样本目录为 `raw_data/record_2026_1130_2203`，绝对帧为 6814685 至 6814687，间隔 0.05 秒，点数依次为 23773、23559、23524。独立对拍的 29 对匹配中有 20 对误差小于 3 像素，中位误差为 1.29 像素。P0 的普通 RGB 和旋转 LiDAR 在同一服务上连续两轮各验证三帧。原始录制保存在本机。
+On 2026-11-30, the local CARLA 1.0 installation passed 87 unit tests and the live checks above. The fisheye and HSS sample in `raw_data/record_2026_1130_2203` covers frames 6814685 through 6814687 at 0.05 s intervals, with 23773, 23559 and 23524 points respectively. Of 29 independent feature matches, 20 had errors below 3 pixels. The median error was 1.29 pixels. The same server also passed two consecutive three-frame P0 runs with standard RGB and rotating LiDAR. Raw recordings remain local.
 
-## 复跑 P0 实机验收
+## Repeat the P0 live check
 
-按开发流程启动独立的 CARLA 1.0 离屏服务，保持 Traffic Manager 端口 8000 空闲。从仓库根目录运行下列命令，`--port` 指向该服务的 RPC 端口。
+Start a dedicated offscreen CARLA 1.0 server using the development workflow. Keep Traffic Manager port 8000 free. From the repository root, set `--port` to the server's RPC port.
 
 ```sh
 .venv/bin/python tests/smoke_recording.py --port 2000
 ```
 
-脚本从 `simple` 生成临时配置，沿用配置中的 `Town01_Opt`，关闭背景车并保留自车、前置 RGB 和车顶 LiDAR。每轮使用独立的 `raw_data/record_*` 目录。它解码 PNG、读取 PLY，核对点数、帧号与时间戳，并在每轮退出后等待服务自行推进一帧。输出目录和绝对帧号会打印在末尾。
+The script derives a temporary configuration from `simple`. It keeps `Town01_Opt`, disables background vehicles and retains the ego vehicle, front RGB camera and roof LiDAR. Each run uses a separate `raw_data/record_*` directory. The script decodes the PNGs, reads the PLYs and checks point counts, frame IDs and timestamps. After each run, it waits for the server to advance one frame on its own. It prints the output directories and absolute frame IDs at the end.
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>444 unit tests — `raw_data/audits/first_release_20261226-NI1aQo4Q/source-unit.log`
+- <a name="evidence-2"></a>Two consecutive three-frame runs — `raw_data/audits/first_release_20261226-NI1aQo4Q/p0.log`
+- <a name="evidence-3"></a>one-second Town02_Opt run — `raw_data/audits/first_release_20261226-NI1aQo4Q/live/report.json`
+- <a name="evidence-4"></a>ZST — `raw_data/audits/first_release_20261226-NI1aQo4Q/town10.json`
+- <a name="evidence-5"></a>NPY — `raw_data/audits/first_release_20261226-NI1aQo4Q/npy.json`
+- <a name="evidence-6"></a>66 recorded frames — `raw_data/audits/first_release_20261226-NI1aQo4Q/clouds.json`
+- <a name="evidence-7"></a>445 unit tests — `raw_data/audits/first_release_20261226-NI1aQo4Q/final-unit.log`

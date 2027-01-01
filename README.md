@@ -4,13 +4,15 @@
 [![CARLA](https://img.shields.io/badge/CARLA-1.0-orange.svg)](https://carla.org/)
 [![License](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
 
+[Chinese version](README_CN.md)
+
 > 📦 A comprehensive data collection and labeling toolkit for CARLA Simulator
 
 Data collection and labeling tools for [CARLA Simulator](https://carla.org/). This toolkit provides an efficient pipeline for generating high-quality autonomous driving datasets with support for multiple sensor types and standard dataset formats.
 
-This branch targets **CARLA 1.0**. The 13 shipped profiles span four maps. Live tests validate 17 sensor types, including [ray-traced fisheye RGB, distance and instance cameras](docs/RT_LENS.md), HSS LiDAR and DVS. [Acceptance criteria and commands](TODO.md) · [Lossless RT distance storage and benchmarks](docs/RT_DISTANCE_STORAGE.md)
+This branch targets **CARLA 1.0**. The 13 shipped profiles span four maps. Live tests validate 17 sensor types, including [ray-traced fisheye RGB, distance and instance cameras](docs/RT_LENS.md), HSS LiDAR and DVS. [Acceptance criteria and commands](TODO.md) · [First release review](docs/P0_FUNCTIONAL_REVIEW.md) · [Lossless RT distance storage and benchmarks](docs/RT_DISTANCE_STORAGE.md)
 
-Run `.venv/bin/python tests/smoke_all_sensors.py` to start a dedicated local server, capture all 17 supported sensor types together for one simulated second and verify every frame. The command emits a JSON report. [Setup and offline replay](docs/SENSOR_ACCEPTANCE.md#全传感器一秒回归)
+Run `.venv/bin/python tests/smoke_all_sensors.py` to start a dedicated local server, capture all 17 supported sensor types together for one simulated second and verify every frame. The command emits a JSON report. [Setup and offline replay](docs/SENSOR_ACCEPTANCE.md#all-sensor-smoke-test)
 
 Vehicle poses and world labels use right-handed coordinates. Camera poses use optical axes (right, down, forward), including new DVS recordings. Route files and the RSU's `infrastructure_metadata.json` use native CARLA coordinates. [Coordinate checks and existing recordings](docs/CARLA_1_0_REVIEW.md)
 
@@ -137,7 +139,7 @@ Run `.venv/bin/python tools/preview_recording.py` for the latest complete run, o
 
 The default reel covers the full simulation in up to 15 seconds and slows very short runs for inspection. Use `--max-seconds` for a different cap, `--full` for simulation-speed playback, and `-o` to choose the MP4 destination. Sensor and actor names come from the archived `capture.yaml`.
 
-Check raw label inputs for a recording or batch with `python data_label.py PATH --with-world`. Use `python tools/preview_recording.py PATH --list` to list production recordings. [Frame pairing and occlusion regression](docs/TOWN10HD_BATCH.md#标注读取与缺帧回归)
+Check raw label inputs for a recording or batch with `python data_label.py PATH --with-world`. Use `python tools/preview_recording.py PATH --list` to list production recordings. [Frame pairing and occlusion regression](docs/TOWN10HD_BATCH.md#labels-and-missing-frames)
 
 ### Town10HD surround demo
 
@@ -158,7 +160,7 @@ Append `--export-ipm NEW_DIRECTORY` to save every master frame as a 500 × 500 R
 - Data visualization
 - Troubleshooting
 
-**[中文用户指南](docs/USER_GUIDE_CN.md)** - 完整的安装和使用指南
+[User guide in Chinese](docs/USER_GUIDE_CN.md)
 
 ### For Developers
 
@@ -172,7 +174,7 @@ Append `--export-ipm NEW_DIRECTORY` to save every master frame as a 500 × 500 R
 - Extending the toolkit
 - Development workflow
 
-**[中文开发者指南](docs/DEVELOPER_CN.md)** - 开发者技术文档
+[Developer guide in Chinese](docs/DEVELOPER_CN.md)
 
 ---
 
@@ -190,9 +192,9 @@ Pre-configured profiles for different dataset styles:
 - **`bev`** - Bird's-eye view camera configuration for map capture
 - **`cosmos`** - Front RGB and semantic segmentation
 - **`full_sensors_test`** - Twelve synchronized streams on one vehicle
-- **`surround_demo`** - Six fisheye views, HSS LiDAR and overhead references
-- **`pedestrian_crossing`** - Crossing pedestrians and a parked ego vehicle
-- **`pedestrian_occlusion`** - Moving ego vehicle, background traffic and crossing pedestrians
+- **[`surround_demo`](docs/SENSOR_CAMERAS.md#surround-view-and-ipm)** - Six fisheye views, HSS LiDAR and overhead references
+- **[`pedestrian_crossing`](docs/PEDESTRIAN_CROSSING.md)** - Crossing pedestrians and a parked ego vehicle
+- **[`pedestrian_occlusion`](docs/PEDESTRIAN_OCCLUSION.md)** - Moving ego vehicle, background traffic and crossing pedestrians
 
 ```bash
 # List available profiles

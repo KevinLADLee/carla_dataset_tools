@@ -1,69 +1,92 @@
-# Town10HD 修正渲染批次
+# Town10HD batch with corrected rendering
 
-## 录制前的验收标准
+[Chinese version](TOWN10HD_CORRECTED_BATCH_CN.md)
 
-1. 固定 CARLA 1.0、Town10HD_Opt、Epic、鱼眼每像素 64 次采样、阻塞回读及独立用户目录的三项遮挡修正。使用原批次的种子与严格路线，17 西向、73 东向、131 南向。沿用前次对照的停放 Tesla、厢式车、背景交通和四名官方控制器行人。每段独立启动服务，保存清单、实际 YAML、渲染参数和配置哈希。
-2. 每段 120 秒按 20 Hz 计为 2,400 个连续 tick，首末时间戳相距 119.95 秒。六路鱼眼、六路共机位实例参考和 HSS 各 2,400 帧，全部 PNG 和 PLY 解码。各路与主索引帧号、时间单调一致，缺帧、重复、乱序、额外帧均为 0，时间戳绝对误差不超过 1 微秒。核对车辆状态、世界快照、行人轨迹和配对相机位姿，逐帧检查鱼眼重投影；HSS 框内零回波单独记录。
-3. 自车移动至少 50 米，驶入原路线检查点 10 米范围，至少一辆背景车移动 5 米，四名行人均到达对侧，轨迹连续、世界 ID 稳定。
-4. 在六个实例机位逐帧记录具名目标的物理射线和实例图。遮挡前锁定原实例码，要求至少连续 3 帧独立几何遮挡且全图旧实例为零。取之后首个至少两条射线确认目标可见的帧，当帧投影框内必须存在原实例，且至少一个几何命中像素属于该实例。分别报告首个轮廓像素、几何首帧、目标像素及同帧 HSS 框内点数。完整事件全部纳入，每段至少有一例车辆和一例行人；从视场外进入、局部遮挡和几何不确定另计。不得以延后一帧的正确结果补配。
-5. 演示视频使用三段本次实录，覆盖车辆与行人的典型再现和三条路线，保留原帧号、种子、机位、实例码及剪辑清单。输出 H.264 MP4，按 20 fps 完整解码并核对画幅、帧数和每段源帧范围。
+## Acceptance criteria set before capture
 
-## 复跑与查证
+1. Use CARLA 1.0, Town10HD_Opt, Epic quality, 64 samples per fisheye pixel, blocking readback and the three occlusion corrections in a separate user directory. Retain the original batch's strict routes and seeds, using seed 17 for the westbound route, 73 for the eastbound route and 131 for the southbound route. Reuse the parked Tesla, van, background traffic and four pedestrians driven by CARLA controllers from the earlier comparison. Start a separate server for each segment and save the manifest, actual YAML, render settings and configuration hash.
+2. At 20 Hz, each 120-second segment must have 2,400 consecutive ticks spanning 119.95 seconds between first and last timestamps. Decode all PNGs and PLY files for 2,400 frames from each of the six fisheyes, six co-located instance references and HSS. Frame IDs and timestamps must increase in step with the master index. Require zero missing, duplicate, out-of-order or extra frames and an absolute timestamp error of at most 1 µs. Verify vehicle status, world snapshots, pedestrian tracks and paired camera poses. Check fisheye reprojection frame by frame and report zero HSS returns inside a box separately.
+3. The ego vehicle must travel at least 50 m and come within 10 m of its original route checkpoint. At least one background vehicle must travel 5 m. All four pedestrians must reach the opposite side with continuous tracks and stable world IDs.
+4. For each named target, record physical rays and instance images at all six camera positions on every frame. Lock the original instance code before occlusion. Require at least 3 consecutive frames of independently confirmed geometric occlusion with no pixels of the original instance anywhere in the image. On the first subsequent frame where at least two rays confirm visibility, the original instance must appear in the projected box and at least one ray-hit pixel must carry its code. Report the first silhouette pixel, first geometrically confirmed frame, target pixel count and corresponding HSS point count inside the box separately. Include all complete events, with at least one vehicle and one pedestrian event per segment. Count entries from outside the field of view, partial occlusions and uncertain geometry separately. A correct result one frame later cannot substitute for a missing first-frame match.
+5. Use all three new segments for the demonstration video. Include representative vehicle and pedestrian reappearances and all three routes. Retain source frame IDs, seeds, camera names, instance codes and an edit list. Fully decode the H.264 MP4 at 20 fps and verify dimensions, frame count and source ranges for each clip.
 
-从仓库根目录在新目录运行下列命令。初次运行会建立批次计划并归档各段实际配置，中断后在同一目录重跑即可复用已完整录制且通过配置核对的段。
+## Repeat and inspect the run
+
+Run the commands below from the repository root with a new output directory. The first run creates a batch plan and archives each segment's actual configuration. After interruption, repeat the command in the same directory to reuse complete segments that pass configuration checks.
 
 ```sh
 .venv/bin/python tools/town10hd_batch.py raw_data/batches/town10hd_corrected_repeat --port 3140 --reappearance
 ```
 
-`--reappearance` 启用修正渲染并为六个机位记录独立几何依据。种子与自车路线来自原批次 YAML，新增目标与先前的 480 帧对照使用同一组定义。各实录目录的 `capture.yaml`、`Engine.ini`、`visibility_rays.jsonl`、`reappearance_frames.csv`、`reappearance.json` 和 `occlusion_acceptance.json` 分别给出输入、渲染设置、独立几何参考、逐帧身份、再现事件以及完整的多传感器核对。批次的 `edit.json` 将视频中的帧映射到原录制；视频中几何采样中心用圆圈标出，实例细节中薄荷绿色代表原实例码，HSS 框内点数注明对应的几何首帧。
+`--reappearance` enables the rendering corrections and records independent geometric evidence at all six camera positions. The seeds and ego routes come from the original batch YAML. The added targets use the definitions from the earlier 480-frame comparison. Each recording directory contains the input `capture.yaml`, rendering settings `Engine.ini`, geometric reference `visibility_rays.jsonl`, per-frame identities `reappearance_frames.csv`, reappearance events `reappearance.json` and full multi-sensor checks `occlusion_acceptance.json`. The batch's `edit.json` maps video frames to source recordings. Circles mark geometric sample centers in the video. Mint green highlights the original instance code in the detail view. HSS counts inside the box refer to the first frame with geometric confirmation.
 
-机位覆盖六路实例参考，目标清单为 delivery_van、traffic_sedan、traffic_suv、parked_target 和四名过街行人。独立射线的取样距离为 65 米。射线全部先命中其他车辆且原实例完全消失时，才计为车辆造成的完整遮挡。每个机位先剔除同一实例码同时对应多个目标的票，再汇总同一个世界 tick 的机位证据。有歧义的机位不参与该票，每个 tick 最多贡献一票，至少三个不同世界帧达成唯一对应后锁定。再现事件还须在本机位有遮挡前的同码命中。每次录制独立绑定；相同车辆或行人在另一个种子的图像中可以具有不同实例码。
+The six instance references cover delivery_van, traffic_sedan, traffic_suv, parked_target and four crossing pedestrians. Independent rays sample up to 65 m. A complete vehicle occlusion requires every ray to hit another vehicle first and the original instance to disappear entirely. At each camera, discard votes assigning one instance code to multiple targets, then combine evidence from all cameras at the same world tick. Ambiguous views abstain. Each tick contributes at most one vote. A unique association must hold across at least three distinct world frames before it becomes fixed. A reappearance also requires a pre-occlusion hit with the same code in that camera. Each run establishes its own associations. The same vehicle or pedestrian can have a different code under another seed.
 
-## 实录中的错误对照
+## Negative controls on recorded data
 
-种子 17 的实录副本在第 8,281 帧交换了停放 Tesla 的实例码 1931 与遮挡厢式车的 1708。交换后，Tesla 的投影框内仍有 37,371 个像素带有原实例码，但命中 Tesla 的参考像素中同码像素为零，验收准确报错。行人首帧 8,251 的 2276 与 2262 互换也在该帧被检出。将一帧 HSS 时间戳偏移 50 毫秒时，即使索引仍有完整的 2,400 项，时钟检查也失败。原始文件的 SHA-256 经复核一致。[实录副本错误注入](../raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/negative_controls.json)
+In a copy of the seed 17 recording, we swapped the parked Tesla's code 1931 with the occluding van's 1708 at frame 8,281. The Tesla's projected box still contained 37,371 pixels with its original code, but none of the reference pixels that hit the Tesla had that code. The check correctly failed. Swapping 2276 and 2262 on the pedestrian's first frame, 8,251, also triggered an error on that frame. Shifting one HSS timestamp by 50 ms failed the clock check even though the index still had all 2,400 entries. The original file SHA-256 hashes remained unchanged. [Fault injection on recording copies](#evidence-1)
 
-## 批次来源
+## Batch provenance
 
-逐项比对了旧批次三份实录 YAML 与本次配置。每个种子的自车出生点、严格路线的全部途经点与速度、13 路传感器、世界步长和录制设置均相同。每段使用新的 CARLA 服务、独立渲染目录和本段的世界帧号。[三条路线的逐项比对](../raw_data/batches/town10hd_corrected_20261206/route_comparison.json)
+We compared all three original recording YAMLs against the current settings field by field. Each seed retained the ego spawn point, all strict route waypoints and speeds, 13 sensor streams, world time step and recording settings. Each segment used a fresh CARLA server, a separate render directory and its own world frame IDs. [Three-route comparison](#evidence-2)
 
-首次西向采集在写出 787 组可见性记录后收到终止信号。该段单独封存，随后的一次服务启动也未产出完整数据。正式西向段从头录满 2,400 帧，批次验收和视频只引用完整录制。[中断记录](../raw_data/batches/town10hd_corrected_20261206/preflight/interrupted_west/interruption.json)
+The first westbound attempt received a termination signal after writing 787 groups of visibility records. We archived it separately. A subsequent server launch also produced no complete recording. The accepted westbound segment started over and recorded all 2,400 frames. The batch report and video reference only complete runs. [Interruption log](#evidence-3)
 
-## 2026-12-06 实录结果
+## Live results from 2026-12-06
 
-三段均通过录制前的标准。每段 120 秒，2,400 个连续世界帧，行人四条轨迹均完整到达对侧。表内事件按独立机位计数。[批次验收 JSON](../raw_data/batches/town10hd_corrected_20261206/batch_acceptance.json)
+All three segments passed the predefined criteria. Each covered 120 seconds and 2,400 consecutive world frames. All four pedestrian tracks reached the opposite side. Events in the table count each camera independently. [Batch acceptance JSON](#evidence-4)
 
-| 种子与路线 | 世界帧范围 | 自车行程 | 最近检查点距离 | 车辆 / 行人再现 | 首帧漏画或错码 |
+| Seed and route | World frames | Ego distance | Closest checkpoint distance | Vehicle / pedestrian reappearances | Missing or incorrect first-frame codes |
 | --- | --- | ---: | ---: | ---: | ---: |
-| [17 · 西向](../raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/batch_validation.json) | 8058–10457 | 216.26 m | 0.36 m | 1 / 2 | 0 |
-| [73 · 东向](../raw_data/batches/town10hd_corrected_20261206/east_avenue/record_2026_1206_1308/batch_validation.json) | 9166–11565 | 235.22 m | 0.18 m | 1 / 2 | 0 |
-| [131 · 南向](../raw_data/batches/town10hd_corrected_20261206/south_corridor/record_2026_1206_1403/batch_validation.json) | 8888–11287 | 196.32 m | 0.18 m | 1 / 2 | 0 |
+| [17 · Westbound](#evidence-5) | 8058–10457 | 216.26 m | 0.36 m | 1 / 2 | 0 |
+| [73 · Eastbound](#evidence-6) | 9166–11565 | 235.22 m | 0.18 m | 1 / 2 | 0 |
+| [131 · Southbound](#evidence-7) | 8888–11287 | 196.32 m | 0.18 m | 1 / 2 | 0 |
 
-### 遮挡首帧
+### First frame after occlusion
 
-逐帧核对 4 辆具名车和 4 名行人在六个机位的 345,600 条记录。每段八个目标均取得唯一绑定。三条路线共用起始路段，九个完整事件来自同一辆停放 Tesla 和同一名过街行人，后者在两个机位分别经历完整遮挡。另外 19 次候选转移只达到局部遮挡。两辆匿名背景交通车参与场景及世界轨迹检查，逐像素首帧核验的对象为上述八个具名目标。
+We checked 345,600 records frame by frame for 4 named vehicles and 4 pedestrians across six camera positions. All eight targets in each run had unique associations. The three routes share the same initial stretch. All nine complete events involved the same parked Tesla and the same crossing pedestrian, who experienced full occlusion in two cameras. Another 19 candidate transitions reached only partial occlusion. Two unnamed background vehicles participated in the scenario and world trajectory checks. Pixel-level first-frame verification covered the eight named targets.
 
-| 种子 | 目标、机位 | 原实例码 | 连续完全遮挡帧数 | 首个轮廓像素帧 | 几何确认首帧 | 首帧目标像素 | 同帧 HSS 框内点数 |
+| Seed | Target and view | Original code | Consecutive fully occluded frames | First silhouette frame | First geometric confirmation | Target pixels at confirmation | HSS points inside box in that frame |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 17 | 行人 return_02 · 正前 | 2276 | 52 | 8249 | 8251 | 243 | 0 |
-| 17 | 行人 return_02 · 左前 | 2276 | 92 | 8275 | 8275 | 176 | 93 |
-| 17 | Tesla · 左前 | 1931 | 62 | 8276 | 8281 | 4533 | 398 |
-| 73 | 行人 return_02 · 正前 | 2246 | 52 | 9357 | 9359 | 243 | 0 |
-| 73 | 行人 return_02 · 左前 | 2246 | 92 | 9383 | 9383 | 176 | 78 |
-| 73 | Tesla · 左前 | 1931 | 62 | 9384 | 9389 | 4533 | 412 |
-| 131 | 行人 return_02 · 正前 | 2258 | 52 | 9079 | 9081 | 243 | 0 |
-| 131 | 行人 return_02 · 左前 | 2258 | 92 | 9105 | 9105 | 176 | 90 |
-| 131 | Tesla · 左前 | 1931 | 62 | 9106 | 9111 | 4533 | 446 |
+| 17 | Pedestrian return_02 · front | 2276 | 52 | 8249 | 8251 | 243 | 0 |
+| 17 | Pedestrian return_02 · front-left | 2276 | 92 | 8275 | 8275 | 176 | 93 |
+| 17 | Tesla · front-left | 1931 | 62 | 8276 | 8281 | 4533 | 398 |
+| 73 | Pedestrian return_02 · front | 2246 | 52 | 9357 | 9359 | 243 | 0 |
+| 73 | Pedestrian return_02 · front-left | 2246 | 92 | 9383 | 9383 | 176 | 78 |
+| 73 | Tesla · front-left | 1931 | 62 | 9384 | 9389 | 4533 | 412 |
+| 131 | Pedestrian return_02 · front | 2258 | 52 | 9079 | 9081 | 243 | 0 |
+| 131 | Pedestrian return_02 · front-left | 2258 | 92 | 9105 | 9105 | 176 | 90 |
+| 131 | Tesla · front-left | 1931 | 62 | 9106 | 9111 | 4533 | 446 |
 
-几何确认首帧上，每例都有独立射线命中原实例码。左前 Tesla 和正前行人的轮廓像素分别提前 5 帧和 2 帧出现，左前行人的像素与几何确认同步。三次正前行人再现的 HSS 目标框均为零回波，这三个世界帧各自有完整且时间一致的 HSS 点云。[西向逐帧证据](../raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/reappearance_frames.csv) · [东向逐帧证据](../raw_data/batches/town10hd_corrected_20261206/east_avenue/record_2026_1206_1308/reappearance_frames.csv) · [南向逐帧证据](../raw_data/batches/town10hd_corrected_20261206/south_corridor/record_2026_1206_1403/reappearance_frames.csv)
+In every event, at least one independent ray hit a pixel with the original instance code on the first frame of geometric visibility. Silhouette pixels appeared 5 frames earlier for the front-left Tesla and 2 frames earlier for the front pedestrian. The front-left pedestrian's pixels appeared at geometric confirmation. The three front-view pedestrian reappearances had zero HSS returns inside the target box. Each of those world frames still had a complete, synchronized HSS point cloud. [Westbound frame evidence](#evidence-8) · [Eastbound frame evidence](#evidence-9) · [Southbound frame evidence](#evidence-10)
 
-### 传感器与世界轨迹
+### Sensors and world tracks
 
-三段实际解码 43,200 张鱼眼 RGB、43,200 张配对实例图和 7,200 帧 HSS。13 路索引缺失、重复、乱序、额外帧均为 0，各路对主时钟的最大偏差为 0 秒。六个机位在每个 tick 都完成了实例边界到真实鱼眼 RGB 的重投影。按段、机位汇总，边缘距离的中位数均为 0.955 像素，3 像素以内的平均比例为 93.21%–97.04%。
+Across three segments, we decoded 43,200 fisheye RGB images, 43,200 paired instance images and 7,200 HSS frames. All 13 stream indices had zero missing, duplicate, out-of-order or extra frames. The maximum offset from the master clock was 0 s. At each tick, we reprojected the instance boundaries onto the recorded fisheye RGB images at all six camera positions. Each segment and camera had a median edge distance of 0.955 pixels. The mean fraction within 3 pixels ranged from 93.21% to 97.04%.
 
-每段 154 个世界对象 ID（含地图车辆）都覆盖 2,400 帧，时间戳均与主索引一致，五辆具名车的状态与世界位置最大差值为 0 米。全体对象的最大相邻帧位移依次为 0.2921、0.2925、0.2964 米。[西向世界轨迹核对](../raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/world_id_continuity.json) · [东向世界轨迹核对](../raw_data/batches/town10hd_corrected_20261206/east_avenue/record_2026_1206_1308/world_id_continuity.json) · [南向世界轨迹核对](../raw_data/batches/town10hd_corrected_20261206/south_corridor/record_2026_1206_1403/world_id_continuity.json)
+In each segment, 154 world object IDs, including vehicles on the map, covered all 2,400 frames with timestamps matching the master index. The maximum position discrepancy between status records and world coordinates for the five named vehicles was 0 m. The largest displacement between adjacent frames over all objects was 0.2921, 0.2925 and 0.2964 m for the three runs respectively. [Westbound tracks](#evidence-11) · [Eastbound tracks](#evidence-12) · [Southbound tracks](#evidence-13)
 
-### 演示视频
+### Demonstration video
 
-每条路线各选行人首帧、车辆首帧和路线检查点，共九个片段。六路鱼眼、原实例高亮及 HSS 取自同一世界帧，检查点展示六路环视拼接的地面 IPM。视频为 1440 × 810 H.264、20 fps、50.45 秒。独立完整解码 1,009 帧，并对照原始主索引核对了每个剪辑区间、配置哈希、事件实例及九个关键帧的画面。[观看演示](../raw_data/batches/town10hd_corrected_20261206/highlights.mp4) · [剪辑与源帧映射](../raw_data/batches/town10hd_corrected_20261206/edit.json) · [视频复核结果](../raw_data/batches/town10hd_corrected_20261206/video_validation.json)
+Each route contributes three clips showing the first pedestrian reappearance frame, the first vehicle reappearance frame and the route checkpoint, for nine clips in total. The six fisheye views, highlighted original instance and HSS points share the same world frame. The checkpoint shows a ground-plane IPM stitched from all six views. The H.264 video runs for 50.45 seconds at 1440 × 810 and 20 fps. An independent check decoded all 1,009 frames and compared each clip range, configuration hash, event instance and the contents of nine key frames with the original master index. [Watch the demonstration](#evidence-14) · [Edit and source frame mapping](#evidence-15) · [Video verification](#evidence-16)
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>Fault injection on recording copies — `raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/negative_controls.json`
+- <a name="evidence-2"></a>Three-route comparison — `raw_data/batches/town10hd_corrected_20261206/route_comparison.json`
+- <a name="evidence-3"></a>Interruption log — `raw_data/batches/town10hd_corrected_20261206/preflight/interrupted_west/interruption.json`
+- <a name="evidence-4"></a>Batch acceptance JSON — `raw_data/batches/town10hd_corrected_20261206/batch_acceptance.json`
+- <a name="evidence-5"></a>17 · Westbound — `raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/batch_validation.json`
+- <a name="evidence-6"></a>73 · Eastbound — `raw_data/batches/town10hd_corrected_20261206/east_avenue/record_2026_1206_1308/batch_validation.json`
+- <a name="evidence-7"></a>131 · Southbound — `raw_data/batches/town10hd_corrected_20261206/south_corridor/record_2026_1206_1403/batch_validation.json`
+- <a name="evidence-8"></a>Westbound frame evidence — `raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/reappearance_frames.csv`
+- <a name="evidence-9"></a>Eastbound frame evidence — `raw_data/batches/town10hd_corrected_20261206/east_avenue/record_2026_1206_1308/reappearance_frames.csv`
+- <a name="evidence-10"></a>Southbound frame evidence — `raw_data/batches/town10hd_corrected_20261206/south_corridor/record_2026_1206_1403/reappearance_frames.csv`
+- <a name="evidence-11"></a>Westbound tracks — `raw_data/batches/town10hd_corrected_20261206/west_avenue/record_2026_1206_1223/world_id_continuity.json`
+- <a name="evidence-12"></a>Eastbound tracks — `raw_data/batches/town10hd_corrected_20261206/east_avenue/record_2026_1206_1308/world_id_continuity.json`
+- <a name="evidence-13"></a>Southbound tracks — `raw_data/batches/town10hd_corrected_20261206/south_corridor/record_2026_1206_1403/world_id_continuity.json`
+- <a name="evidence-14"></a>Watch the demonstration — `raw_data/batches/town10hd_corrected_20261206/highlights.mp4`
+- <a name="evidence-15"></a>Edit and source frame mapping — `raw_data/batches/town10hd_corrected_20261206/edit.json`
+- <a name="evidence-16"></a>Video verification — `raw_data/batches/town10hd_corrected_20261206/video_validation.json`

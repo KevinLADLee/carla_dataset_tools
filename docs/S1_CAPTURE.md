@@ -1,17 +1,19 @@
-# S1 单实例长时采集验收
+# S1 acceptance for long single-server captures
 
-2026-12-15。先在 CARLA 1.0 Linux 发行包和配套 wheel 上验证固定步长单实例。配置使用 Town01_Opt、种子 17、Traffic Manager 控制的一辆自车、前视 RGB 和旋转 LiDAR，Epic 离屏渲染。容量结论仅适用于实测配置。
+[Chinese version](S1_CAPTURE_CN.md)
 
-## 预定标准
+On 2026-12-15, we tested a single instance at a fixed simulation step using the CARLA 1.0 Linux release and matching wheel. The run used Town01_Opt, seed 17, one ego vehicle under Traffic Manager control, front RGB, rotating LiDAR and Epic offscreen rendering. Capacity estimates apply only to this configuration.
 
-1. 世界以 0.05 s 步长同步运行，每步保存。长测连续推进 72,000 步，覆盖一小时仿真时间。首末时间差为 3,599.95 s，允许每步浮点误差 10 µs。必须有 72,000 个连续帧组、144,000 条传感器观测。每帧检查传感器原始数据、位姿、车体状态、世界 ID 和主时钟，跨表偏差不超过 1 µs。缺帧、重复、乱序、错时均为零。
-2. 配置每 200 个完整帧组发布一次索引，正式队列上限为每路 8 个回调。检查跨段帧号和时间连续，内存索引峰值不超过一段。记录墙钟、磁盘占用、写入耗时 P95、客户端峰值 RSS、显存及分段趋势。通过真实采集的一段 600 帧转弯或停车窗口核对时钟、动作、轨迹和对象，模拟缺失文件应报出具体帧号和传感器。
-3. 分别验证正常收尾、SIGTERM、强制终止、索引写盘失败和服务中断。已发布索引须可校验和读取，任何未提交尾部均不可见。禁止将有损或中断录制升级为完整结果，禁止在运行时执行修复。旧实录仍能按原有格式读取。
-4. 实测与合成测试分开报告。中断恢复指找回已发布的前缀，重新采集使用新目录，不尝试复原 CARLA 世界的内部状态。
+## Acceptance criteria
 
-## 复跑
+1. Advance the world synchronously in 0.05 s steps and save every step. Run 72,000 consecutive steps for one hour of simulation. The first and last timestamps should span 3,599.95 s, allowing 10 µs of floating-point error per step. Require 72,000 consecutive frame groups and 144,000 sensor observations. For every frame, check raw payloads, poses, vehicle state, world IDs and the master clock. Cross-table offsets must stay within 1 µs. Reject missing, duplicate, out-of-order or mistimed frames.
+2. Publish indices every 200 complete groups. Limit the production queue to eight callbacks per stream. Check sequence and time continuity at segment boundaries. Peak in-memory index size must fit in one segment. Track wall time, disk use, P95 write time, peak client RSS, GPU memory and trends across segments. Verify clocks, controls, trajectories and objects over a 600-frame turning or stopping window from a live run. Removing a file must produce an error naming the frame and sensor.
+3. Test normal shutdown, SIGTERM, forced termination, an index write failure and a server outage separately. Published indices must remain verifiable and readable. Keep all uncommitted data invisible. Never promote a damaged or interrupted recording to complete or run repairs during capture. Existing recordings must remain readable in their original format.
+4. Report live and synthetic results separately. Recovery retrieves the published prefix. Use a new directory for another capture. Recovery does not reconstruct CARLA's internal world state.
 
-在仓库根目录运行，选择一组空闲的连续四端口。示例由录制器独占启动服务并在结束后关闭。指标脚本记录 Python 客户端内存，显存为整卡采样，磁盘用量包括输出根下的所有文件。每次使用新目录。
+## Repeat the tests
+
+Run these commands from the repository root with four consecutive free ports. The recorder starts and stops its own dedicated server. The metrics script measures Python client memory, samples GPU memory across the entire card and includes every file under the output root in disk usage. Use a new directory for each run.
 
 ```sh
 audit=$(mktemp -d "$PWD/raw_data/s1-XXXXXXXX")
@@ -21,68 +23,86 @@ audit=$(mktemp -d "$PWD/raw_data/s1-XXXXXXXX")
 .venv/bin/python tests/validate_long_capture.py "$audit"/takes/record_*
 ```
 
-验收器按帧读入 RGB、PLY、车体状态和世界快照，检查绝对帧号、时间戳、点数、坐标、有无额外行和外参。车辆位置与对应世界 ID 的误差须小于 1 mm。按车体位姿和标定恢复传感器位姿，位置误差须小于 1 mm，旋转矩阵元素误差须小于 0.0001。默认转弯窗口为第 601–1,200 个帧组，可用 `--turn-offset` 指定其他窗口的零基起点。要求航向角跨度超过 30°，且最大绝对转向输入超过 0.1。
+The verifier reads RGB, PLY, vehicle state and world snapshots frame by frame. It checks absolute frame IDs, timestamps, point counts, coordinates, extra rows and extrinsics. Vehicle position must agree with the corresponding world actor ID to within 1 mm. Reconstruct sensor poses from the vehicle pose and calibration. Position error must be below 1 mm and rotation matrix element errors below 0.0001. The default turning window covers groups 601–1,200. Use `--turn-offset` for a different zero-based starting offset. Heading must span more than 30°, and maximum absolute steering input must exceed 0.1.
 
-### 已提交范围和故障恢复
+### Committed data and recovery
 
-`recording.index_segment_frames` 是每段的完整帧组数，默认为 200。每段只向现有三个层级的 CSV 追加行，不需要合并零散文件。录制器同步写入索引后，原子替换 `dataset_info.json`，将每份索引的已发布字节数、累计 SHA-256、段号和最后一帧同时对外公布。读取时校验这个已发布前缀，忽略尚未提交的尾部。摘要仅覆盖索引，原始观测的校验和解码由验收器完成。
+`recording.index_segment_frames` specifies complete frame groups per segment and defaults to 200. Each segment appends rows to the existing three levels of CSV indices, avoiding a separate file merge. After synchronizing index writes, the recorder atomically replaces `dataset_info.json` to publish each index's committed byte count and cumulative SHA-256 together with the segment number and last frame. Readers verify this prefix and ignore any uncommitted tail. The hashes cover indices only. The verifier checks and decodes raw observations separately.
 
-- 正常结束或收到 SIGTERM 时，录制器会将已写完的尾段一并提交。SIGTERM 后的录制仍标记为 `partial`。
-- 强制终止或盘满时，磁盘可能保留额外文件或残行。先运行下方第一条命令只读校验。若录制器已停止且清单仍为 `running`，可执行第二条命令将其标记为 `partial`。零帧时标记为 `failed`。该命令会拒绝仍被录制器锁定的目录、已完成的录制和校验不通过的索引。
-- 使用 [RecordingReader](RECORDING_READER.md) 并指定 `allow_partial=True` 可只读打开已提交前缀。未提交尾部保持原状，不参与标注和回放。恢复操作不会重放丢失的世界状态或继续向旧目录写数据。此机制针对进程和服务故障，未验证主机突然断电。
+- On normal exit or SIGTERM, the recorder also commits completed groups in the last short segment. A recording interrupted by SIGTERM remains `partial`.
+- Forced termination or a full disk can leave extra files or incomplete rows. First run the read-only check below. If the recorder has stopped and the manifest still says `running`, the second command marks the recording `partial`, or `failed` if there are zero frames. The command rejects directories still locked by a recorder, completed recordings and indices that fail verification.
+- Use [RecordingReader](RECORDING_READER.md) with `allow_partial=True` for read-only access to the committed prefix. Uncommitted tails remain untouched and are excluded from labeling and replay. Recovery neither replays lost world state nor appends more capture data to the old directory. Tests covered process and server failures. Sudden host power loss remains untested.
 
 ```sh
 .venv/bin/python tools/recover_recording.py "$audit"/takes/record_*
-# 仅在录制进程已经退出且清单仍为 running 时执行
+# Run only after the recorder exits and only if the manifest still says running.
 .venv/bin/python tools/recover_recording.py "$audit"/takes/record_* --mark-interrupted
 ```
 
-单独运行故障测试时，确保本机 8000 端口及指定的 CARLA 服务端口空闲。测试为每一项新建独立服务和录制进程，只向自己启动的子进程发信号。
+To run fault tests separately, free local port 8000 and the specified CARLA server ports. Each case launches a fresh server and recorder process. Tests signal only their own child processes.
 
 ```sh
 .venv/bin/python -m unittest tests.test_index_checkpoint tests.test_recording_reader tests.test_capture_barrier
 .venv/bin/python tests/smoke_capture_recovery.py "$audit/faults" --port 3470
 ```
 
-## 2026-12-15 实测
+## Measurements on 2026-12-15
 
-设备为 RTX 4090。使用[实测配置](../config/examples/long_capture.yaml)，前视 RGB 为 320 × 240，16 线 LiDAR 的标称发射率为每秒 100,000 点，转频为 20 Hz。录制样例和日志保存在本机 `raw_data/audits/s1_20261215/`，仓库只保存代码、配置和说明。
+We used an RTX 4090 and the [test configuration](../config/examples/long_capture.yaml) with front RGB at 320 × 240 and a 16-channel LiDAR rated at 100,000 points per second and 20 Hz rotation. Recordings and logs remain local under `raw_data/audits/s1_20261215/`. The repository holds only code, configurations and documentation.
 
-### 预验收及反例
+### Preliminary run and negative controls
 
-先用相同负载运行 601 步。绝对帧 8480–9080 共写入 1,202 条观测，提交段长为 200、200、200、1。用独立副本移走第 8680 帧 RGB 或 LiDAR 时，读取器均指出对应文件和传感器。前后帧 8679、8681 可正常读取。将该帧 LiDAR 位姿时间偏移 50 ms、交换图像索引、截断主索引也分别被检出。[故障注入结果](../raw_data/audits/s1_20261215/negative_controls.json)
+A 601-step run with the same workload wrote 1,202 observations for absolute frames 8480–9080 in segments of 200, 200, 200 and 1 groups. In separate copies, removing either RGB or LiDAR for frame 8680 caused the reader to identify the affected file and sensor. Frames 8679 and 8681 remained readable. The verifier also detected a 50 ms offset in that frame's LiDAR pose timestamp, swapped image index entries and a truncated master index. [Fault injection results](#evidence-1)
 
-### 持续采集与资源
+### Sustained capture and resource use
 
-绝对帧 8695–80694 共提交 360 段。首末时间戳相差 3,599.950054 秒。每段最多在内存缓存 200 个帧组，两路传感器各自的队列峰值均为 1。[录制清单](../raw_data/audits/s1_20261215/hour/record_2026_1215_0256/dataset_info.json) · [原始指标](../raw_data/audits/s1_20261215/hour.json) · [资源趋势](../raw_data/audits/s1_20261215/hour_resources.json)
+The recorder committed 360 segments covering absolute frames 8695–80694. The first and last timestamps differed by 3,599.950054 seconds. At most 200 groups per segment stayed in memory. Both sensor queues peaked at one entry. [Recording manifest](#evidence-2) · [Raw metrics](#evidence-3) · [Resource trends](#evidence-4)
 
-逐帧解码 72,000 张 RGB 图像和 72,000 份 PLY，共 155,824,235 个 LiDAR 点。未发现丢帧、重复、乱序或跨传感器错时。世界步长最大误差为 7.46 × 10⁻¹⁰ s 以内。自车 ID 193 的世界坐标与车体状态逐帧一致，行驶约 16.22 km。传感器挂载位置最大误差为 0.043 mm。按时间窗读取 9295–9894 帧，600 个帧组完整，航向角跨度 92.09°，最大绝对转向输入 0.80。[逐帧校验汇总](../raw_data/audits/s1_20261215/hour_validation.json)
+We decoded 72,000 RGB images and 72,000 PLY files containing 155,824,235 LiDAR points. We found no missing, duplicate, out-of-order or misaligned frames. Maximum world step error was within 7.46 × 10⁻¹⁰ s. The world position of ego vehicle ID 193 agreed with vehicle state on every frame. The vehicle traveled about 16.22 km. Maximum sensor mount position error was 0.043 mm. A time-window read of frames 9295–9894 returned all 600 groups. Heading spanned 92.09° and maximum absolute steering input reached 0.80. [Frame verification summary](#evidence-5)
 
-| 指标 | 结果 |
+| Metric | Result |
 | --- | --- |
-| 实际耗时，含启动与关闭服务 | 1,575.44 s，约 26 分 15 秒 |
-| 平均完整帧组数 | 45.70 组/墙钟秒 |
-| 磁盘分配量，含原始文件、索引及服务日志 | 11.49 GiB/仿真小时 |
-| 保存阶段耗时 P95 | 25.765 ms，包含等待回调和按段提交 |
-| 客户端峰值 RSS | 297.81 MiB |
-| 显存峰值 | 10,982 MiB，整卡每 5 s 采样，含其他进程 |
+| Wall time including server startup and shutdown | 1,575.44 s, about 26 min 15 s |
+| Mean complete frame groups | 45.70 per wall-clock second |
+| Allocated disk space including raw files, indices and server logs | 11.49 GiB per simulated hour |
+| P95 save time | 25.765 ms including callback waits and segment commits |
+| Peak client RSS | 297.81 MiB |
+| Peak GPU memory | 10,982 MiB sampled every 5 s across the entire card, including other processes |
 
-每 12,000 帧观察一次，六个窗口实际吞吐依次为 64.82、65.99、43.24、39.59、39.19、39.46 组/秒。容量规划时应参考后半程持续速度。六路鱼眼与 HSS 的渲染成本及文件体积不同，需要独立压测。
+Throughput over six successive 12,000-frame windows was 64.82, 65.99, 43.24, 39.59, 39.19 and 39.46 groups per second. Use sustained throughput from the second half for capacity planning. Six fisheyes and HSS have different rendering costs and file sizes and require a separate stress test.
 
-**内存边界。** 单独模拟相同数量的索引行，200 帧分段的峰值 RSS 相对进程基线增加 520 KiB，整段缓存时增加 108,068 KiB。实机客户端整体在第 10,000 帧后依然以约 0.19 KiB/帧的斜率增长。分段索引隔离测试未复现同等增长，尚不能断言客户端内存已稳定。需继续区分原生客户端、传感器回调和写入器的开销。[独立进程对照测量](../raw_data/audits/s1_20261215/index_memory/results.json)
+**Memory limits.** A separate simulation of the same number of index rows raised peak RSS by 520 KiB over the process baseline with 200-frame segments and by 108,068 KiB when buffering the whole recording. In the live run, total client RSS still grew by about 0.19 KiB per frame after frame 10,000. Isolated segmented indexing did not reproduce that growth. Stable client memory usage remains unconfirmed. Further measurements should separate costs for the native client, sensor callbacks and writers. [Isolated process comparison](#evidence-6)
 
-### 故障边界
+### Failure handling
 
-首次断服试验暴露了清理顺序问题。模拟器停止后，客户端先等完 120 s 的渲染超时，随后还会为每个 Actor 的销毁重复等待。测试在 300 s 后结束该进程，恢复工具找回首段 20 帧。[首次断服后恢复结果](../raw_data/audits/s1_20261215/faults/disconnect/recovered.json)
+The first outage test exposed a cleanup ordering issue. After the simulator stopped, the client waited for the 120 s rendering timeout and then waited again for each actor destruction. The test terminated the process after 300 s. The recovery tool retrieved the first 20-frame segment. [First outage recovery](#evidence-7)
 
-修复后先发布本地已完成的帧和失败原因，再检查远程服务。模拟器不可达时跳过远程销毁，仍关闭本地写入线程、轨迹文件和独占服务。复测在 122.13 s 后退出，保留 26 个已完成帧组及全部 52 条观测，状态为 `partial`。[断服复测](../raw_data/audits/s1_20261215/faults_final/disconnect/result.json)
+After the fix, the recorder publishes locally completed frames and the failure reason before checking the remote server. When the simulator is unreachable, the recorder skips remote destruction while still closing local writer threads, track files and the dedicated server. The rerun exited after 122.13 s with 26 completed groups and all 52 observations. The status was `partial`. [Outage rerun](#evidence-8)
 
-故障测试每 20 帧提交一次。SIGTERM 后保留 26 个帧组，包含未凑满整段的 6 帧。SIGKILL 后清单停留在 `running`，恢复时保留 20 帧，磁盘上的 5 张未提交图片没有进入可读范围。两次测试均逐帧解码可恢复部分，且无法通过读取器访问下一帧。[SIGTERM 结果](../raw_data/audits/s1_20261215/faults_final/sigterm/result.json) · [SIGKILL 结果](../raw_data/audits/s1_20261215/faults_final/sigkill/result.json)
+Fault tests committed every 20 frames. SIGTERM preserved 26 groups, including the six frames in the short final segment. SIGKILL left the manifest at `running`. Recovery retained 20 frames and excluded the five uncommitted images on disk. Both tests decoded every recoverable frame and confirmed that the reader denied access to the next frame. [SIGTERM results](#evidence-9) · [SIGKILL results](#evidence-10)
 
-上述一小时长测完成后才调整了断服清理顺序。调整后的正常退出另行复录 601 帧，四段索引和 1,202 条观测全部通过验收。[复录清单](../raw_data/audits/s1_20261215/check_final/record_2026_1215_0327/dataset_info.json)
+The outage cleanup order changed after the one-hour test. A separate 601-frame run tested normal shutdown after the change. All four index segments and 1,202 observations passed. [Rerun manifest](#evidence-11)
 
-索引写入故障通过测试注入 ENOSPC，模拟车载索引已追加、世界索引尚未写完时盘满。核对清单仍指向上一段，并验证清理流程不会重复追加。清单替换失败后，即使磁盘上多出完整行和损坏的 UTF-8 尾部，预览、标注和流式读取均以清单为界。[索引回归](../tests/test_index_checkpoint.py)
+A test injected ENOSPC to simulate a full disk after the vehicle index append but before completion of the world index write. The manifest still pointed to the previous segment and cleanup avoided duplicate appends. When manifest replacement failed, preview, labeling and streaming reads all respected the manifest boundary even with extra complete rows and a damaged UTF-8 tail on disk. [Index regression](../tests/test_index_checkpoint.py)
 
-### 最终回归
+### Final regression
 
-221 项单元测试通过。实机复跑六帧道路参考、13 个内置配置、15 种写入器、混合采样和双轮三帧录制。离线读取器分别遍历新旧两批 CARLA 1.0 实录，每批 4 段、15 种传感器、97 条观测，数量与逐项解码结果一致。[实机回归日志](../raw_data/audits/s1_20261215/regression/) · [单元测试日志](../raw_data/audits/s1_20261215/unit_final.log)
+All 221 unit tests passed. Live reruns covered a six-frame road reference, 13 bundled profiles, 15 writer types, mixed sampling rates and two three-frame captures. The offline reader scanned both new and historical CARLA 1.0 batches. Each contained four recordings, 15 sensor types and 97 observations. Counts matched individual decoding results. [Live regression log](#evidence-12) · [Unit test log](#evidence-13)
+
+## Local evidence
+
+Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+
+- <a name="evidence-1"></a>Fault injection results — `raw_data/audits/s1_20261215/negative_controls.json`
+- <a name="evidence-2"></a>Recording manifest — `raw_data/audits/s1_20261215/hour/record_2026_1215_0256/dataset_info.json`
+- <a name="evidence-3"></a>Raw metrics — `raw_data/audits/s1_20261215/hour.json`
+- <a name="evidence-4"></a>Resource trends — `raw_data/audits/s1_20261215/hour_resources.json`
+- <a name="evidence-5"></a>Frame verification summary — `raw_data/audits/s1_20261215/hour_validation.json`
+- <a name="evidence-6"></a>Isolated process comparison — `raw_data/audits/s1_20261215/index_memory/results.json`
+- <a name="evidence-7"></a>First outage recovery — `raw_data/audits/s1_20261215/faults/disconnect/recovered.json`
+- <a name="evidence-8"></a>Outage rerun — `raw_data/audits/s1_20261215/faults_final/disconnect/result.json`
+- <a name="evidence-9"></a>SIGTERM results — `raw_data/audits/s1_20261215/faults_final/sigterm/result.json`
+- <a name="evidence-10"></a>SIGKILL results — `raw_data/audits/s1_20261215/faults_final/sigkill/result.json`
+- <a name="evidence-11"></a>Rerun manifest — `raw_data/audits/s1_20261215/check_final/record_2026_1215_0327/dataset_info.json`
+- <a name="evidence-12"></a>Live regression log — `raw_data/audits/s1_20261215/regression/`
+- <a name="evidence-13"></a>Unit test log — `raw_data/audits/s1_20261215/unit_final.log`

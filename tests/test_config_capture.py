@@ -45,7 +45,8 @@ class CaptureGenerationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.spec['recording']['frame_total'] = 100
         self.assertEqual(yaml.safe_load(short.read_bytes()), self.spec)
-        self.assertNotIn('10 秒', short.read_text())
+        self.assertIn('10 seconds', self.output.read_text())
+        self.assertNotIn('10 seconds', short.read_text())
         self.assertEqual(self.output.read_bytes(), DEFAULT_CONFIG.read_bytes())
 
     def test_invalid_duration_or_options_do_not_create_output(self):

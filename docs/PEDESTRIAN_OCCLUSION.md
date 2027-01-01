@@ -1,20 +1,22 @@
-# Town10HD 移动自车与行人遮挡验收
+# Pedestrian occlusion with a moving ego vehicle in Town10HD
 
-## 录制前约定
+[Chinese version](PEDESTRIAN_OCCLUSION_CN.md)
 
-1. Town10HD_Opt 同步固定步长 0.05 秒，连续录制至少 400 个 tick（20 秒）。自车累计行驶至少 10 米，至少一台独立背景车行驶 5 米。至少两名由官方控制器驱动的行人分别穿越地图标记的过街区域和车道，抵达对侧目标 1.5 米内。相邻行人位置变化上限为设定速度乘时间间隔加 0.15 米。
-2. 六路原始鱼眼、各自共机位的独立实例参考、HSS、世界对象、自车及每名行人均按同一个 CARLA 世界帧关联。主帧连续，各流无缺帧或重复，时间偏差最多 1 微秒。逐帧解码图像和点云，核对行人的世界对象 ID、位姿及传感器外参。
-3. 至少一名行人在同一鱼眼中完成可见、完全遮挡、重新可见的序列，各阶段连续至少 3 帧。可见要求至少 5 个独立实例像素且至少 80% 重投影落在该行人三维框投影内。遮挡要求目标框位于两台相机共同有效视场，目标实例像素为零，同时相机至行人躯干的视线先穿过记录的车辆三维框，目标投影位置有实际车辆语义像素。重现前后必须是相同的动态 actor ID 和一致关联的渲染实例。视野外、参考相机覆盖不足、证据不足各自记录。
-4. HSS 逐帧按自身位姿将真实点云变换到行人有向三维框，排除底部 18 厘米，记录框内点数。选定事件在遮挡前、重现后均须有与可见鱼眼同帧的至少 3 个回波。遮挡中的回波数按实记录。HSS 和鱼眼机位不同。
-5. 视频逐源帧呈现六个鱼眼、由当帧位姿转换的点云和世界轨迹，并标出被遮挡者、视角与阶段。交付原始录制、机器可读逐帧验收及帧数、时长和分辨率已核对的 MP4。
+## Acceptance criteria set before capture
 
-## 场景与复跑
+1. Record Town10HD_Opt synchronously at a fixed 0.05 s step for at least 400 consecutive ticks (20 seconds). The ego vehicle must travel at least 10 m and at least one independent background vehicle must travel 5 m. At least two pedestrians driven by CARLA controllers must each cross a mapped crosswalk and driving lane and finish within 1.5 m of their destination on the opposite side. Each pedestrian's displacement between frames must stay within the configured speed times the elapsed time plus 0.15 m.
+2. Join all six raw fisheye streams, their independent co-located instance references, HSS, world objects, the ego vehicle and each pedestrian by CARLA world frame. Require consecutive master frames, no missing or duplicate observations in any stream, and at most 1 µs of clock offset. Decode each image and point cloud, and check the pedestrians' world object IDs and poses and the sensor extrinsics.
+3. In one fisheye view, at least one pedestrian must progress from visible to fully occluded and back to visible, with each phase lasting at least 3 consecutive frames. Visibility requires at least 5 pixels in the independent instance image and at least 80% of reprojected pixels inside the pedestrian's projected 3D box. During occlusion, the target box must lie within both cameras' valid fields of view, with zero target instance pixels. A line of sight from the camera to the pedestrian's torso must first intersect a recorded vehicle's 3D box, and the projected target location must contain vehicle-class pixels. The same dynamic actor ID and corresponding rendered instance must persist across the event. Report out-of-view frames, insufficient reference coverage and inconclusive evidence separately.
+4. For each frame, use the HSS pose to transform the measured point cloud into the pedestrian's oriented 3D box. Exclude the bottom 18 cm and count points inside. Before occlusion and again after reappearance, the selected event must have at least 3 returns in a frame where the fisheye sees the target. Report actual return counts during occlusion. The HSS and fisheye have different viewpoints.
+5. Show all six fisheyes, the point cloud transformed using the current pose and the world tracks for every source frame. Identify the occluded pedestrian, camera and phase. Deliver the raw recording, machine-readable per-frame results and an MP4 with verified frame count, duration and resolution.
 
-自车由 Traffic Manager 驾驶，YAML 的 `tm_speed_kmh` 设置其期望速度为 8 km/h，实际速度写入车辆状态表。两名行人以不同速度从同一侧错位出发。场景指定一台停靠厢车、两台有名字和独立状态表的行驶车辆，另在两个地图出生点生成背景交通。每个行人的身份来自官方控制器所驱动的动态 actor。相同蓝图可以实例化为不同的人。[官方车辆和行人说明](https://carla-ue5.readthedocs.io/en/latest/core_actors/)
+## Scene and rerun instructions
 
-六个 Kannala–Brandt 鱼眼各以 640 × 480、每像素 64 次采样出图。每个机位另存 1200 × 900、水平视角 125° 的针孔实例原图。按仓库离屏服务说明设置阻塞 GPU 回读，由唯一客户端推进下一 tick。HSS 保存原始 PLY 和自身的逐帧位姿。[鱼眼光线追踪与同步回读](https://carla-ue5.readthedocs.io/en/latest/core_rt_lens/) · [传感器参考](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/)
+Traffic Manager drives the ego vehicle. The YAML field `tm_speed_kmh` sets a target speed of 8 km/h. The vehicle status table records actual speeds. Two pedestrians start at different positions on the same side of the road and walk at different speeds. The scene includes a parked van, two named moving vehicles with separate status tables and background traffic at two additional map spawn points. Each pedestrian's identity comes from the dynamic actor driven by the CARLA controller. Different pedestrians can share a blueprint. [CARLA vehicles and walkers](https://carla-ue5.readthedocs.io/en/latest/core_actors/)
 
-在仓库根目录启动 CARLA 后执行以下命令，将录制路径换成实际目录。
+Each of the six Kannala–Brandt fisheyes renders 640 × 480 images at 64 samples per pixel. Each mount also records a 1200 × 900 raw pinhole instance image with a 125° horizontal field of view. Configure blocking GPU readback as described in the repository's offscreen server instructions. Only one client should advance the world. HSS records raw PLY files and its own pose for each frame. [Fisheye ray tracing and synchronous readback](https://carla-ue5.readthedocs.io/en/latest/core_rt_lens/) · [Sensor reference](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/)
+
+After starting CARLA, run these commands from the repository root. Substitute the actual recording directory.
 
 ```sh
 .venv/bin/python data_recorder.py --profile pedestrian_occlusion
@@ -22,22 +24,22 @@
 .venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --occlusion --full
 ```
 
-## 如何读验收报告
+## Read the acceptance report
 
-`occlusion_acceptance.json` 的 `events` 列出满足三个阶段和前后同帧 HSS 回波的事件，区间两端均含在内。`joint_before` 和 `joint_after` 是遮挡前最后、重现后最早的联合观测帧。部分露出或光栅采样不足可能产生短暂的不确定间隔，单侧最多容许 10 帧，越出视场会中断事件。遮挡检查使用相机与躯干中心之间的线段、具名车辆当帧有向框，以及躯干投影处 3 × 3 邻域中至少 5 个车辆语义像素。文中的“完全遮挡”指独立实例通道内该行人为零像素，受图像分辨率限制。
+In `occlusion_acceptance.json`, `events` lists events satisfying all three phases with synchronized HSS returns on both sides of the occlusion. Frame intervals include both endpoints. `joint_before` and `joint_after` identify the last joint observation before occlusion and the first after reappearance. Partial visibility or sparse raster sampling can make short intervals uncertain. The check allows up to 10 such frames on either side. Leaving the field of view ends the event. The occlusion test uses the line segment from the camera to the torso center, the named vehicle's oriented box in that frame and at least 5 vehicle-class pixels in the 3 × 3 neighborhood of the projected torso. Full occlusion means the pedestrian occupies zero pixels in the independent instance image at its recorded resolution.
 
-`frames` 保存每名行人的世界坐标、各鱼眼可见状态、投影框、实例像素数、框内占比及可能的遮挡车 ID，也保存 HSS 离地框内点在源 PLY 中的行号。世界坐标每帧转换到当时的 HSS 系。实例码由多个无歧义观测投票，与行人 actor 一对一绑定。只有共同有效视场中的观测参与可见性验收。
+`frames` stores each pedestrian's world coordinates, visibility in each fisheye, projected box, instance pixel count, fraction inside the box and potential occluding vehicle ID. It also records the source PLY row numbers of above-ground HSS points inside the box. Each frame uses the current HSS coordinate system to transform world positions. Votes from multiple unambiguous observations bind instance codes to pedestrian actors one to one. Visibility checks use only observations inside both valid fields of view.
 
-另外逐帧取实例图的语义边界，按标定投影到真正的 RGB 图，计算至最近亮度边缘的距离。`rgb_boundary_alignment` 汇总各镜头的距离中位数和 3 像素内的边界比例。这项场景几何交叉检查不提供行人身份。
+A separate check projects semantic boundaries from each instance frame into the actual RGB image using the calibration and measures the distance to the nearest brightness edge. For each camera, `rgb_boundary_alignment` reports the median distance and the fraction of boundary samples within 3 pixels. This tests scene geometry and cannot establish pedestrian identity.
 
-视频中的方框来自世界轨迹预测，放大窗展示同一帧的原始 RGB，因而可以看到行人藏身处的实际画面。点云图的橙色为选中框内的实测回波，轨迹线来自世界真值。底部色带始终对应被选中事件的镜头，镜头名随色带显示。
+The video predicts boxes from world tracks. The inset shows the raw RGB image from the same frame, so the viewer can inspect the region where the pedestrian is hidden. Orange points show measured returns inside the selected box, and the track lines come from world ground truth. The bottom color strip always represents the camera selected for the event and displays that camera's name.
 
-## 实录结果
+## Live results
 
-2026-12-04 的 `raw_data/record_2026_1204_2240` 使用本地提交 `001a5cd` 的采集代码和配置。录制时工作树已有正在编写的离线验收脚本，清单记录了该状态及 YAML 的 SHA-256。CARLA 客户端和服务器均为 1.0。480 个世界帧 1495574–1496053 连续，首末时间戳相差 23.95 秒，以 20 Hz 播放为 24.00 秒。6,240 个传感器观测全量解码完成，各流及行人轨迹相对主时钟的最大偏差为 0 秒。
+The 2026-12-04 recording `raw_data/record_2026_1204_2240` used the capture code and configuration from local commit `001a5cd`. The working tree included an offline validation script under development, and the manifest recorded that state and the YAML SHA-256. Both CARLA client and server were version 1.0. The 480 consecutive world frames 1495574–1496053 span 23.95 seconds between the first and last timestamps, or 24.00 seconds of playback at 20 Hz. All 6,240 sensor observations decoded. The maximum offset of any stream or pedestrian track from the master clock was 0 s.
 
-自车行驶 44.63 米。具名轿车和 SUV 分别行驶 98.79 米和 124.83 米，另两个背景出生点均成功生成车辆。行人 306 和 308 的路径长度分别为 16.56 米和 18.30 米，同时位于横道及驾驶车道的帧数为 116 和 131，终点误差为 0.45 米和 0.48 米。两人从起步到停止都满足逐帧速度上限。
+The ego vehicle traveled 44.63 m. The named sedan and SUV traveled 98.79 m and 124.83 m respectively. Both additional background vehicles spawned successfully. Pedestrians 306 and 308 traveled 16.56 m and 18.30 m, spent 116 and 131 frames in the overlap between a crosswalk and driving lane, and stopped 0.45 m and 0.48 m from their destinations respectively. Both met the per-frame speed limit from start to stop.
 
-前向和左前方两个镜头共识别 5 个符合全部条件的事件，包含不同镜头对同一时段的观测。最长事件位于左前鱼眼，目标为行人 308，渲染实例码为 36768。第 1495655–1495725 帧共 71 帧（3.55 秒），目标完全被厢车 288 遮挡。该段有 63 帧 HSS 框内点数为零，其余 8 帧仍有回波，最高 68 个。第 1495730 帧（片中 7.80 秒）同一实例重新出现，实例参考检测到 385 个像素，84.42% 投影在鱼眼行人框内，同帧 HSS 有 81 个框内回波。
+The front and front-left cameras recorded 5 qualifying events, including different views of the same time interval. The longest event occurred in the front-left fisheye and involved pedestrian 308, rendered instance code 36768. Van 288 fully occluded the pedestrian for 71 frames (3.55 seconds), from 1495655 through 1495725. HSS recorded zero points inside the box in 63 of those frames and up to 68 returns in the remaining 8. The same instance reappeared in frame 1495730 at 7.80 seconds in the video. The reference detected 385 instance pixels, 84.42% of which projected inside the pedestrian box in the fisheye image. HSS recorded 81 returns inside the box in that frame.
 
-六路鱼眼各 480 帧均获得场景边界测量，各镜头投影边界在实际 RGB 边缘 3 像素内的平均比例为 91.61%–96.67%。视频 `occlusion_preview.mp4` 已完整解码为 576 帧，H.264、1440 × 810、24 fps。录制退出后服务恢复异步模式，本轮车辆、行人、控制器和传感器均已清理。
+All six fisheyes yielded scene boundary measurements in all 480 frames. Across cameras, the mean fraction of projected boundaries within 3 pixels of a measured RGB edge ranged from 91.61% to 96.67%. The complete `occlusion_preview.mp4` decoded to 576 H.264 frames at 1440 × 810 and 24 fps. After capture, the server returned to asynchronous mode and all vehicles, pedestrians, controllers and sensors created for this run were removed.

@@ -1,5 +1,5 @@
-# 单智能体采集验收样例。在项目已支持的采集字段上定义任务。
-# 录制 10 秒仿真时间：200 个世界步，每一步保存两路观测。
+# Single-agent capture example using supported configuration fields.
+# Record 10 seconds of simulation time, saving both streams on each of 200 world ticks.
 recording:
   map: Town12
   weather: HardRainNight

@@ -1,4 +1,4 @@
-"""终端彩色日志和文件日志共用应用级配置。"""
+"""Shared logging configuration for colored console output and log files."""
 
 import logging
 import sys
@@ -59,7 +59,7 @@ def setup_logger(
     level: int = logging.INFO,
     console_output: bool = True,
 ) -> logging.Logger:
-    """配置命名日志器。首次配置时按需添加彩色终端和详细文件输出，后续仅更新级别。"""
+    """Set the log level and add console or file handlers only if none exist."""
     logger = logging.getLogger(name)
     logger.setLevel(level)
     if not logger.handlers:
@@ -71,7 +71,7 @@ _default_logger = None
 
 
 def get_logger(name: Optional[str] = None) -> logging.Logger:
-    """按名称获取日志器，用 get_logger(__name__) 记录模块日志。省略名称时获取全局默认日志器。"""
+    """Use get_logger(__name__) for a module or get_logger() for the default logger."""
     global _default_logger
     if name:
         return logging.getLogger(name)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""预览 NPY 事件流，兼容 CARLA 结构化数组和四列矩阵。"""
+"""Preview NPY files of DVS events in CARLA structured or four-column arrays."""
 
 import argparse
 import json
@@ -57,7 +57,7 @@ class DVSVisualizer:
         return events
 
     def render_events(self, events: np.ndarray, image_size: tuple = None) -> np.ndarray:
-        """正事件为蓝色，负事件为红色。同一像素以最后一个事件为准。"""
+        """Show each pixel's last event in blue (positive) or red (negative)."""
         height, width = self.get_image_size() if image_size is None else image_size
         image = np.zeros((height, width, 3), dtype=np.uint8)
         if not len(events):
@@ -174,24 +174,24 @@ class DVSVisualizer:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="DVS相机可视化工具")
+    parser = argparse.ArgumentParser(description="Visualize DVS camera events.")
     arg = parser.add_argument
-    arg("source", help="NPY文件或目录路径")
-    arg("--fps", type=int, default=30, help="动画播放帧率 (默认: 30)")
+    arg("source", help="NPY file or directory containing NPY files")
+    arg("--fps", type=int, default=30, help="Playback FPS (default: %(default)s)")
     arg(
         "--size",
         nargs=2,
         type=int,
         default=[1920, 1080],
         metavar=("WIDTH", "HEIGHT"),
-        help="图像尺寸 width height (默认: 1920 1080)",
+        help="Image width and height in pixels (default: 1920 1080)",
     )
-    arg("--stats", action="store_true", help="显示数据统计信息")
+    arg("--stats", action="store_true", help="Print event statistics without plotting")
     arg(
         "--log-level",
         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
         default="INFO",
-        help="日志级别 (默认: INFO)",
+        help="Log level (default: %(default)s)",
     )
     args = parser.parse_args()
     logging.basicConfig(level=getattr(logging, args.log_level))
@@ -200,7 +200,7 @@ def main():
     if not (
         source_path.is_dir() or (source_path.is_file() and source_path.suffix == ".npy")
     ):
-        parser.error(f"路径不存在或不是 NPY 文件: {args.source}")
+        parser.error(f"Expected an existing NPY file or directory: {args.source}")
     try:
         if args.stats:
             visualizer.print_statistics()
@@ -209,10 +209,10 @@ def main():
         elif args.fps > 0:
             visualizer.visualize_directory(args.fps)
         else:
-            parser.error("--fps 必须大于零")
+            parser.error("--fps must be greater than zero")
     except ImportError:
         parser.error(
-            "图形显示需要 matplotlib。可运行 pip install matplotlib 或使用 --stats。"
+            "Plotting requires Matplotlib. Run 'pip install matplotlib' or use --stats."
         )
     except (OSError, EOFError, ValueError) as e:
         parser.error(str(e))

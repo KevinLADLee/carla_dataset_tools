@@ -1,5 +1,7 @@
 # CARLA Dataset Tools - User Guide
 
+[Chinese version](USER_GUIDE_CN.md)
+
 This guide covers installation, usage, and common workflows for CARLA Dataset Tools.
 
 ## Table of Contents
@@ -35,7 +37,7 @@ Before you begin, ensure you have the following:
 ### Step 1: Clone the Repository
 
 ```bash
-git clone https://github.com/KevinLADLee/carla_dataset_tools.git
+git clone --branch migration/carla-1.0 https://github.com/KevinLADLee/carla_dataset_tools.git
 cd carla_dataset_tools
 ```
 
@@ -133,11 +135,9 @@ python3 label_tools/kitti_objects_label.py -r record_2022_0119_1303 -o my_datase
 python3 label_tools/yolo_label.py -r record_2022_0119_1303
 ```
 
-#### Argoverse Format (experimental)
+#### Argoverse camera profile
 
-```bash
-python3 label_tools/argoverse_label.py -r record_2022_0119_1303
-```
+The [Argoverse camera profile](../config/profiles/argoverse.yaml) supports ring and stereo capture. This branch has no Argoverse label exporter.
 
 ---
 
@@ -582,7 +582,7 @@ pip3 install "numpy>=1.24.4,<2.0"
 If you encounter issues not covered here:
 
 - **GitHub Issues**: [https://github.com/KevinLADLee/carla_dataset_tools/issues](https://github.com/KevinLADLee/carla_dataset_tools/issues)
-- **CARLA Documentation**: [https://carla.readthedocs.io/](https://carla.readthedocs.io/)
+- **CARLA Documentation**: [https://carla-ue5.readthedocs.io/en/latest/](https://carla-ue5.readthedocs.io/en/latest/)
 - **Developer Guide**: See [DEVELOPER.md](DEVELOPER.md) for advanced topics
 
 ---

@@ -1,16 +1,18 @@
-# Town10HD 行人过街基线
+# Town10HD pedestrian crossing baseline
 
-## 录制前确定的验收条件
+[Chinese version](PEDESTRIAN_CROSSING_CN.md)
 
-1. YAML 指定行人蓝图、起点、对侧目的地、速度和种子。录制器在同一同步客户端创建行人及官方 `controller.ai.walker`，退出或初始化失败时停止并销毁本次创建的对象。生成失败须报告。已有无行人配置仍可直接执行。[官方行人控制说明](https://carla-ue5.readthedocs.io/en/latest/core_actors/#walkers)
-2. Town10HD_Opt 路段两侧选择可步行位置。跟踪同一动态 actor ID，起步和抵达均在指定端点 1.5 m 内，累计穿越至少 5 m。中间至少一帧位于可驾驶车道内，须有前后两侧的轨迹证据。按世界帧连续检查相邻位置变化，单步上限为配置速度 × 仿真时间差 + 0.15 m。
-3. 六路鱼眼 BGRA、HSS PLY、行人轨迹和世界对象记录与主索引逐帧一一对应，时间容差 1 µs。全程以 actor ID 关联目标。每台鱼眼均核对原图和标定，同时可见的镜头数取决于行人方位和遮挡。
-4. 在至少 10 个连续同步帧中，独立实例相机须识别到该行人，且实例像素重投影到共机位鱼眼后至少 80% 落在行人 3D 框的投影范围内。同帧 HSS 在行人 3D 框内须有至少 3 个离地回波。报告记录每帧的观测和无回波情况。HSS 无实例通道，框内回波作为几何关联证据。
-5. 输出从原始数据生成的视频，展示鱼眼、HSS 和轨迹，按源帧号同步。用解码器检查成片的帧数、时长和分辨率。
+## Acceptance criteria set before capture
 
-## 复跑
+1. Specify the pedestrian blueprint, starting point, destination across the road, speed and seed in YAML. The same synchronous client must spawn the pedestrian and CARLA's `controller.ai.walker`. Report any spawn failures. On exit or initialization failure, stop the controller and destroy the actors created for the run. Existing configurations without pedestrians must continue to work. [CARLA walker controls](https://carla-ue5.readthedocs.io/en/latest/core_actors/#walkers)
+2. Choose walkable points on opposite sides of a road in Town10HD_Opt. Track the same dynamic actor ID from start to finish. The pedestrian must begin and end within 1.5 m of the specified endpoints and travel at least 5 m. Require at least one intermediate frame in a driving lane, with track evidence on both sides. Between consecutive world frames, displacement must stay within the configured speed × elapsed simulation time + 0.15 m.
+3. Match each of the six fisheye BGRA streams, HSS PLY files, pedestrian tracks and world object records to the master index frame by frame within 1 µs. Use the actor ID throughout. Check each camera's raw images and calibration. The number of cameras that can see the pedestrian at once depends on the pedestrian's position and any occlusion.
+4. For at least 10 consecutive synchronized frames, the independent instance camera must identify the pedestrian. At least 80% of the instance pixels must fall within the projected 3D pedestrian box when reprojected into the co-located fisheye view. In each of those frames, HSS must provide at least 3 above-ground returns inside the 3D box. Report observations for every frame, including frames with no returns. HSS has no instance channel, so returns inside the box provide geometric evidence of the association.
+5. Generate a video from the raw recordings showing the fisheye views, HSS points and tracks synchronized by source frame ID. Decode the video to verify frame count, duration and resolution.
 
-按仓库 [离屏服务说明](../AGENTS.md) 启动 Epic 渲染，以下命令从仓库根目录执行，替换实际录制目录。
+## Repeat the run
+
+Follow the [offscreen server instructions](../AGENTS.md) to start CARLA at Epic quality. Run the commands below from the repository root and substitute the actual recording directory.
 
 ```sh
 .venv/bin/python data_recorder.py --profile pedestrian_crossing
@@ -18,11 +20,11 @@
 .venv/bin/python tools/preview_recording.py raw_data/record_YYYY_MMDD_HHMM --crossing --full
 ```
 
-YAML 的 `pedestrians.crossings` 接收具名行人列表。每项包含发行包中的具体蓝图、世界系右手坐标的起终点（米）和速度（米/秒）。过街概率和导航种子作用于本次场景。距离终点 0.5 m 时让控制器保持静止，避免其自动漫游。停车采集车使用 `parked: true`。基线不生成背景车，使六路鱼眼的投影、独立实例相机和 HSS 框内回波便于核对。
+In YAML, `pedestrians.crossings` accepts a list of named pedestrians. Each entry specifies a concrete blueprint from the release, start and end points in right-handed world coordinates (meters), and speed (meters per second). The crossing probability and navigation seed apply to the scene. The controller holds the pedestrian still within 0.5 m of the destination to prevent automatic wandering. The recording vehicle uses `parked: true`. The baseline omits background traffic to simplify comparisons across the six fisheye projections, independent instance camera and HSS returns inside the box.
 
-`dataset_info.json` 保存动态 actor ID、控制器 ID、蓝图和地图提供的人行横道多边形。`pedestrian_tracks.csv` 保存每个采样帧的世界位姿、是否在可驾驶车道及是否到达，和同帧世界对象标签独立对照。实例图的 16 位实例码由共机位投影首次唯一匹配后固定跟踪。联合观测同时要求至少 5 个实例像素、前述 80% 框内占比、鱼眼实例区域相对静态背景的像素差中位数 ≥8 个灰度级，以及 3 个框内回波。背景由停车镜头全段均匀抽取 11 帧逐像素求中位数获得。HSS 筛选使用带旋转的真实行人框，并排除框底上方 18 cm 内的点。视频中的橙色激光点来自原始 PLY，绿色线来自记录的行人轨迹。
-## 首次实录
+`dataset_info.json` records dynamic actor IDs, controller IDs, blueprints and the map's crosswalk polygons. For each sampled frame, `pedestrian_tracks.csv` records the world pose, driving lane occupancy and arrival status for independent comparison with world object labels. The first unique match from co-located projections fixes the 16-bit instance code for the rest of the track. A joint observation requires at least 5 instance pixels, the 80% in-box fraction above, a median difference of at least 8 gray levels between the fisheye instance region and the static background, and 3 returns inside the box. The background is the per-pixel median of 11 evenly spaced frames from the stationary camera. The HSS filter uses the pedestrian's actual oriented box and excludes points within 18 cm of its base. The video shows raw PLY points in orange and the recorded pedestrian track in green.
+## First live recording
 
-2026-12-04，本机 RTX 4090 和 CARLA 1.0 在干净提交 `381bd16` 录制了 `raw_data/record_2026_1204_2206`。源帧 517846–518055 连续，采样间隔 0.05 s。行人 actor 58、官方控制器 59、渲染实例码 1769。行人移动 16.43 m，在地图标记的人行横道和可驾驶车道重合处经过 74 帧，最终停在距指定终点 0.47 m 处。服务结束后恢复异步模式，行人和控制器均清零。
+On 2026-12-04, an RTX 4090 and CARLA 1.0 captured `raw_data/record_2026_1204_2206` from a clean checkout of `381bd16`. Source frames 517846–518055 were consecutive at 0.05 s intervals. Pedestrian actor 58 used controller 59 and rendered instance code 1769. The pedestrian traveled 16.43 m, spent 74 frames in the overlap between the mapped crosswalk and a driving lane, and stopped 0.47 m from the destination. The server returned to asynchronous mode with no pedestrians or controllers remaining.
 
-1260 张鱼眼原图、210 张实例图和 210 帧 HSS 全量解码，传感器和轨迹相对主索引的最大时间偏差为 0 s。210 帧均找到同一实例，投影像素框内占比最低 89.95%。HSS 每帧有 43–156 个离地框内回波。181 帧通过联合观测条件，最长连续 138 帧。其余 29 帧未达到鱼眼前景与静态背景的亮度差阈值。视频 `crossing_preview.mp4` 已解码 252 帧，1440 × 810、24 fps、10.5 秒。
+All 1,260 raw fisheye images, 210 instance images and 210 HSS frames decoded successfully. The maximum offset between the master index and the sensor and track timestamps was 0 s. All 210 frames contained the same instance, and at least 89.95% of projected pixels fell inside the box. HSS produced 43–156 above-ground returns inside the box per frame. The joint criteria held for 181 frames, including 138 consecutive frames. The other 29 frames fell short of the fisheye foreground-to-background brightness threshold. The decoded `crossing_preview.mp4` contained 252 frames at 1440 × 810 and 24 fps, lasting 10.5 seconds.

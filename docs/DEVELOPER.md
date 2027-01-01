@@ -1,5 +1,7 @@
 # CARLA Dataset Tools - Developer Guide
 
+[Chinese version](DEVELOPER_CN.md)
+
 This guide covers architecture, configuration details, API reference, and advanced usage for developers.
 
 See [capture architecture and examples](ARCHITECTURE.md) for the session, batch and verification APIs.
@@ -734,7 +736,7 @@ sensor_templates:
 
 ```bash
 # Clone repository
-git clone https://github.com/KevinLADLee/carla_dataset_tools.git
+git clone --branch migration/carla-1.0 https://github.com/KevinLADLee/carla_dataset_tools.git
 cd carla_dataset_tools
 
 # Create virtual environment

@@ -1,8 +1,10 @@
 # CARLA 数据集工具 - 开发者指南
 
+[English version](DEVELOPER.md)
+
 本指南涵盖架构、配置详情、API 参考和开发者高级用法。
 
-[采集架构与扩展指南](ARCHITECTURE.md)包含可运行的 Python 采集示例、批次恢复与核验接口。
+[采集架构与扩展指南](ARCHITECTURE_CN.md)包含可运行的 Python 采集示例、批次恢复与核验接口。
 
 ## 目录
 
@@ -27,7 +29,7 @@
 | [core](../core/) | `discover_recordings` 按发布清单选段，`RecordingReader` 联合读取，`verify_recording` 与 `verify_batch` 离线核验。 |
 | [tools](../tools/) 和 [label_tools](../label_tools/) | 配置命令、专项质检、预览和标注。离线工具可在没有 CARLA 绑定的机器上处理可信归档。 |
 
-详见[数据流、依赖和扩展位置](ARCHITECTURE.md)及[实录回归](ARCHITECTURE_REGRESSION.md)。
+详见[数据流、依赖和扩展位置](ARCHITECTURE_CN.md)及[实录回归](ARCHITECTURE_REGRESSION_CN.md)。
 
 ---
 
@@ -535,7 +537,7 @@ world.set_weather(weather)
 
 ### 添加新的传感器类型
 
-按[新增传感器流程](ARCHITECTURE.md#新增传感器)注册蓝图属性、写入器和离线解码。使用 `SENSOR_WRITERS` 将蓝图 ID 映射到写入器类，统一由 `ActorTree` 批量挂载。共享 CSV 参考 `recorder/gnss.py`。
+按[新增传感器流程](ARCHITECTURE_CN.md#新增传感器)注册蓝图属性、写入器和离线解码。使用 `SENSOR_WRITERS` 将蓝图 ID 映射到写入器类，统一由 `ActorTree` 批量挂载。共享 CSV 参考 `recorder/gnss.py`。
 
 ### 添加新的数据集格式
 
@@ -585,7 +587,7 @@ sensor_templates:
 
 ```bash
 # 克隆代码库
-git clone https://github.com/KevinLADLee/carla_dataset_tools.git
+git clone --branch migration/carla-1.0 https://github.com/KevinLADLee/carla_dataset_tools.git
 cd carla_dataset_tools
 
 # 创建虚拟环境

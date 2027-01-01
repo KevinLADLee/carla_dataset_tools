@@ -3,15 +3,15 @@
 # Configured for Argoverse-style autonomous driving dataset
 
 # ============================================================================
-# Recording Settings - 录制设置
+# Recording Settings
 # ============================================================================
 recording:
   frame_total: 12000
   frame_step: 3
-  map: Town03_Opt               # Urban environment - 城市环境
+  map: Town03_Opt               # Urban environment
 
 # ============================================================================
-# Spectator Camera Position - 观察者相机位置
+# Spectator Camera Position
 # ============================================================================
 spectator:
   x: 0.0
@@ -22,7 +22,7 @@ spectator:
   yaw: 0.0
 
 # ============================================================================
-# World Physics Settings - 世界物理设置
+# World Physics Settings
 # ============================================================================
 world_settings:
   synchronous_mode: true
@@ -32,7 +32,7 @@ world_settings:
   max_substeps: 16
 
 # ============================================================================
-# Traffic Light Settings - 交通灯设置
+# Traffic Light Settings
 # ============================================================================
 traffic_lights:
   red_time: 3.0
@@ -40,25 +40,25 @@ traffic_lights:
   yellow_time: 0.5
 
 # ============================================================================
-# Argoverse Sensor Templates - Argoverse传感器模板
+# Argoverse Sensor Templates
 # Argoverse uses multiple cameras and LiDAR
 # ============================================================================
 sensor_templates:
-  # Ring cameras (7 cameras around the vehicle) - 环形相机
+  # Ring cameras (7 cameras around the vehicle)
   ring_camera: &ring_camera
     type: sensor.camera.rgb
     image_size_x: 1920
     image_size_y: 1200
     fov: 90.0
 
-  # Stereo cameras - 立体相机
+  # Stereo cameras
   stereo_camera: &stereo_camera
     type: sensor.camera.rgb
     image_size_x: 2056
     image_size_y: 2464
     fov: 70.0
 
-  # Argoverse LiDAR (Velodyne HDL-32E equivalent) - Argoverse激光雷达
+  # Argoverse LiDAR (Velodyne HDL-32E equivalent)
   argoverse_lidar: &argoverse_lidar
     type: sensor.lidar.ray_cast
     range: 100
@@ -70,15 +70,15 @@ sensor_templates:
     noise_stddev: 0.02
 
 # ============================================================================
-# Vehicles with Argoverse Sensor Suite - 装配Argoverse传感器的车辆
+# Vehicles with Argoverse Sensor Suite
 # ============================================================================
 actors:
-  # Primary ego vehicle with full sensor suite - 主车辆(完整传感器套件)
+  # Primary ego vehicle with full sensor suite
   - type: vehicle.tesla.model3
     name: argoverse_vehicle_01
     spawn_point: 50
     sensors:
-      # Front center camera - 前中相机
+      # Front center camera
       - <<: *ring_camera
         name: ring_front_center
         spawn_point:
@@ -89,7 +89,7 @@ actors:
           pitch: 0.0
           yaw: 0.0
 
-      # Front left camera - 左前相机
+      # Front left camera
       - <<: *ring_camera
         name: ring_front_left
         spawn_point:
@@ -100,7 +100,7 @@ actors:
           pitch: 0.0
           yaw: -45.0
 
-      # Front right camera - 右前相机
+      # Front right camera
       - <<: *ring_camera
         name: ring_front_right
         spawn_point:
@@ -111,7 +111,7 @@ actors:
           pitch: 0.0
           yaw: 45.0
 
-      # Side left camera - 左侧相机
+      # Side left camera
       - <<: *ring_camera
         name: ring_side_left
         spawn_point:
@@ -122,7 +122,7 @@ actors:
           pitch: 0.0
           yaw: -90.0
 
-      # Side right camera - 右侧相机
+      # Side right camera
       - <<: *ring_camera
         name: ring_side_right
         spawn_point:
@@ -133,7 +133,7 @@ actors:
           pitch: 0.0
           yaw: 90.0
 
-      # Rear left camera - 左后相机
+      # Rear left camera
       - <<: *ring_camera
         name: ring_rear_left
         spawn_point:
@@ -144,7 +144,7 @@ actors:
           pitch: 0.0
           yaw: -135.0
 
-      # Rear right camera - 右后相机
+      # Rear right camera
       - <<: *ring_camera
         name: ring_rear_right
         spawn_point:
@@ -155,7 +155,7 @@ actors:
           pitch: 0.0
           yaw: 135.0
 
-      # Stereo camera pair - 立体相机对
+      # Stereo camera pair
       - <<: *stereo_camera
         name: stereo_front_left
         spawn_point:
@@ -176,7 +176,7 @@ actors:
           pitch: 0.0
           yaw: 0.0
 
-      # LiDAR sensor - 激光雷达
+      # LiDAR sensor
       - <<: *argoverse_lidar
         name: lidar
         spawn_point:
@@ -187,7 +187,7 @@ actors:
           pitch: 0.0
           yaw: 0.0
 
-  # Additional vehicle - 额外车辆
+  # Additional vehicle
   - type: vehicle.tesla.model3
     name: argoverse_vehicle_02
     spawn_point: 80
@@ -201,8 +201,8 @@ actors:
         spawn_point: {x: 0.0, y: 0.0, z: 2.5, roll: 0.0, pitch: 0.0, yaw: 0.0}
 
 # ============================================================================
-# Background Traffic - 背景交通
+# Background Traffic
 # ============================================================================
 other_vehicles:
-  count: 30                 # Moderate traffic - 中等交通流量
+  count: 30                 # Moderate traffic
   spawn_points: [20, 30, 40, 60, 70, 90, 100]

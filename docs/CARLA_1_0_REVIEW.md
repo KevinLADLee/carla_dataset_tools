@@ -1,30 +1,32 @@
-# CARLA 1.0 采集与解析复查
+# CARLA 1.0 capture and decoding review
 
-2026-12-14，Linux 发行包与 CPython 3.12 wheel 均报告 1.0。实机使用 RTX 4090 和独立的 Epic 离屏服务。检查范围为四张地图上的 13 个内置配置和当前 15 种写入器。其余 13 个原生传感器蓝图的接入条件见[验收表](SENSOR_ACCEPTANCE.md)。
+[Chinese version](CARLA_1_0_REVIEW_CN.md)
 
-## 实测结果
+On 2026-12-14, the Linux server and CPython 3.12 wheel both reported version 1.0. Tests used an RTX 4090 and a dedicated offscreen server at Epic quality. The review covered 13 bundled profiles across four maps and all 15 writers available at the time. See the [acceptance matrix](SENSOR_ACCEPTANCE.md) for the remaining 13 native sensor blueprints.
 
-| 检查项 | 复现与修复 | 实测证据 |
+## Live results
+
+| Check | Issue and fix | Evidence |
 | --- | --- | --- |
-| 地图静态框 | CARLA 返回世界坐标框。保留模型位姿，将包围框中心和方向变换到模型局部坐标。动态 Actor 的框已在局部坐标系中。 | Town10HD_Opt 的 143 个地图车辆框此前均偏移超过 1 cm，最大 2.463 m。修正后由标签恢复的八角点与原生顶点相比，最大误差 0.00787 mm，通过 1 mm 门限。 |
-| 混合采样 | 首包相位不同会令采集在一个没有回调的世界帧上等待。预热只保留首个回调帧号，找到共同采样帧后开始计数。每路正式回调队列上限为 8，溢出显式报错。 | Town02_Opt 以 50 ms 步长运行 97 步，RGB、LiDAR、GNSS 周期分别为 100、150、200 ms，路侧 RGB 每步出数。多预热 6 步后每 12 步保存一次，9 组共 36 条观测。两次独立核对中，传感器位姿、车辆状态和世界索引与主时钟差均为 0。 |
-| 路侧相机 | 对虚拟路侧单元和安装位姿做完整矩阵乘法，保留两级俯仰、横滚和偏航。 | 对照原生变换矩阵和光学轴转换，9 帧最大位置误差 0.0142 mm，旋转矩阵元素最大误差小于 1e-7。 |
-| 导航 | 修复路线停用后控制权、文件参数覆盖、循环路线、控制器步长、换道 API 和恒速单位。 | 混合采样场景中，文件路线自车行驶 14.51 m。另一辆车用同一文件并指定 `mode: disabled`，由 Traffic Manager 接管，行驶 4.02 m 后制动。Town02 和 Town04 离线规划图分别有 88 和 657 条边，与发行包实现逐边一致。 |
-| DVS | 与 RGB 共用相机光学轴变换和内参写入。 | Town03_Opt 三帧共 597,466 个事件，位姿和时间戳差为零。旧数据的 42 个回调离线重放后事件字节一致。[详细结果](SENSOR_CAMERAS.md) |
-| BEV | 移动机位后预热，核对同帧位姿和时钟。只对 RGB 做融合，深度与语义从同一源瓦片取值。 | Town02_Opt 四块瓦片共 173,056 个拼接像素，无法追溯到原瓦片的深度值由 13,934 个降至 0，零深度由 4,956 个降至 0。 |
-| KITTI | 按光学坐标中的框长轴计算偏航和观测角，空帧生成空标签。 | Town10HD_Opt 三帧 27 个框还原后的直立框角点误差小于 1e-12 m。KITTI 仅保留偏航，与包含俯仰、横滚的原始框相比最大角点差 0.138 m。Town01_Opt 三个空帧均导出 0 字节标签。 |
+| Static map boxes | CARLA returns boxes in world coordinates. Preserve the model pose and transform the box center and orientation into the model's local frame. Dynamic actor boxes already use local coordinates. | All 143 map vehicle boxes in Town10HD_Opt previously had offsets greater than 1 cm, up to 2.463 m. After the fix, the eight corners reconstructed from labels differed from the native vertices by at most 0.00787 mm, within the 1 mm limit. |
+| Mixed sampling rates | Different initial phases could make the recorder wait for a callback on a world frame with none scheduled. Warm-up retains only the first callback frame number per stream. Counting begins at a common sampling frame. Each capture queue holds at most 8 callbacks and raises an error on overflow. | Town02_Opt ran 97 ticks at 50 ms each. RGB, LiDAR and GNSS periods were 100, 150 and 200 ms. Roadside RGB sampled every tick. After 6 extra warm-up ticks, saving every 12 ticks produced 9 groups and 36 observations. Two independent checks found zero offset from the master clock in sensor poses, vehicle state and the world index. |
+| Roadside camera | Multiply the full transform matrices for the virtual roadside unit and its sensor mount, retaining pitch, roll and yaw at both levels. | Against the native matrices and optical-axis conversion, the maximum position error over 9 frames was 0.0142 mm. The maximum rotation matrix element error was below 1e-7. |
+| Navigation | Correct control handoff when a route is disabled, file parameter overrides, looping, controller time steps, the lane-change API and constant-speed units. | In the mixed-rate scene, the ego vehicle followed a file-based route for 14.51 m. Traffic Manager took over another vehicle using the same file with `mode: disabled`. It traveled 4.02 m before braking. Offline planning graphs for Town02 and Town04 had 88 and 657 edges respectively, each matching the release implementation. |
+| DVS | Share the optical-axis conversion and camera intrinsics writer with RGB. | Town03_Opt yielded 597,466 events in three frames with zero pose or timestamp difference. Offline replay of 42 legacy callbacks reproduced the event bytes exactly. [Detailed results](SENSOR_CAMERAS.md) |
+| Bird's-eye view (BEV) | Warm up after moving the camera and verify the pose and clock for the same frame. Blend only RGB. Take depth and semantics from the same source tile. | Four Town02_Opt tiles yielded 173,056 stitched pixels. Depth values absent from the source tiles fell from 13,934 to 0. Zero-depth pixels fell from 4,956 to 0. |
+| KITTI | Compute yaw and observation angle from the box's longitudinal axis in optical coordinates. Write empty labels for empty frames. | The 27 reconstructed upright boxes in three Town10HD_Opt frames had corner errors below 1e-12 m. KITTI retains only yaw, so the maximum difference from original boxes with pitch and roll was 0.138 m. Three empty Town01_Opt frames each yielded a 0-byte label file. |
 
-两轮 P0 短录均通过，退出后服务继续推进。默认配置只将步数缩至 3，清单中有 6 个主体、7 路传感器，21 条观测全部解码。13 个内置配置中共检查 88 组传感器参数。四组短录共解码 15 种传感器的 97 条观测，另通过六帧道路物理参考检查。
+Both P0 short runs passed and the server continued ticking after each exit. Reducing only the default profile's step count to 3 produced a manifest with 6 actors and 7 streams. All 21 observations decoded. The review covered 88 sensor configurations across 13 profiles. Four short runs yielded 97 decoded observations across 15 sensor types. A separate six-frame road geometry reference check also passed.
 
-对[既有三段 Town10HD 实录](TOWN10HD_CORRECTED_BATCH.md)复查 7,200 个世界帧及 93,600 条传感器位姿记录。未发现丢帧、重复、乱序或时间戳偏差。本次复查只读取长录制索引和位姿表，未重录长片或重新解码全部像素。单实例一小时压力测试和分段恢复仍待完成。
+We reviewed 7,200 world frames and 93,600 sensor poses in [three existing Town10HD runs](TOWN10HD_CORRECTED_BATCH.md). No frames were missing, duplicated, out of order or offset in time. This review read only indices and pose tables. It did not repeat the long captures or decode every pixel. The one-hour single-server stress test and segment recovery check were still pending at the time.
 
-## 读取与复跑
+## Read and repeat a run
 
-使用文件路线时，原始 `capture.yaml` 保持字节不变。新录制另存内联路点的 `capture.resolved.yaml`，两份摘要均进入 `dataset_info.json`。离线解析使用 `ConfigManager().load_recording(directory)`，读取配置时先核对所选文件的摘要。路线文件可以在录制后移走。
+For file-based routes, the original `capture.yaml` stays byte-for-byte intact. New runs also save `capture.resolved.yaml` with the waypoints embedded. Both digests go into `dataset_info.json`. For offline reading, `ConfigManager().load_recording(directory)` verifies the selected file's digest before loading it. You can move the external route file after capture.
 
-本次修复不回写历史数据。旧 DVS 的事件仍可读取，缺少 `pose_axes` 的旧位姿不能直接当作相机光学位姿。旧世界标签里已丢失的地图静态框偏移需从对应地图重新取得。已融合损坏的 BEV 深度需用原始瓦片重新拼接。新采集的车辆和世界标签使用右手坐标系，路线文件及路侧元数据使用原生 CARLA 坐标。
+The fixes leave historical recordings unchanged. Legacy DVS events remain readable. Poses without `pose_axes` cannot be assumed to use optical axes. Recover missing static box offsets from the matching map. Restitch corrupted BEV depth from the original tiles. New vehicle and world labels use right-handed coordinates. Route files and roadside metadata use native CARLA coordinates.
 
-按[开发流程](../AGENTS.md)启动独占服务，在仓库根目录依次运行以下命令。实机测试会切换地图，不能与其他采集任务共用一个世界。
+Start a dedicated server using the [development workflow](../AGENTS.md). Run these commands in order from the repository root. Live tests switch maps and require exclusive use of the world.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests
