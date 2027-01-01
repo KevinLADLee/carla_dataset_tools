@@ -80,6 +80,35 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(controller._lat_controller._dt, 0.1)
         self.assertEqual(controller._lon_controller._dt, 0.1)
 
+    def test_vehicle_exports_the_navigation_agent_class(self):
+        from recorder.vehicle import BasicAgent as VehicleAgent
+        self.assertIs(VehicleAgent, BasicAgent)
+
+    def test_agent_options_and_world_timestep_are_isolated(self):
+        options = {"dt": 0.025, "max_brake": 0.85, "detection_speed_ratio": 2}
+        agent = BasicAgent(self.vehicle, target_speed=42, opt_dict=options)
+        self.assertEqual(options, {"dt": 0.025, "max_brake": 0.85, "detection_speed_ratio": 2})
+        self.assertEqual(agent._speed_ratio, 2)
+        self.assertEqual(agent._max_brake, 0.85)
+        planner = agent.get_local_planner()
+        self.assertEqual(planner._target_speed, 42)
+        self.assertEqual(planner._vehicle_controller._lat_controller._dt, 0.025)
+        self.assertEqual(planner._vehicle_controller._lon_controller._dt, 0.025)
+        self.assertEqual(BasicAgent(self.vehicle).get_local_planner()._dt, 0.1)
+
+    def test_empty_queue_and_dead_end_do_not_generate_waypoints(self):
+        agent = BasicAgent(self.vehicle)
+        planner = agent.get_local_planner()
+        planner.set_global_plan([], stop_waypoint_creation=False)
+        self.assertEqual(planner.run_step().brake, 1.0)
+        self.assertFalse(planner.get_plan())
+        waypoint = Mock(spec=carla.Waypoint)
+        waypoint.next.return_value = []
+        self.assertEqual(BasicAgent._generate_lane_change_path(waypoint), [])
+        self.map.get_waypoint.return_value = None
+        with self.assertRaises(nx.NetworkXNoPath):
+            agent.get_global_planner().trace_route(carla.Location(), carla.Location(x=1))
+
     def test_constant_velocity_starts_and_restarts_in_meters_per_second(self):
         agent = ConstantVelocityAgent(self.vehicle, target_speed=36)
         agent.stop_constant_velocity()

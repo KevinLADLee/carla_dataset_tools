@@ -39,6 +39,8 @@
 export CARLA_ROOT="$(realpath ../CARLA_1.0/Carla-1.0-Linux-Shipping)"
 ```
 
+严格路线跟随和路线编辑器会使用 CARLA 1.0 发行包中的 `PythonAPI/carla/agents`，wheel 未包含这些模块。连接远程服务器时，请在客户端设置 `CARLA_ROOT`，或把同版本的 `agents` 目录复制到客户端并将其父目录加入 `PYTHONPATH`。
+
 首次安装时，用 uv 创建虚拟环境并安装发行包自带的 wheel，再为新解压的服务端安装一次配套地图包。
 
 ```bash

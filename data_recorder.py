@@ -1,4 +1,5 @@
 """Record a CARLA 1.0 episode from a YAML file or a named profile."""
+
 import argparse
 import logging
 from pathlib import Path
@@ -11,27 +12,59 @@ from recorder.session import DataRecorder
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--host', metavar='H', default=RecorderOptions.host,
-                        help='IP of the host server (default: %(default)s)')
-    parser.add_argument('-p', '--port', metavar='P', default=RecorderOptions.port, type=int,
-                        help='TCP port to listen to (default: %(default)s)')
-    parser.add_argument('--tm-port', type=int, help='Traffic Manager port (external default 8000, managed RPC + 3)')
-    parser.add_argument('--batch-token', help='Bind the recording to this unique scheduler attempt')
-    parser.add_argument('--profile', default='default',
-                        help='Configuration profile (default: default). List available profiles with tools/config_list.py')
-    parser.add_argument('--config', help='Path to custom YAML configuration file (overrides --profile)')
-    parser.add_argument('--verbose', action='store_true', help='Enable verbose (DEBUG) logging')
-    parser.add_argument('--log-file', help='Path to log file (optional)')
-    parser.add_argument('--output-root', type=Path, help='Parent directory for a new recording')
-    parser.add_argument('--launch-server', choices=('capture', 'stock'), nargs='?', const='capture',
-                        help='Start a local dedicated Epic server with the capture visibility settings (default) '
-                             'or stock occlusion settings for an A/B comparison. Uses CARLA_ROOT.')
+    parser.add_argument(
+        "--host",
+        metavar="H",
+        default=RecorderOptions.host,
+        help="IP of the host server (default: %(default)s)",
+    )
+    parser.add_argument(
+        "-p",
+        "--port",
+        metavar="P",
+        default=RecorderOptions.port,
+        type=int,
+        help="TCP port to listen to (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--tm-port",
+        type=int,
+        help="Traffic Manager port (external default 8000, managed RPC + 3)",
+    )
+    parser.add_argument(
+        "--batch-token", help="Bind the recording to this unique scheduler attempt"
+    )
+    parser.add_argument(
+        "--profile",
+        default="default",
+        help="Configuration profile (default: default). List available profiles with tools/config_list.py",
+    )
+    parser.add_argument(
+        "--config", help="Path to custom YAML configuration file (overrides --profile)"
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Enable verbose (DEBUG) logging"
+    )
+    parser.add_argument("--log-file", help="Path to log file (optional)")
+    parser.add_argument(
+        "--output-root", type=Path, help="Parent directory for a new recording"
+    )
+    parser.add_argument(
+        "--launch-server",
+        choices=("capture", "stock"),
+        nargs="?",
+        const="capture",
+        help="Start a local dedicated Epic server with the capture visibility settings (default) "
+        "or stock occlusion settings for an A/B comparison. Uses CARLA_ROOT.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    configure_global_logging(level=logging.DEBUG if args.verbose else logging.INFO, log_file=args.log_file)
+    configure_global_logging(
+        level=logging.DEBUG if args.verbose else logging.INFO, log_file=args.log_file
+    )
     logger = get_logger(__name__)
     logger.info("CARLA Dataset Tools - Data Recorder")
     try:
@@ -44,12 +77,17 @@ def main(argv=None):
             profiles = manager.list_profiles()
             if args.profile not in profiles:
                 logger.error("Profile '%s' not found", args.profile)
-                logger.info("Available profiles: %s", ', '.join(profiles))
+                logger.info("Available profiles: %s", ", ".join(profiles))
                 return 1
             request = manager.load_request(profile=args.profile)
-        plan = request.config['recording']
-        logger.info("Map: %s, frames: %s, frame step: %s, actors: %s",
-                    plan['map'], plan['frame_total'], plan['frame_step'], len(request.config['actors']))
+        plan = request.config["recording"]
+        logger.info(
+            "Map: %s, frames: %s, frame step: %s, actors: %s",
+            plan["map"],
+            plan["frame_total"],
+            plan["frame_step"],
+            len(request.config["actors"]),
+        )
     except FileNotFoundError as exc:
         logger.error("Configuration file not found: %s", exc)
         return 1
@@ -59,7 +97,6 @@ def main(argv=None):
     except Exception as exc:
         logger.exception("Unexpected error loading configuration: %s", exc)
         return 1
-
     try:
         DataRecorder(RecorderOptions.from_args(args)).record(request)
     except Exception as exc:

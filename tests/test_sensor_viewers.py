@@ -54,6 +54,17 @@ class SensorViewerTests(unittest.TestCase):
             self.assertEqual(updates, [1, 0])
             window.return_value.destroy_window.assert_called_once()
 
+    def test_kitti_animation_removes_previous_boxes_even_on_an_empty_frame(self):
+        for name in ("000001.bin", "000002.bin"):
+            np.array([[1, 2, 3, 0.5]], dtype=np.float32).tofile(self.root / name)
+        viewer = LidarVisualizer(PointcloudType.KITTI, str(self.root))
+        box = Mock()
+        with patch('tools.viz_lidar.o3d.visualization.Visualizer') as window, \
+                patch.object(viewer, '_load_kitti_labels_for_file', side_effect=[[box], []]), \
+                patch('tools.viz_lidar.time.sleep'):
+            viewer.visualize()
+        window.return_value.remove_geometry.assert_called_once_with(box, reset_bounding_box=False)
+
     def test_radar_rejects_wrong_tables_and_corrupt_rows(self):
         viewer = LidarVisualizer(PointcloudType.RADAR, str(self.root))
         with self.assertRaisesRegex(ValueError, 'No point cloud'):

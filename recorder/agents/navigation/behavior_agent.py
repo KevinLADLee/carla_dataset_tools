@@ -1,120 +1,44 @@
-# Copyright (c) # Copyright (c) 2018-2020 CVC.
-#
-# This work is licensed under the terms of the MIT license.
-# For a copy, see <https://opensource.org/licenses/MIT>.
+# Copyright (c) 2018-2020 CVC.
+# SPDX-License-Identifier: MIT
+"""Speed and lane choices based on nearby vehicles, walkers and traffic lights."""
 
-
-""" This module implements an agent that roams around a track following random
-waypoints and avoiding other vehicles. The agent also responds to traffic lights,
-traffic signs, and has different possible configurations. """
-
-import numpy as np
 import carla
 from networkx import NetworkXNoPath
-from recorder.agents.navigation.basic_agent import BasicAgent
-from recorder.agents.navigation.local_planner import RoadOption
-from recorder.agents.navigation.behavior_types import Cautious, Aggressive, Normal
 
-from recorder.agents.tools.misc import get_speed, positive
+from agents.navigation.behavior_agent import BehaviorAgent as TrafficBehavior
+from agents.tools.misc import get_speed
 
-class BehaviorAgent(BasicAgent):
-    """
-    BehaviorAgent implements an agent that navigates scenes to reach a given
-    target destination, by computing the shortest possible path to it.
-    This agent can correctly follow traffic signs, speed limitations,
-    traffic lights, while also taking into account nearby vehicles. Lane changing
-    decisions can be taken by analyzing the surrounding environment such as tailgating avoidance.
-    Adding to these are possible behaviors, the agent can also keep safety distance
-    from a car in front of it by tracking the instantaneous time to collision
-    and keeping it in a certain range. Finally, different sets of behaviors
-    are encoded in the agent, from cautious to a more aggressive ones.
-    """
+from .basic_agent import BasicAgent
 
-    def __init__(self, vehicle, behavior='normal', opt_dict={}, map_inst=None, grp_inst=None):
-        """
-        Constructor method.
 
-            :param vehicle: actor to apply to local planner logic onto
-            :param behavior: type of agent to apply
-        """
-
-        super().__init__(vehicle, opt_dict=opt_dict, map_inst=map_inst, grp_inst=grp_inst)
-        self._look_ahead_steps = 0
-
-        # Vehicle information
-        self._speed = 0
-        self._speed_limit = 0
-        self._direction = None
-        self._incoming_direction = None
-        self._incoming_waypoint = None
-        self._min_speed = 5
-        self._behavior = None
-        self._sampling_resolution = 4.5
-
-        # Parameters for agent behavior
-        if behavior == 'cautious':
-            self._behavior = Cautious()
-
-        elif behavior == 'normal':
-            self._behavior = Normal()
-
-        elif behavior == 'aggressive':
-            self._behavior = Aggressive()
-
-    def _update_information(self):
-        """
-        This method updates the information regarding the ego
-        vehicle based on the surrounding world.
-        """
-        self._speed = get_speed(self._vehicle)
-        self._speed_limit = self._vehicle.get_speed_limit()
-        self._local_planner.set_speed(self._speed_limit)
-        self._direction = self._local_planner.target_road_option
-        if self._direction is None:
-            self._direction = RoadOption.LANEFOLLOW
-
-        self._look_ahead_steps = int((self._speed_limit) / 10)
-
-        self._incoming_waypoint, self._incoming_direction = self._local_planner.get_incoming_waypoint_and_direction(
-            steps=self._look_ahead_steps)
-        if self._incoming_direction is None:
-            self._incoming_direction = RoadOption.LANEFOLLOW
-
-    def traffic_light_manager(self):
-        """
-        This method is in charge of behaviors for red lights.
-        """
-        actor_list = self._world.get_actors()
-        lights_list = actor_list.filter("*traffic_light*")
-        affected, _ = self._affected_by_traffic_light(lights_list)
-
-        return affected
+class BehaviorAgent(TrafficBehavior, BasicAgent):
+    """Use the recorder's planners and handle missing lanes and disconnected detours."""
 
     def _tailgating(self, waypoint, vehicle_list):
-        """
-        This method is in charge of tailgating behaviors.
-
-            :param location: current location of the agent
-            :param waypoint: current waypoint of the agent
-            :param vehicle_list: list of all the nearby vehicles
-        """
-
+        """Prefer the right lane when making room for a faster vehicle behind us."""
         distance = max(self._behavior.min_proximity_threshold, self._speed_limit / 2)
         behind, vehicle, _ = self._vehicle_obstacle_detected(
-            vehicle_list, distance, up_angle_th=180, low_angle_th=160)
+            vehicle_list, distance, up_angle_th=180, low_angle_th=160
+        )
         if not behind or self._speed >= get_speed(vehicle):
             return
-
-        for direction, offset, flag, marking, adjacent in (
-            ('right', 1, carla.LaneChange.Right, waypoint.right_lane_marking, waypoint.get_right_waypoint()),
-            ('left', -1, carla.LaneChange.Left, waypoint.left_lane_marking, waypoint.get_left_waypoint()),
-        ):
+        lanes = (
+            ("right", 1, carla.LaneChange.Right),
+            ("left", -1, carla.LaneChange.Left),
+        )
+        for direction, offset, flag in lanes:
+            marking = getattr(waypoint, f"{direction}_lane_marking")
+            adjacent = getattr(waypoint, f"get_{direction}_waypoint")()
             if not marking or not marking.lane_change & flag or adjacent is None:
                 continue
-            if waypoint.lane_id * adjacent.lane_id <= 0 or adjacent.lane_type != carla.LaneType.Driving:
+            if (
+                waypoint.lane_id * adjacent.lane_id <= 0
+                or adjacent.lane_type != carla.LaneType.Driving
+            ):
                 continue
             blocked, _, _ = self._vehicle_obstacle_detected(
-                vehicle_list, distance, up_angle_th=180, lane_offset=offset)
+                vehicle_list, distance, up_angle_th=180, lane_offset=offset
+            )
             if not blocked and self._evade_tailgater(waypoint, direction):
                 return
 
@@ -123,11 +47,16 @@ class BehaviorAgent(BasicAgent):
         plan = self._local_planner.get_plan()
         if not plan:
             return False
-        destination = plan[-1][0]
-        speed = self._vehicle.get_velocity().length()
+        destination, speed = plan[-1][0], self._vehicle.get_velocity().length()
         change = self._generate_lane_change_path(
-            waypoint, direction, distance_same_lane=0, distance_other_lane=max(3 * speed, 10),
-            lane_change_distance=max(2 * speed, 10), check=False, step_distance=self._sampling_resolution)
+            waypoint,
+            direction,
+            distance_same_lane=0,
+            distance_other_lane=max(3 * speed, 10),
+            lane_change_distance=max(2 * speed, 10),
+            check=False,
+            step_distance=self._sampling_resolution,
+        )
         if not change:
             return False
         try:
@@ -139,193 +68,3 @@ class BehaviorAgent(BasicAgent):
         self.set_global_plan(change + continuation)
         self._behavior.tailgate_counter = 200
         return True
-
-    def collision_and_car_avoid_manager(self, waypoint):
-        """
-        This module is in charge of warning in case of a collision
-        and managing possible tailgating chances.
-
-            :param location: current location of the agent
-            :param waypoint: current waypoint of the agent
-            :return vehicle_state: True if there is a vehicle nearby, False if not
-            :return vehicle: nearby vehicle
-            :return distance: distance to nearby vehicle
-        """
-
-        vehicle_list = self._world.get_actors().filter("*vehicle*")
-        def dist(v): return v.get_location().distance(waypoint.transform.location)
-        vehicle_list = [v for v in vehicle_list if dist(v) < 45 and v.id != self._vehicle.id]
-
-        if self._direction == RoadOption.CHANGELANELEFT:
-            vehicle_state, vehicle, distance = self._vehicle_obstacle_detected(
-                vehicle_list, max(
-                    self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=180, lane_offset=-1)
-        elif self._direction == RoadOption.CHANGELANERIGHT:
-            vehicle_state, vehicle, distance = self._vehicle_obstacle_detected(
-                vehicle_list, max(
-                    self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=180, lane_offset=1)
-        else:
-            vehicle_state, vehicle, distance = self._vehicle_obstacle_detected(
-                vehicle_list, max(
-                    self._behavior.min_proximity_threshold, self._speed_limit / 3), up_angle_th=30)
-
-            # Check for tailgating
-            if not vehicle_state and self._direction == RoadOption.LANEFOLLOW \
-                    and not waypoint.is_junction and self._speed > 10 \
-                    and self._behavior.tailgate_counter == 0:
-                self._tailgating(waypoint, vehicle_list)
-
-        return vehicle_state, vehicle, distance
-
-    def pedestrian_avoid_manager(self, waypoint):
-        """
-        This module is in charge of warning in case of a collision
-        with any pedestrian.
-
-            :param location: current location of the agent
-            :param waypoint: current waypoint of the agent
-            :return vehicle_state: True if there is a walker nearby, False if not
-            :return vehicle: nearby walker
-            :return distance: distance to nearby walker
-        """
-
-        walker_list = self._world.get_actors().filter("*walker.pedestrian*")
-        def dist(w): return w.get_location().distance(waypoint.transform.location)
-        walker_list = [w for w in walker_list if dist(w) < 10]
-
-        if self._direction == RoadOption.CHANGELANELEFT:
-            walker_state, walker, distance = self._vehicle_obstacle_detected(walker_list, max(
-                self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=90, lane_offset=-1)
-        elif self._direction == RoadOption.CHANGELANERIGHT:
-            walker_state, walker, distance = self._vehicle_obstacle_detected(walker_list, max(
-                self._behavior.min_proximity_threshold, self._speed_limit / 2), up_angle_th=90, lane_offset=1)
-        else:
-            walker_state, walker, distance = self._vehicle_obstacle_detected(walker_list, max(
-                self._behavior.min_proximity_threshold, self._speed_limit / 3), up_angle_th=60)
-
-        return walker_state, walker, distance
-
-    def car_following_manager(self, vehicle, distance, debug=False):
-        """
-        Module in charge of car-following behaviors when there's
-        someone in front of us.
-
-            :param vehicle: car to follow
-            :param distance: distance from vehicle
-            :param debug: boolean for debugging
-            :return control: carla.VehicleControl
-        """
-
-        vehicle_speed = get_speed(vehicle)
-        delta_v = max(1, (self._speed - vehicle_speed) / 3.6)
-        ttc = distance / delta_v if delta_v != 0 else distance / np.nextafter(0., 1.)
-
-        # Under safety time distance, slow down.
-        if self._behavior.safety_time > ttc > 0.0:
-            target_speed = min([
-                positive(vehicle_speed - self._behavior.speed_decrease),
-                self._behavior.max_speed,
-                self._speed_limit - self._behavior.speed_lim_dist])
-            self._local_planner.set_speed(target_speed)
-            control = self._local_planner.run_step(debug=debug)
-
-        # Actual safety distance area, try to follow the speed of the vehicle in front.
-        elif 2 * self._behavior.safety_time > ttc >= self._behavior.safety_time:
-            target_speed = min([
-                max(self._min_speed, vehicle_speed),
-                self._behavior.max_speed,
-                self._speed_limit - self._behavior.speed_lim_dist])
-            self._local_planner.set_speed(target_speed)
-            control = self._local_planner.run_step(debug=debug)
-
-        # Normal behavior.
-        else:
-            target_speed = min([
-                self._behavior.max_speed,
-                self._speed_limit - self._behavior.speed_lim_dist])
-            self._local_planner.set_speed(target_speed)
-            control = self._local_planner.run_step(debug=debug)
-
-        return control
-
-    def run_step(self, debug=False):
-        """
-        Execute one step of navigation.
-
-            :param debug: boolean for debugging
-            :return control: carla.VehicleControl
-        """
-        self._update_information()
-
-        control = None
-        if self._behavior.tailgate_counter > 0:
-            self._behavior.tailgate_counter -= 1
-
-        ego_vehicle_loc = self._vehicle.get_location()
-        ego_vehicle_wp = self._map.get_waypoint(ego_vehicle_loc)
-
-        # 1: Red lights and stops behavior
-        if self.traffic_light_manager():
-            return self.emergency_stop()
-
-        # 2.1: Pedestrian avoidance behaviors
-        walker_state, walker, w_distance = self.pedestrian_avoid_manager(ego_vehicle_wp)
-
-        if walker_state:
-            # Distance is computed from the center of the two cars,
-            # we use bounding boxes to calculate the actual distance
-            distance = w_distance - max(
-                walker.bounding_box.extent.y, walker.bounding_box.extent.x) - max(
-                    self._vehicle.bounding_box.extent.y, self._vehicle.bounding_box.extent.x)
-
-            # Emergency brake if the car is very close.
-            if distance < self._behavior.braking_distance:
-                return self.emergency_stop()
-
-        # 2.2: Car following behaviors
-        vehicle_state, vehicle, distance = self.collision_and_car_avoid_manager(ego_vehicle_wp)
-
-        if vehicle_state:
-            # Distance is computed from the center of the two cars,
-            # we use bounding boxes to calculate the actual distance
-            distance = distance - max(
-                vehicle.bounding_box.extent.y, vehicle.bounding_box.extent.x) - max(
-                    self._vehicle.bounding_box.extent.y, self._vehicle.bounding_box.extent.x)
-
-            # Emergency brake if the car is very close.
-            if distance < self._behavior.braking_distance:
-                return self.emergency_stop()
-            else:
-                control = self.car_following_manager(vehicle, distance)
-
-        # 3: Intersection behavior
-        elif (self._incoming_waypoint is not None and self._incoming_waypoint.is_junction
-              and self._incoming_direction in (RoadOption.LEFT, RoadOption.RIGHT)):
-            target_speed = min([
-                self._behavior.max_speed,
-                self._speed_limit - 5])
-            self._local_planner.set_speed(target_speed)
-            control = self._local_planner.run_step(debug=debug)
-
-        # 4: Normal behavior
-        else:
-            target_speed = min([
-                self._behavior.max_speed,
-                self._speed_limit - self._behavior.speed_lim_dist])
-            self._local_planner.set_speed(target_speed)
-            control = self._local_planner.run_step(debug=debug)
-
-        return control
-
-    def emergency_stop(self):
-        """
-        Overwrites the throttle a brake values of a control to perform an emergency stop.
-        The steering is kept the same to avoid going out of the lane when stopping during turns
-
-            :param speed (carl.VehicleControl): control to be modified
-        """
-        control = carla.VehicleControl()
-        control.throttle = 0.0
-        control.brake = self._max_brake
-        control.hand_brake = False
-        return control

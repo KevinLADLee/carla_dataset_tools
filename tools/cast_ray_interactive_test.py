@@ -1,27 +1,11 @@
 #!/usr/bin/env python3
+"""Cast rays between spectator positions, coloring intersections by semantic tag."""
 
-"""
-CARLA Interactive Cast Ray Test Program
-
-This program provides an interactive interface for testing carla.world.cast_ray
-using spectator position selection and single-key commands.
-
-Commands:
-  s - Set current spectator position as start point
-  e - Set current spectator position as end point
-  r - Cast ray from start to end and visualize results
-  c - Clear all debug visualization
-  h - Show help information
-  q - Quit the program
-
-The visualization elements persist until new commands are issued or cleared.
-"""
+import argparse
+import sys
+from pathlib import Path
 
 import carla
-import time
-import sys
-import argparse
-from pathlib import Path
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -29,25 +13,16 @@ from core.semantic_palette import CARLA_LABELS, TAG_BY_NAME, UNKNOWN_RGB
 
 
 class RayCastTester:
-    def __init__(self, host='localhost', port=2000, map_name=None):
+    def __init__(self, host="localhost", port=2000, map_name=None):
         self.client = carla.Client(host, port)
         self.client.set_timeout(10.0)
-        self.world = None
-        self.debug = None
-        self.spectator = None
         self.map_name = map_name
-
-        # Ray points
-        self.start_point = None
-        self.end_point = None
-
-        # Visualization elements tracking
+        self.world = self.debug = self.spectator = None
+        self.start_point = self.end_point = None
         self.active_visualizations = []
-
         self.connect_to_world()
 
     def connect_to_world(self):
-        """Connect to CARLA world and initialize components"""
         try:
             if self.map_name:
                 print(f"🗺️ Loading map: {self.map_name}")
@@ -55,284 +30,192 @@ class RayCastTester:
                 print(f"✓ Map '{self.map_name}' loaded successfully")
             else:
                 print("🗺️ Using current CARLA world")
-
             self.world = self.client.get_world()
-            self.debug = self.world.debug
-            self.spectator = self.world.get_spectator()
-
-            # Get current map name
+            self.debug, self.spectator = self.world.debug, self.world.get_spectator()
             current_map = self.world.get_map()
-            map_name = current_map.name if current_map else "Unknown"
-            print(f"✓ Connected to CARLA world (Map: {map_name})")
-
+            name = current_map.name if current_map else "Unknown"
+            print(f"✓ Connected to CARLA world (Map: {name})")
         except Exception as e:
             print(f"✗ Failed to connect to CARLA: {e}")
             sys.exit(1)
 
     def get_current_spectator_location(self):
-        """Get current spectator location"""
-        transform = self.spectator.get_transform()
-        return transform.location
+        return self.spectator.get_transform().location
 
     def clear_visualizations(self):
-        """Clear all persistent debug visualizations"""
-        # Clear by drawing empty points with very short lifetime
-        for viz_data in self.active_visualizations:
-            if viz_data['type'] == 'point':
-                self.debug.draw_point(viz_data['location'], 0.01,
-                                     carla.Color(0, 0, 0), 0.01)
-            elif viz_data['type'] == 'line':
-                self.debug.draw_line(viz_data['start'], viz_data['end'], 0.01,
-                                    carla.Color(0, 0, 0), 0.01)
-            elif viz_data['type'] == 'string':
-                self.debug.draw_string(viz_data['location'], '', False,
-                                      carla.Color(0, 0, 0), 0.01)
-
+        # Cover the persistent markers briefly using the same position and shape.
+        black = carla.Color(0, 0, 0)
+        for item in self.active_visualizations:
+            if item["type"] == "point":
+                self.debug.draw_point(item["location"], 0.01, black, 0.01)
+            elif item["type"] == "line":
+                self.debug.draw_line(item["start"], item["end"], 0.01, black, 0.01)
+            elif item["type"] == "string":
+                self.debug.draw_string(item["location"], "", False, black, 0.01)
         self.active_visualizations = []
         print("✓ Cleared all visualizations")
 
     def add_persistent_point(self, location, size, color, label=""):
-        """Add a persistent point visualization"""
-        self.debug.draw_point(location, size, color, 0)  # life_time=0 for persistent
-        self.active_visualizations.append({
-            'type': 'point',
-            'location': location,
-            'size': size,
-            'color': color
-        })
-
+        self.debug.draw_point(location, size, color, 0)
+        self.active_visualizations.append(
+            dict(type="point", location=location, size=size, color=color)
+        )
         if label:
             self.add_persistent_string(location + carla.Location(z=1.0), label)
 
     def add_persistent_line(self, start, end, thickness, color):
-        """Add a persistent line visualization"""
-        self.debug.draw_line(start, end, thickness, color, 0)  # life_time=0 for persistent
-        self.active_visualizations.append({
-            'type': 'line',
-            'start': start,
-            'end': end,
-            'thickness': thickness,
-            'color': color
-        })
+        self.debug.draw_line(start, end, thickness, color, 0)
+        self.active_visualizations.append(
+            dict(type="line", start=start, end=end, thickness=thickness, color=color)
+        )
 
     def add_persistent_string(self, location, text):
-        """Add a persistent string visualization"""
         self.debug.draw_string(location, text, False, carla.Color(255, 255, 255), 0)
-        self.active_visualizations.append({
-            'type': 'string',
-            'location': location,
-            'text': text
-        })
+        self.active_visualizations.append(
+            dict(type="string", location=location, text=text)
+        )
 
     def set_start_point(self):
-        """Set current spectator position as start point"""
-        self.start_point = self.get_current_spectator_location()
-        print(f"✓ Start point set to: {self.start_point}")
-
-        # Draw start point marker (white)
-        self.add_persistent_point(self.start_point, 0.3, carla.Color(255, 255, 255), "START")
+        self._mark("start", carla.Color(255, 255, 255))
 
     def set_end_point(self):
-        """Set current spectator position as end point"""
-        self.end_point = self.get_current_spectator_location()
-        print(f"✓ End point set to: {self.end_point}")
+        self._mark("end", carla.Color(0, 0, 255))
 
-        # Draw end point marker (blue)
-        self.add_persistent_point(self.end_point, 0.3, carla.Color(0, 0, 255), "END")
+    def _mark(self, name, color):
+        point = self.get_current_spectator_location()
+        setattr(self, f"{name}_point", point)
+        print(f"✓ {name.title()} point set to: {point}")
+        self.add_persistent_point(point, 0.3, color, name.upper())
 
     def get_color_for_label(self, label):
         """Look up a Python API label or its enum name in the sensor palette."""
         if isinstance(label, str):
             label = TAG_BY_NAME.get(label)
         info = CARLA_LABELS.get(int(label)) if label is not None else None
-        return carla.Color(*(info['color'] if info else UNKNOWN_RGB), 255)
+        return carla.Color(*(info["color"] if info else UNKNOWN_RGB), 255)
 
     def cast_ray(self):
-        """Cast ray from start to end and visualize results"""
-        if not self.start_point:
-            print("✗ Start point not set! Use 's' to set start point first.")
-            return
-
-        if not self.end_point:
-            print("✗ End point not set! Use 'e' to set end point first.")
-            return
-
-        print(f"\n🎯 Casting ray from {self.start_point} to {self.end_point}")
-
+        start, end = self.start_point, self.end_point
+        for name, point in [("start", start), ("end", end)]:
+            if not point:
+                print(
+                    f"✗ {name.title()} point not set! Use '{name[0]}' to set {name} point first."
+                )
+                return
+        print(f"\n🎯 Casting ray from {start} to {end}")
         try:
-            # Cast the ray
-            labelled_points = self.world.cast_ray(self.start_point, self.end_point)
-
-            # Process and visualize results
-            if labelled_points:
-                print(f"✓ Found {len(labelled_points)} intersections:")
-
-                # Draw segmented ray with different colors
-                self.draw_segmented_ray(labelled_points)
-
-                # Draw enhanced intersection points
-                for i, point in enumerate(labelled_points):
-                    color = self.get_color_for_label(point.label)
-
-                    # Draw large, highly visible intersection point with glow effect
-                    # Outer glow (larger, semi-transparent)
-                    outer_color = carla.Color(
-                        max(0, min(255, color.r // 2)),
-                        max(0, min(255, color.g // 2)),
-                        max(0, min(255, color.b // 2)),
-                        128
-                    )
-                    self.debug.draw_point(point.location, 0.5, outer_color, 0)
-
-                    # Middle layer (medium size, semi-transparent)
-                    middle_color = carla.Color(
-                        max(0, min(255, int(color.r * 0.7))),
-                        max(0, min(255, int(color.g * 0.7))),
-                        max(0, min(255, int(color.b * 0.7))),
-                        180
-                    )
-                    self.debug.draw_point(point.location, 0.35, middle_color, 0)
-
-                    # Core point (smaller, solid color) - track for cleanup
-                    self.add_persistent_point(point.location, 0.2, color)
-
-                    # Add detailed information in CARLA 3D world
-                    info_lines = [
-                        f"#{i+1}: {point.label}",
-                        f"({point.location.x:.2f}, {point.location.y:.2f}, {point.location.z:.2f})"
-                    ]
-
-                    # Draw multi-line text in 3D world with shadow for better visibility
-                    text_offset = 1.5
-                    for j, line in enumerate(info_lines):
-                        text_pos = point.location + carla.Location(x=0.5, y=0, z=text_offset + j*0.8)
-
-                        # Draw shadow text for better readability
-                        shadow_pos = text_pos + carla.Location(x=0.1, y=0.1, z=0)
-                        self.debug.draw_string(shadow_pos, line, True,
-                                             carla.Color(0, 0, 0), 0)  # Black shadow
-
-                        # Draw main text
-                        self.add_persistent_string(text_pos, line)
-
-                    # Draw connecting line from point to text
-                    text_start = point.location + carla.Location(x=0.25, y=0, z=0.3)
-                    text_end = point.location + carla.Location(x=0.5, y=0, z=text_offset)
-                    self.debug.draw_line(text_start, text_end, 0.05, color, 0)
-
-                    print(f"  {i+1}: Location={point.location}, Label='{point.label}'")
-            else:
+            points = self.world.cast_ray(start, end)
+            if not points:
                 print("  No intersections detected")
-                # Draw single ray line when no intersections
-                self.add_persistent_line(self.start_point, self.end_point, 0.15, carla.Color(0, 255, 0))
-
+                return self.add_persistent_line(
+                    start, end, 0.15, carla.Color(0, 255, 0)
+                )
+            print(f"✓ Found {len(points)} intersections:")
+            self.draw_segmented_ray(points)
+            for i, point in enumerate(points, 1):
+                self._draw_intersection(i, point)
+                print(f"  {i}: Location={point.location}, Label='{point.label}'")
         except Exception as e:
             print(f"✗ Error casting ray: {e}")
 
+    def _draw_intersection(self, index, point):
+        location, color = point.location, self.get_color_for_label(point.label)
+        # Two translucent layers behind the persistent marker.
+        for size, brightness, alpha in [(0.5, 0.5, 128), (0.35, 0.7, 180)]:
+            rgb = [int(v * brightness) for v in (color.r, color.g, color.b)]
+            self.debug.draw_point(location, size, carla.Color(*rgb, alpha), 0)
+        self.add_persistent_point(location, 0.2, color)
+        lines = [
+            f"#{index}: {point.label}",
+            f"({location.x:.2f}, {location.y:.2f}, {location.z:.2f})",
+        ]
+        for j, line in enumerate(lines):
+            position = location + carla.Location(x=0.5, z=1.5 + j * 0.8)
+            shadow = position + carla.Location(x=0.1, y=0.1)
+            self.debug.draw_string(shadow, line, True, carla.Color(0, 0, 0), 0)
+            self.add_persistent_string(position, line)
+        start = location + carla.Location(x=0.25, z=0.3)
+        end = location + carla.Location(x=0.5, z=1.5)
+        self.debug.draw_line(start, end, 0.05, color, 0)
+
     def draw_segmented_ray(self, labelled_points):
-        """Draw ray with segments colored by intersection labels"""
-        current_point = self.start_point
-
-        for labelled_point in labelled_points:
-            # Get color for this segment based on the label
-            segment_color = self.get_color_for_label(labelled_point.label)
-
-            # Draw segment from current point to intersection point
-            self.add_persistent_line(current_point, labelled_point.location, 0.2, segment_color)
-
-            # Update current point for next segment
-            current_point = labelled_point.location
-
-        # Draw final segment from last intersection to end point
-        if current_point:
-            self.add_persistent_line(current_point, self.end_point, 0.2, carla.Color(255, 255, 255))
+        current = self.start_point
+        for point in labelled_points:
+            color = self.get_color_for_label(point.label)
+            self.add_persistent_line(current, point.location, 0.2, color)
+            current = point.location
+        if current:
+            self.add_persistent_line(
+                current, self.end_point, 0.2, carla.Color(255, 255, 255)
+            )
 
     def show_status(self):
-        """Display current status"""
-        current_loc = self.get_current_spectator_location()
-        print(f"\n📍 Current spectator location: {current_loc}")
-
-        if self.start_point:
-            print(f"🎯 Start point: {self.start_point}")
-        else:
-            print("🎯 Start point: Not set")
-
-        if self.end_point:
-            print(f"🏁 End point: {self.end_point}")
-        else:
-            print("🏁 End point: Not set")
+        location = self.get_current_spectator_location()
+        print(f"\n📍 Current spectator location: {location}")
+        print(f"🎯 Start point: {self.start_point or 'Not set'}")
+        print(f"🏁 End point: {self.end_point or 'Not set'}")
 
     def show_help(self):
-        """Show help information"""
-        print("\n📖 Commands:")
-        print("  s - Set current spectator position as start point")
-        print("  e - Set current spectator position as end point")
-        print("  r - Cast ray from start to end and visualize results")
-        print("  c - Clear all debug visualization")
-        print("  h - Show this help information")
-        print("  q - Quit the program")
-        print("\n💡 Usage:")
-        print("  1. Move spectator in CARLA to desired start position")
-        print("  2. Press 's' to set start point (white marker)")
-        print("  3. Move spectator to desired end position")
-        print("  4. Press 'e' to set end point (blue marker)")
-        print("  5. Press 'r' to cast ray and see results")
-        print("  6. Use 'c' to clear visualizations when needed")
-        print("\n🎨 Visualization Features:")
-        print("  • Segmented rays colored by semantic labels")
-        print("  • Enhanced intersection points with glow effects")
-        print("  • 3D world text showing coordinates and labels")
-        print("  • Object colors follow the CARLA 1.0 CityScapesPalette")
+        print("""
+📖 Commands:
+  s - Set current spectator position as start point
+  e - Set current spectator position as end point
+  r - Cast ray from start to end and visualize results
+  c - Clear all debug visualization
+  h - Show this help information
+  q - Quit the program
+
+💡 Usage:
+  1. Move spectator in CARLA to desired start position
+  2. Press 's' to set start point (white marker)
+  3. Move spectator to desired end position
+  4. Press 'e' to set end point (blue marker)
+  5. Press 'r' to cast ray and see results
+  6. Use 'c' to clear visualizations when needed
+
+🎨 Visualization Features:
+  • Segmented rays colored by semantic labels
+  • Enhanced intersection points with glow effects
+  • 3D world text showing coordinates and labels
+  • Object colors follow the CARLA 1.0 CityScapesPalette""")
 
     def run(self):
-        """Main program loop"""
-        print("🚗 CARLA Interactive Cast Ray Test Program")
-        print("=" * 50)
-
+        print("🚗 CARLA Interactive Cast Ray Test Program", "=" * 50, sep="\n")
         self.show_help()
         print("\n" + "=" * 50)
-
+        actions = {
+            "s": self.set_start_point,
+            "e": self.set_end_point,
+            "r": self.cast_ray,
+            "c": self.clear_visualizations,
+            "h": self.show_help,
+        }
         try:
             while True:
                 self.show_status()
                 print("\nEnter command (h for help): ", end="")
-
                 try:
                     command = input().lower().strip()
                 except EOFError:
-                    command = 'q'
-
-                if command == 's':
-                    self.set_start_point()
-                elif command == 'e':
-                    self.set_end_point()
-                elif command == 'r':
-                    self.cast_ray()
-                elif command == 'c':
-                    self.clear_visualizations()
-                elif command == 'h':
-                    self.show_help()
-                elif command == 'q':
+                    command = "q"
+                if not command:
+                    continue
+                if command == "q":
                     print("\n👋 Goodbye!")
                     break
-                elif command == '':
-                    continue  # Empty input, just show status again
+                if command in actions:
+                    actions[command]()
                 else:
                     print(f"✗ Unknown command: '{command}'. Type 'h' for help.")
-
                 print("\n" + "-" * 30)
-
         except KeyboardInterrupt:
             print("\n\n👋 Program interrupted. Goodbye!")
-
-        # Clean up visualizations before exit
         self.clear_visualizations()
 
 
 def parse_arguments():
-    """Parse command line arguments"""
     parser = argparse.ArgumentParser(
-        description='CARLA Interactive Cast Ray Test Program',
+        description="CARLA Interactive Cast Ray Test Program",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -342,25 +225,29 @@ Examples:
   %(prog)s --host 192.168.1.100      # Connect to remote CARLA server
 
 Map names come from the server and its installed content packs.
-        """)
-
-    parser.add_argument('-H', '--host', default='localhost',
-                        help='CARLA server host (default: localhost)')
-    parser.add_argument('-p', '--port', type=int, default=2000,
-                        help='CARLA server port (default: 2000)')
-    parser.add_argument('-m', '--map', dest='map_name',
-                        help='CARLA map to load (e.g., Town01_Opt, Town02_Opt, etc.)')
-
+        """,
+    )
+    parser.add_argument(
+        "-H",
+        "--host",
+        default="localhost",
+        help="CARLA server host (default: localhost)",
+    )
+    parser.add_argument(
+        "-p", "--port", type=int, default=2000, help="CARLA server port (default: 2000)"
+    )
+    parser.add_argument(
+        "-m",
+        "--map",
+        dest="map_name",
+        help="CARLA map to load (e.g., Town01_Opt, Town02_Opt, etc.)",
+    )
     return parser.parse_args()
 
 
 def main():
-    """Main entry point"""
-    args = parse_arguments()
-
-    tester = RayCastTester(host=args.host, port=args.port, map_name=args.map_name)
-    tester.run()
+    RayCastTester(**vars(parse_arguments())).run()
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

@@ -1,15 +1,11 @@
-#!/usr/bin/python3
-import copy
+from pathlib import Path
+
+import cv2
 import numpy as np
 import open3d as o3d
-import cv2
-import os
-import sys
-from pathlib import Path
 import transforms3d.euler
 
-sys.path.append(Path(__file__).parent.parent.as_posix())
-from core.geometry import Transform, Location
+from core.geometry import Location, Transform
 from core.types import ObjectLabel
 
 
@@ -20,198 +16,126 @@ class Param:
 
 
 def transform_lidar_point_to_cam(point, lidar_trans: Transform, cam_trans: Transform):
-    p = np.append(point, [1.0])
-    T_wl = lidar_trans.get_matrix()
-    T_cw = cam_trans.get_inverse_matrix()
-    T_cl = np.matmul(T_cw, T_wl)
-    p_c = np.matmul(T_cl, p)
-    return p_c
+    return (
+        cam_trans.get_inverse_matrix()
+        @ lidar_trans.get_matrix()
+        @ np.append(point, 1.0)
+    )
 
 
 def project_point_to_image(point_in_cam, cam_mat: np.array):
-    """
-    Project 3D point in camera coordinate to 2D image plane.
-
-    Args:
-        point_in_cam: 3D point in camera coordinate [x, y, z, 1]
-        cam_mat: Camera intrinsic matrix (3x3)
-
-    Returns:
-        2D pixel coordinates [u, v] as numpy array, or None if point is behind camera
-    """
-    # Check depth: point must be in front of camera (z > 0)
+    """Project a homogeneous camera point to integer pixels, excluding nonpositive depths."""
     if point_in_cam[2] <= 0:
         return None
-
-    p_c = point_in_cam[0:3] / point_in_cam[2]
-    p_uv = np.matmul(cam_mat, p_c)
-    p_uv = p_uv[0:2].astype(int)
-
-    return p_uv
+    return (cam_mat @ (point_in_cam[:3] / point_in_cam[2]))[:2].astype(int)
 
 
-def transform_o3d_bbox(o3d_bbox: o3d.geometry.OrientedBoundingBox, transform_mat: np.array):
+def transform_o3d_bbox(
+    o3d_bbox: o3d.geometry.OrientedBoundingBox, transform_mat: np.array
+):
     o3d_bbox.rotate(transform_mat[0:3, 0:3], np.array([0, 0, 0]))
     o3d_bbox.translate(transform_mat[0:3, 3])
     return o3d_bbox
 
 
-def bbox_to_o3d_bbox_in_target_coordinate(label: ObjectLabel, target_transform: Transform):
-    world_to_target = target_transform.get_inverse_matrix()
-    label_to_world = label.transform.get_matrix()
-    label_in_target = np.matmul(world_to_target, label_to_world)
-    o3d_bbox = label.bounding_box.to_open3d()
-    o3d_bbox = transform_o3d_bbox(o3d_bbox, label_in_target)
+def bbox_to_o3d_bbox_in_target_coordinate(
+    label: ObjectLabel, target_transform: Transform
+):
+    label_in_target = (
+        target_transform.get_inverse_matrix() @ label.transform.get_matrix()
+    )
+    o3d_bbox = transform_o3d_bbox(label.bounding_box.to_open3d(), label_in_target)
     o3d_bbox.color = np.array([1.0, 0, 0])
     return o3d_bbox
 
 
 def o3d_bbox_rotation_to_rpy(o3d_bbox: o3d.geometry.OrientedBoundingBox):
-    # o3d bbox R to euler RPY in radian
-    roll, pitch, yaw = transforms3d.euler.mat2euler(o3d_bbox.R)
-    return roll, pitch, yaw
+    return transforms3d.euler.mat2euler(o3d_bbox.R)
 
 
 def cal_truncated(image_length, image_width, bbox_2d: list) -> float:
-    # Calculate truncated.
-    # from 0 (non-truncated) to 1 (truncated), where
-    # truncated refers to the object leaving image boundaries
-
-    # [x_min y_min x_max y_max]
-    bbox_2d_in_img = copy.deepcopy(bbox_2d)
-    bbox_2d_in_img[0] = max(bbox_2d[0], 0)
-    bbox_2d_in_img[1] = max(bbox_2d[1], 0)
-    bbox_2d_in_img[2] = min(bbox_2d[2], image_width)
-    bbox_2d_in_img[3] = min(bbox_2d[3], image_length)
-
-    size1 = (bbox_2d_in_img[2] - bbox_2d_in_img[0]) * (bbox_2d_in_img[3] - bbox_2d_in_img[1])
-    size2 = (bbox_2d[2] - bbox_2d[0]) * (bbox_2d[3] - bbox_2d[1])
-
-    # Avoid division by zero - if bbox has zero or negative area, consider it fully truncated
-    if size2 <= 0:
+    """Fraction of the projected box outside the image. Degenerate boxes count as fully truncated."""
+    x0, y0, x1, y1 = (bbox_2d[i] for i in range(4))
+    area = (x1 - x0) * (y1 - y0)
+    if area <= 0:
         return 1.0
-
-    truncated = size1 / size2
-    truncated = max(truncated, 0.0)
-    truncated = min(truncated, 1.0)
-    truncated = 1.0 - truncated
-    return truncated
+    visible = (min(x1, image_width) - max(x0, 0)) * (min(y1, image_length) - max(y0, 0))
+    return 1.0 - min(max(visible / area, 0.0), 1.0)
 
 
-def cal_occlusion(pcd: o3d.geometry.PointCloud, bbox_3d: o3d.geometry.OrientedBoundingBox):
-    occlusion = 2
-    p_in_bbox = bbox_3d.get_point_indices_within_bounding_box(pcd.points)
-    p_num = len(p_in_bbox)
-    if p_num < Param.POINTS_MIN:
-        occlusion = -1
-        return occlusion
-    elif p_num > Param.POINTS_MIN:
-        occlusion = 0
-    if p_num + bbox_3d.center[0] < 250:
-        occlusion = 1
-    if p_num + bbox_3d.center[0] < 125:
-        occlusion = 2
-    return occlusion
+def cal_occlusion(
+    pcd: o3d.geometry.PointCloud, bbox_3d: o3d.geometry.OrientedBoundingBox
+):
+    count = len(bbox_3d.get_point_indices_within_bounding_box(pcd.points))
+    if count < Param.POINTS_MIN:
+        return -1
+    score = count + bbox_3d.center[0]
+    if score < 125:
+        return 2
+    if score < 250:
+        return 1
+    return 0 if count > Param.POINTS_MIN else 2
 
 
 def is_valid_distance(source_location: Location, target_location: Location):
     dist = np.linalg.norm(source_location.get_vector() - target_location.get_vector())
-    if Param.RANGE_MIN < dist < Param.RANGE_MAX:
-        return True
-    else:
-        return False
+    return bool(Param.RANGE_MIN < dist < Param.RANGE_MAX)
+
+
+def _output(output_dir, subdir, filename):
+    directory = Path(f"{output_dir}/{subdir}")
+    directory.mkdir(parents=True, exist_ok=True)
+    return Path(f"{directory}/{filename}")
 
 
 def write_pointcloud(output_dir: str, frame_id: str, lidar_data: np.array):
-    lidar_dir = f"{output_dir}/velodyne"
-    os.makedirs(lidar_dir, exist_ok=True)
-    file_path = "{}/{}.bin".format(lidar_dir, frame_id)
-    lidar_data.tofile(file_path)
+    lidar_data.tofile(_output(output_dir, "velodyne", f"{frame_id}.bin"))
 
 
 def write_image(output_dir: str, frame_id: str, image: np.array):
-    image_dir = f"{output_dir}/image_2"
-    os.makedirs(image_dir, exist_ok=True)
-    file_path = "{}/{}.png".format(image_dir, frame_id)
-    if not cv2.imwrite(file_path, image):
-        raise OSError(f"Failed to save KITTI image: {file_path}")
+    path = _output(output_dir, "image_2", f"{frame_id}.png")
+    if not cv2.imwrite(str(path), image):
+        raise OSError(f"Failed to save KITTI image: {path}")
 
 
 def write_label(output_dir, frame_id, kitti_labels):
-    label_dir = f"{output_dir}/label_2"
-    os.makedirs(label_dir, exist_ok=True)
-    file_path = "{}/{}.txt".format(label_dir, frame_id)
-
-    with open(file_path, 'w') as label_file:
-        label_file.writelines(kitti_labels)
+    with _output(output_dir, "label_2", f"{frame_id}.txt").open("w") as file:
+        file.writelines(kitti_labels)
 
 
-def write_calib(output_dir, frame_id, lidar_trans: Transform, cam_trans: Transform, camera_mat: np.array):
-    """ Saves the calibration matrices to a file.
-        The resulting file will contain:
-        3x4    p0-p3      Camera P matrix. Contains extrinsic
-                          and intrinsic parameters. (P=K*[R;t])
-        3x3    r0_rect    Rectification matrix, required to transform points
-                          from velodyne to camera coordinate frame.
-        3x4    tr_velodyne_to_cam    Used to transform from velodyne to cam
-                                     coordinate frame according to:
-                                     Point_Camera = P_cam * R0_rect *
-                                                    Tr_velo_to_cam *
-                                                    Point_Velodyne.
-        3x4    tr_imu_to_velo        Used to transform from imu to velodyne coordinate frame.
-    """
-    calib_dir = f"{output_dir}/calib"
-    os.makedirs(calib_dir, exist_ok=True)
-    file_path = "{}/{}.txt".format(calib_dir, frame_id)
-
-    camera_mat = np.concatenate((camera_mat, np.array([[0.0], [0.0], [0.0]])), axis=1)
-    camera_mat = camera_mat.reshape(1, 12)
-    camera_mat_str = ""
-    for x in camera_mat[0]:
-        camera_mat_str += str(x)
-        camera_mat_str += ' '
-    camera_mat_str += '\n'
-
-    calib_str = list()
-    calib_str.append(f"P0: {camera_mat_str}")
-    calib_str.append(f"P1: {camera_mat_str}")
-    calib_str.append(f"P2: {camera_mat_str}")
-    calib_str.append(f"P3: {camera_mat_str}")
-
-    calib_str.append("R0_rect: 1.0 0.0 0.0 0.0 1.0 0.0 0.0 0.0 1.0 \n")
-
-    velo_to_cam = np.matmul(cam_trans.get_inverse_matrix(), lidar_trans.get_matrix())
-    velo_to_cam = velo_to_cam[0:3, :]
-    velo_to_cam = velo_to_cam.reshape(1, 12).tolist()
-    velo_to_cam_str = "Tr_velo_to_cam: "
-    for x in velo_to_cam[0]:
-        velo_to_cam_str += str(x)
-        velo_to_cam_str += ' '
-    velo_to_cam_str += '\n'
-
-    calib_str.append(velo_to_cam_str)
-
-    with open(file_path, 'w') as calib_file:
-        calib_file.writelines(calib_str)
-        calib_file.close()
+def write_calib(
+    output_dir,
+    frame_id,
+    lidar_trans: Transform,
+    cam_trans: Transform,
+    camera_mat: np.array,
+):
+    """Project Velodyne points as P_cam @ R0_rect @ Tr_velo_to_cam in KITTI row-major order."""
+    projection = np.column_stack((camera_mat, np.zeros(3))).reshape(12)
+    transform = cam_trans.get_inverse_matrix() @ lidar_trans.get_matrix()
+    velo_to_cam = transform[:3].reshape(12).tolist()
+    with _output(output_dir, "calib", f"{frame_id}.txt").open("w") as file:
+        for i in range(4):
+            print(f"P{i}:", *projection, end=" \n", file=file)
+        print("R0_rect:", *np.eye(3).flat, end=" \n", file=file)
+        print("Tr_velo_to_cam:", *velo_to_cam, end=" \n", file=file)
 
 
-def generate_kitti_labels(label_type: str,
-                          truncated: float,
-                          occlusion: float,
-                          alpha: float,
-                          bbox_2d: list,
-                          bbox_3d: o3d.geometry.OrientedBoundingBox,
-                          rotation_y: float):
+def generate_kitti_labels(
+    label_type: str,
+    truncated: float,
+    occlusion: float,
+    alpha: float,
+    bbox_2d: list,
+    bbox_3d: o3d.geometry.OrientedBoundingBox,
+    rotation_y: float,
+):
     # KITTI stores the bottom center. Optical Y points down.
-    label_str = "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} \n".format(label_type, truncated, occlusion, alpha,
-                                                                         bbox_2d[0], bbox_2d[1],
-                                                                         bbox_2d[2], bbox_2d[3],
-                                                                         bbox_3d.extent[2],
-                                                                         bbox_3d.extent[1],
-                                                                         bbox_3d.extent[0],
-                                                                         bbox_3d.center[0],
-                                                                         bbox_3d.center[1] + (bbox_3d.extent[2] / 2.0),
-                                                                         bbox_3d.center[2],
-                                                                         rotation_y)
-    return label_str
+    length, width, height = bbox_3d.extent
+    x, y, z = bbox_3d.center
+    fields = (label_type, truncated, occlusion, alpha)
+    bounds = tuple(bbox_2d[i] for i in range(4))
+    dimensions = height, width, length
+    center = x, y + height / 2.0, z
+    row = (*fields, *bounds, *dimensions, *center, rotation_y)
+    return " ".join(map(format, row)) + " \n"

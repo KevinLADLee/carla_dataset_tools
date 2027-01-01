@@ -1,133 +1,102 @@
-#!/usr/bin/python3
+"""Right-handed geometry used by recorded poses, world labels and offline readers."""
+
 import math
-import numpy
+
 import numpy as np
-import transforms3d as tf3d
-import transforms3d.euler
+from transforms3d import euler
+
+POSE_FIELDS = ("x", "y", "z", "roll", "pitch", "yaw")
 
 
-class Vector3d(object):
+def pose_components(row):
+    """CSV poses and calibration JSON both use degrees and metres. Keep XYZ in float64."""
+    angles = {axis: float(row[axis]) for axis in ("roll", "pitch", "yaw")}
+    xyz = np.array([float(row[axis]) for axis in "xyz"])
+    return Rotation(**angles).get_rotation_matrix(), xyz
+
+
+class Vector3d:
     def __init__(self, x: float, y: float, z: float):
-        self.x = x
-        self.y = y
-        self.z = z
+        self.x, self.y, self.z = x, y, z
 
     def get_vector(self):
-        return numpy.array([[
-            self.x,
-            self.y,
-            self.z,
-        ]], dtype=numpy.float32).reshape(3, 1)
+        return np.array([self.x, self.y, self.z], dtype=np.float32).reshape(3, 1)
 
-    def to_dict(self, prefix='') -> dict:
-        return {'{}x'.format(prefix): self.x,
-                '{}y'.format(prefix): self.y,
-                '{}z'.format(prefix): self.z}
+    def to_dict(self, prefix="") -> dict:
+        return {f"{prefix}{axis}": getattr(self, axis) for axis in "xyz"}
 
-    def to_str(self, name='Vector3d'):
-        return "{}(x={}, y={}, z={})".format(name, self.x, self.y, self.z)
+    def to_str(self, name="Vector3d"):
+        return f"{name}(x={self.x}, y={self.y}, z={self.z})"
 
     def __eq__(self, other):
-        return numpy.allclose(self.get_vector(),
-                              other.get_vector())
-
-    def __ne__(self, other):
-        return not numpy.allclose(self.get_vector(),
-                                  other.get_vector())
+        return np.allclose(self.get_vector(), other.get_vector())
 
     def __str__(self):
-        return "Vector3d(x={}, y={}, z={})".format(self.x, self.y, self.z)
+        return self.to_str()
 
 
 class Location(Vector3d):
-    def __init__(self, x: float, y: float, z: float):
-        super().__init__(x, y, z)
-
     def __str__(self):
-        return "Location(x={}, y={}, z={})".format(self.x, self.y, self.z)
+        return self.to_str("Location")
 
 
 class Rotation:
     def __init__(self, *, pitch=0.0, yaw=0.0, roll=0.0, radian=False):
-        # RPY in degree
-        if radian:
-            self.roll = math.degrees(float(roll))
-            self.pitch = math.degrees(float(pitch))
-            self.yaw = math.degrees(float(yaw))
-        else:
-            self.roll = roll
-            self.pitch = pitch
-            self.yaw = yaw
+        # Store angles in degrees, ordered as expected by transforms3d.
+        angles = roll, pitch, yaw
+        self.roll, self.pitch, self.yaw = (
+            (math.degrees(float(a)) for a in angles) if radian else angles
+        )
+
+    def _radians(self):
+        return map(math.radians, (self.roll, self.pitch, self.yaw))
 
     def get_quaternion(self):
-        quaternion = tf3d.euler.euler2quat(math.radians(self.roll),
-                                           math.radians(self.pitch),
-                                           math.radians(self.yaw))
-        return quaternion
+        return euler.euler2quat(*self._radians())
 
     def get_rotation_matrix(self):
-        return tf3d.euler.euler2mat(math.radians(self.roll),
-                                    math.radians(self.pitch),
-                                    math.radians(self.yaw))
+        return euler.euler2mat(*self._radians())
 
     def to_dict(self) -> dict:
-        return {'roll': self.roll,
-                'pitch': self.pitch,
-                'yaw': self.yaw}
+        return dict(roll=self.roll, pitch=self.pitch, yaw=self.yaw)
 
     def __eq__(self, other):
-        return numpy.allclose(self.get_rotation_matrix(),
-                              other.get_rotation_matrix())
-
-    def __ne__(self, other):
-        return not numpy.allclose(self.get_rotation_matrix(),
-                                  other.get_rotation_matrix())
+        return np.allclose(self.get_rotation_matrix(), other.get_rotation_matrix())
 
     def __str__(self):
-        return "Rotation(pitch={}, yaw={}, roll={})".format(self.pitch,
-                                                            self.yaw,
-                                                            self.roll)
+        return f"Rotation(pitch={self.pitch}, yaw={self.yaw}, roll={self.roll})"
 
 
 class Transform:
     def __init__(self, location: Location, rotation: Rotation):
-        self.location = location
-        self.rotation = rotation
+        self.location, self.rotation = location, rotation
 
     def to_dict(self):
-        location_dict = self.location.to_dict()
-        rotation_dict = self.rotation.to_dict()
-        location_dict.update(rotation_dict)
-        return location_dict
+        return self.location.to_dict() | self.rotation.to_dict()
 
     @staticmethod
     def create_transform_from_matrix(trans_mat: np.array):
-        trans_vec = trans_mat[0:3, 3]
-        rot_mat = trans_mat[0:3, 0:3]
-        r, p, y = transforms3d.euler.mat2euler(rot_mat)
         # Keep serialized world labels independent of NumPy's pickle types.
-        location = Location(*map(float, trans_vec))
-        rotation = Rotation(roll=math.degrees(r), yaw=math.degrees(y), pitch=math.degrees(p))
-        return Transform(location, rotation)
+        return Transform.create_transform_from_Rt(
+            trans_mat[:3, :3], tuple(map(float, trans_mat[:3, 3]))
+        )
 
     @staticmethod
     def create_transform_from_Rt(r_mat: np.array, t_vec: np.array):
-        r, p, y = transforms3d.euler.mat2euler(r_mat)
-        location = Location(t_vec[0], t_vec[1], t_vec[2])
-        rotation = Rotation(roll=math.degrees(r), yaw=math.degrees(y), pitch=math.degrees(p))
-        return Transform(location, rotation)
+        roll, pitch, yaw = euler.mat2euler(r_mat)
+        return Transform(
+            Location(t_vec[0], t_vec[1], t_vec[2]),
+            Rotation(roll=roll, pitch=pitch, yaw=yaw, radian=True),
+        )
 
     def get_matrix(self):
-        t_vec = self.location.get_vector()
-        r_mat = self.rotation.get_rotation_matrix()
-        t_mat = numpy.concatenate((r_mat, t_vec), axis=1)
-        t_mat_homo = numpy.concatenate((t_mat,
-                                        numpy.array([[0.0, 0.0, 0.0, 1.0]])), axis=0)
-        return t_mat_homo
+        matrix = np.eye(4)
+        matrix[:3, 3:] = self.location.get_vector()
+        matrix[:3, :3] = self.rotation.get_rotation_matrix()
+        return matrix
 
     def get_inverse_matrix(self):
-        trans_mat = self.get_matrix()
-        return numpy.linalg.inv(trans_mat)
+        return np.linalg.inv(self.get_matrix())
 
     def get_forward_vector(self):
         return self.rotation.get_rotation_matrix()[:, 0:1]
@@ -135,49 +104,40 @@ class Transform:
     def get_up_vector(self):
         return self.rotation.get_rotation_matrix()[:, 2:3]
 
+    @staticmethod
+    def _apply(matrix, point):
+        homogeneous = np.vstack((point.get_vector(), [[1]]))
+        return Vector3d(*(matrix @ homogeneous)[:3, 0])
+
     def transform(self, point: Vector3d):
-        trans_mat = self.get_matrix()
-        p = numpy.concatenate((point.get_vector(), numpy.array([[1]])), axis=0)
-        p = numpy.matmul(trans_mat, p, dtype=numpy.float64)
-        return Vector3d(p[0, 0], p[1, 0], p[2, 0])
+        return self._apply(self.get_matrix(), point)
 
     def inv_transform(self, point: Vector3d):
-        trans_mat = self.get_inverse_matrix()
-        p = numpy.concatenate((point.get_vector(), numpy.array([[1]])), axis=0)
-        p = numpy.matmul(trans_mat, p, dtype=numpy.float64)
-        return Vector3d(p[0, 0], p[1, 0], p[2, 0])
+        return self._apply(self.get_inverse_matrix(), point)
 
     def __eq__(self, other):
-        return (self.location == other.location) \
-               and (self.rotation == other.rotation)
-
-    def __ne__(self, other):
-        return (self.location != other.location) \
-               or (self.rotation != other.rotation)
+        return self.location == other.location and self.rotation == other.rotation
 
     def __str__(self):
-        return "Transform({}, {})".format(self.location, self.rotation)
+        return f"Transform({self.location}, {self.rotation})"
 
 
 class BoundingBox:
     def __init__(self, location: Location, extent: Vector3d, rotation=Rotation()):
-        self.location = location
-        self.extent = extent
-        self.rotation = rotation
+        self.location, self.extent, self.rotation = location, extent, rotation
 
     def to_open3d(self, color=None):
         # Dataset loading and offline verification do not require the 3D viewer.
         import open3d as o3d
 
-        center = self.location.get_vector()
-        rotation = self.rotation.get_rotation_matrix()
         # CARLA extents are half lengths, Open3D expects full side lengths.
-        extent = 2.0 * self.extent.get_vector()
-        bbox = o3d.geometry.OrientedBoundingBox(center, rotation, extent)
-        if color is None:
-            color = [0.5, 0.5, 0.5]  # 默认灰色
-        bbox.color = color
+        bbox = o3d.geometry.OrientedBoundingBox(
+            self.location.get_vector(),
+            self.rotation.get_rotation_matrix(),
+            2.0 * self.extent.get_vector(),
+        )
+        bbox.color = [0.5, 0.5, 0.5] if color is None else color
         return bbox
 
     def __str__(self):
-        return "BoundingBox({}, {})".format(self.location, self.extent.to_str(name="Extent"), self.rotation)
+        return f"BoundingBox({self.location}, {self.extent.to_str(name='Extent')})"

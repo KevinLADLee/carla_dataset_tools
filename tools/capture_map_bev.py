@@ -1,27 +1,6 @@
 #!/usr/bin/env python3
-"""
-CARLA Map Bird's Eye View (BEV) Capture Tool
+"""Capture a tiled overhead map. Lower FOV reduces perspective distortion but needs more tiles."""
 
-Captures bird's-eye view (BEV) images of entire CARLA maps using multiple cameras
-with image stitching. Generates RGB, depth, and semantic segmentation images.
-
-The tool uses a grid of overhead cameras to capture the entire map, with configurable
-field of view (FOV) to control perspective distortion. Lower FOV values (e.g., 60°)
-reduce edge distortion at the cost of requiring more camera positions.
-
-Usage:
-    python tools/capture_map_bev.py \\
-        --host localhost \\
-        --port 2000 \\
-        --map Town02_Opt \\
-        --output /path/to/output \\
-        --height 150 \\
-        --fov 60 \\
-        --overlap 0.15 \\
-        --resolution 2000
-"""
-
-import argparse
 import gc
 import json
 import logging
@@ -32,8 +11,9 @@ import shutil
 import sys
 import tempfile
 import time
+from contextlib import suppress
+from itertools import count, product, takewhile
 from pathlib import Path
-from typing import List, Tuple, Dict, Optional
 
 import carla
 import cv2 as cv
@@ -41,128 +21,114 @@ import numpy as np
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from param import FRAME_TIMEOUT_SECONDS
+from tools._view_cli import example_parser, number
 
-# Setup logging
 logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
+CARLA_IMAGE_CHANNELS = 4  # BGRA
+STREAMS = {"rgb": "RGB", "depth": "Depth", "semantic": "Semantic"}
+Bounds = tuple[float, float, float, float]
+Grid = list[tuple[float, float]]
 
-# Constants
-CARLA_IMAGE_CHANNELS = 4  # BGRA format
+
+def _banner(*messages):
+    rule = "=" * 70
+    for line in (rule, *messages, rule):
+        logger.info(line)
 
 
 def write_png(path, image):
     if not cv.imwrite(str(path), image):
-        raise OSError(f'Failed to write image: {path}')
+        raise OSError(f"Failed to write image: {path}")
 
 
-class SynchronizedCameraGroup:
-    """
-    Manages a group of synchronized cameras (RGB, Depth, Semantic) at a single position.
+class _DepthDecoder:
+    def _decode_depth_from_bgra(self, depth_bgra: np.ndarray) -> np.ndarray:
+        """Decode the 24-bit CARLA Raw RGB value in meters."""
+        b, g, r = (depth_bgra[:, :, i].astype(np.uint32) for i in range(3))
+        return (r + g * 256 + b * 65536).astype(np.float32) / (256**3 - 1) * 1000.0
 
-    Handles spawning, data capture, and cleanup of camera sensors.
-    """
 
-    def __init__(self, world: carla.World, position: carla.Location,
-                 rotation: carla.Rotation, resolution: int, fov: float):
-        """
-        Initialize camera group.
+def _grayscale(depth_meters, *, report=False):
+    valid = depth_meters[depth_meters > 0]
+    if not len(valid):
+        if report:
+            logger.warning("No valid depth values found in stitched image")
+        return np.zeros(depth_meters.shape, dtype=np.uint8)
+    low, high = np.percentile(valid, [1, 99])
+    if high <= low:
+        high = low + 1.0
+        if report:
+            logger.warning(f"Narrow depth range: [{low:.2f}, {high:.2f}] meters")
+    gray = (np.clip((depth_meters - low) / (high - low), 0, 1) * 255).astype(np.uint8)
+    gray[depth_meters <= 0] = 0
+    if report:
+        logger.info(
+            f"Global depth normalization complete: range [{low:.2f}, {high:.2f}] meters"
+        )
+    return gray
 
-        Args:
-            world: CARLA world object
-            position: Camera position in world coordinates
-            rotation: Camera rotation (pitch=-90 for overhead view)
-            resolution: Image resolution (width and height)
-            fov: Field of view in degrees
-        """
-        self.world = world
-        self.position = position
-        self.rotation = rotation
-        self.resolution = resolution
-        self.fov = fov
+
+class SynchronizedCameraGroup(_DepthDecoder):
+    """Move a single RGB, depth and semantic camera rig between grid positions."""
+
+    def __init__(
+        self,
+        world: carla.World,
+        position: carla.Location,
+        rotation: carla.Rotation,
+        resolution: int,
+        fov: float,
+    ):
+        self.world, self.position, self.rotation = world, position, rotation
+        self.resolution, self.fov = resolution, fov
         self.last_tile = None
-
-        # Camera actors
-        self.rgb_camera = None
-        self.depth_camera = None
-        self.semantic_camera = None
-
-        # Image queues
-        self.rgb_queue = queue.Queue()
-        self.depth_queue = queue.Queue()
-        self.semantic_queue = queue.Queue()
-
-        logger.debug(f"SynchronizedCameraGroup initialized at ({position.x:.1f}, {position.y:.1f}, {position.z:.1f})")
+        for key in STREAMS:
+            setattr(self, f"{key}_camera", None)
+            setattr(self, f"{key}_queue", queue.Queue())
+        logger.debug(
+            f"SynchronizedCameraGroup initialized at ({position.x:.1f}, {position.y:.1f}, {position.z:.1f})"
+        )
 
     def set_transform(self, position: carla.Location):
-        """
-        Move all cameras to new position without recreating them.
-
-        Args:
-            position: New camera position in world coordinates
-        """
         self.position = position
-        transform = carla.Transform(self.position, self.rotation)
-
-        # Move each camera to the new position
-        if self.rgb_camera:
-            self.rgb_camera.set_transform(transform)
-        if self.depth_camera:
-            self.depth_camera.set_transform(transform)
-        if self.semantic_camera:
-            self.semantic_camera.set_transform(transform)
-
-        logger.debug(f"Cameras moved to ({position.x:.1f}, {position.y:.1f}, {position.z:.1f})")
+        transform = carla.Transform(position, self.rotation)
+        for key in STREAMS:
+            if camera := getattr(self, f"{key}_camera"):
+                camera.set_transform(transform)
+        logger.debug(
+            f"Cameras moved to ({position.x:.1f}, {position.y:.1f}, {position.z:.1f})"
+        )
 
     def clear_queues(self):
-        """Clear sensor data queues to prevent old data accumulation."""
         total_cleared = 0
-        for queue_name, q in [('RGB', self.rgb_queue), ('Depth', self.depth_queue),
-                             ('Semantic', self.semantic_queue)]:
+        for key, queue_name in STREAMS.items():
+            q = getattr(self, f"{key}_queue")
             cleared = 0
-            while not q.empty():
-                try:
+            with suppress(queue.Empty):
+                while True:
                     q.get_nowait()
                     cleared += 1
-                except queue.Empty:
-                    break
             total_cleared += cleared
             if cleared > 0:
                 logger.debug(f"Cleared {cleared} items from {queue_name} queue")
-
         return total_cleared
 
     def spawn_cameras(self):
-        """Spawn all three cameras at the configured position."""
-        blueprint_library = self.world.get_blueprint_library()
+        library = self.world.get_blueprint_library()
         transform = carla.Transform(self.position, self.rotation)
-
-        # RGB Camera
-        rgb_bp = blueprint_library.find('sensor.camera.rgb')
-        rgb_bp.set_attribute('image_size_x', str(self.resolution))
-        rgb_bp.set_attribute('image_size_y', str(self.resolution))
-        rgb_bp.set_attribute('fov', str(self.fov))
-        self.rgb_camera = self.world.spawn_actor(rgb_bp, transform)
-        self.rgb_camera.listen(lambda image: self.rgb_queue.put(image))
-
-        # Depth Camera
-        depth_bp = blueprint_library.find('sensor.camera.depth')
-        depth_bp.set_attribute('image_size_x', str(self.resolution))
-        depth_bp.set_attribute('image_size_y', str(self.resolution))
-        depth_bp.set_attribute('fov', str(self.fov))
-        self.depth_camera = self.world.spawn_actor(depth_bp, transform)
-        self.depth_camera.listen(lambda image: self.depth_queue.put(image))
-
-        # Semantic Segmentation Camera
-        semantic_bp = blueprint_library.find('sensor.camera.semantic_segmentation')
-        semantic_bp.set_attribute('image_size_x', str(self.resolution))
-        semantic_bp.set_attribute('image_size_y', str(self.resolution))
-        semantic_bp.set_attribute('fov', str(self.fov))
-        self.semantic_camera = self.world.spawn_actor(semantic_bp, transform)
-        self.semantic_camera.listen(lambda image: self.semantic_queue.put(image))
-
+        for key in STREAMS:
+            sensor = "semantic_segmentation" if key == "semantic" else key
+            blueprint = library.find(f"sensor.camera.{sensor}")
+            for attr in ("image_size_x", "image_size_y"):
+                blueprint.set_attribute(attr, str(self.resolution))
+            blueprint.set_attribute("fov", str(self.fov))
+            camera = self.world.spawn_actor(blueprint, transform)
+            # Register each actor immediately so a partial spawn can be cleaned up.
+            setattr(self, f"{key}_camera", camera)
+            camera.listen(getattr(self, f"{key}_queue").put)
         logger.debug("All cameras spawned successfully")
 
     def _read_image(self, name, stream, snapshot, deadline):
@@ -171,163 +137,96 @@ class SynchronizedCameraGroup:
             try:
                 image = stream.get(timeout=max(0, deadline - time.monotonic()))
             except queue.Empty as exc:
-                raise TimeoutError(f'{name}: timed out waiting for frame {frame}') from exc
+                raise TimeoutError(
+                    f"{name}: timed out waiting for frame {frame}"
+                ) from exc
             if image.frame < frame:
                 continue
             if image.frame != frame:
-                raise RuntimeError(f'{name}: expected frame {frame}, received {image.frame}')
-            if not math.isclose(image.timestamp, snapshot.timestamp.elapsed_seconds, abs_tol=1e-6, rel_tol=0):
-                raise RuntimeError(f'{name}: timestamp mismatch at frame {frame}')
+                raise RuntimeError(
+                    f"{name}: expected frame {frame}, received {image.frame}"
+                )
+            timestamp = snapshot.timestamp.elapsed_seconds
+            if not math.isclose(image.timestamp, timestamp, abs_tol=1e-6, rel_tol=0):
+                raise RuntimeError(f"{name}: timestamp mismatch at frame {frame}")
             if image.transform.location.distance(self.position) > 0.01:
-                raise RuntimeError(f'{name}: camera position mismatch at frame {frame}')
+                raise RuntimeError(f"{name}: camera position mismatch at frame {frame}")
             if (image.width, image.height) != (self.resolution, self.resolution):
-                raise RuntimeError(f'{name}: unexpected image dimensions at frame {frame}')
+                raise RuntimeError(
+                    f"{name}: unexpected image dimensions at frame {frame}"
+                )
             return image
 
-    def capture_images(self, temp_dir: str) -> Tuple[str, str, str]:
+    def capture_images(self, temp_dir: str) -> tuple[str, str, str]:
         """Read all three images from the exact world tick at the requested grid position."""
         frame = self.world.tick(FRAME_TIMEOUT_SECONDS)
         snapshot = self.world.get_snapshot()
         if snapshot.frame != frame:
-            raise RuntimeError(f'World advanced during capture: expected {frame}, got {snapshot.frame}')
-
+            raise RuntimeError(
+                f"World advanced during capture: expected {frame}, got {snapshot.frame}"
+            )
         deadline = time.monotonic() + FRAME_TIMEOUT_SECONDS
-        rgb = self._read_image('RGB', self.rgb_queue, snapshot, deadline)
-        depth = self._read_image('Depth', self.depth_queue, snapshot, deadline)
-        semantic = self._read_image('Semantic', self.semantic_queue, snapshot, deadline)
-        depth.convert(carla.ColorConverter.Raw)
-        semantic.convert(carla.ColorConverter.CityScapesPalette)
-
+        # Use one deadline for the whole rig. Write nothing until all streams match.
+        images = {}
+        for key, name in STREAMS.items():
+            stream = getattr(self, f"{key}_queue")
+            images[key] = self._read_image(name, stream, snapshot, deadline)
+        images["depth"].convert(carla.ColorConverter.Raw)
+        images["semantic"].convert(carla.ColorConverter.CityScapesPalette)
         paths = []
-        for name, image in (('rgb', rgb), ('depth', depth), ('semantic', semantic)):
-            path = os.path.join(temp_dir, f'{name}_{frame}.png')
+        for name, image in images.items():
+            path = os.path.join(temp_dir, f"{name}_{frame}.png")
             pixels = np.frombuffer(image.raw_data, dtype=np.uint8)
-            write_png(path, pixels.reshape(image.height, image.width, CARLA_IMAGE_CHANNELS))
+            write_png(
+                path, pixels.reshape(image.height, image.width, CARLA_IMAGE_CHANNELS)
+            )
             paths.append(path)
-        self.last_tile = dict(frame=frame, timestamp=snapshot.timestamp.elapsed_seconds,
-                              x=self.position.x, y=self.position.y, z=self.position.z)
+        self.last_tile = dict(
+            frame=frame,
+            timestamp=snapshot.timestamp.elapsed_seconds,
+            x=self.position.x,
+            y=self.position.y,
+            z=self.position.z,
+        )
         return tuple(paths)
 
-    def _decode_depth_from_bgra(self, depth_bgra: np.ndarray) -> np.ndarray:
-        """
-        Decode depth values from CARLA BGRA encoded depth image.
-
-        CARLA Raw format encodes depth in RGB channels as:
-        depth_meters = (R + G*256 + B*256²) / (256³-1) * 1000
-
-        Args:
-            depth_bgra: BGRA encoded depth image (height, width, 4)
-
-        Returns:
-            Depth values in meters as float32 array (height, width)
-        """
-        b = depth_bgra[:, :, 0].astype(np.uint32)
-        g = depth_bgra[:, :, 1].astype(np.uint32)
-        r = depth_bgra[:, :, 2].astype(np.uint32)
-
-        # CARLA formula: depth = (R + G*256 + B*256²) / (256³-1) * 1000
-        depth_encoded = r + g * 256 + b * 256 * 256
-        depth_meters = depth_encoded.astype(np.float32) / (256**3 - 1) * 1000.0
-
-        return depth_meters
-
     def _normalize_depth_to_grayscale(self, depth_meters: np.ndarray) -> np.ndarray:
-        """
-        Normalize depth values to 8-bit grayscale using adaptive percentile-based normalization.
-
-        Args:
-            depth_meters: Depth values in meters (height, width)
-
-        Returns:
-            Normalized grayscale image (height, width) with values 0-255
-        """
-        # Find valid depth values (greater than 0)
-        valid_depths = depth_meters[depth_meters > 0]
-
-        if len(valid_depths) == 0:
-            return np.zeros(depth_meters.shape, dtype=np.uint8)
-
-        # Use 1%-99% percentile range to avoid outliers
-        min_depth = np.percentile(valid_depths, 1)
-        max_depth = np.percentile(valid_depths, 99)
-
-        # Ensure we have a valid range
-        if max_depth <= min_depth:
-            max_depth = min_depth + 1.0
-
-        # Normalize to 0-255 range
-        depth_normalized = np.clip((depth_meters - min_depth) / (max_depth - min_depth), 0, 1)
-        depth_grayscale = (depth_normalized * 255).astype(np.uint8)
-
-        # Set invalid depth values to 0
-        depth_grayscale[depth_meters <= 0] = 0
-
-        return depth_grayscale
+        return _grayscale(depth_meters)
 
     def destroy(self):
-        """Destroy all camera actors and clean up resources."""
-        cameras = [
-            ('RGB', self.rgb_camera),
-            ('Depth', self.depth_camera),
-            ('Semantic', self.semantic_camera)
-        ]
-
-        for name, camera in cameras:
-            if camera is not None:
+        for key, name in STREAMS.items():
+            if (camera := getattr(self, f"{key}_camera")) is None:
+                continue
+            for action in ("stop", "destroy"):
                 try:
-                    camera.stop()
+                    getattr(camera, action)()
+                    if action == "destroy":
+                        logger.debug(f"{name} camera destroyed")
                 except Exception as e:
-                    logger.warning(f"Failed to stop {name} camera: {e}")
-                try:
-                    camera.destroy()
-                    logger.debug(f"{name} camera destroyed")
-                except Exception as e:
-                    logger.warning(f"Failed to destroy {name} camera: {e}")
-
+                    logger.warning(f"Failed to {action} {name} camera: {e}")
         self.clear_queues()
 
 
-class MapBEVCapture:
-    """
-    Main class for capturing bird's eye view (BEV) of CARLA maps.
+class MapBEVCapture(_DepthDecoder):
+    """Capture a grid in synchronous mode and stitch the overlapping tiles."""
 
-    Manages map boundary calculation, camera grid generation, image capture,
-    and stitching of final output images.
-    """
-
-    def __init__(self, host: str, port: int, map_name: Optional[str] = None):
-        """
-        Initialize map BEV capture.
-
-        Args:
-            host: CARLA server hostname
-            port: CARLA server port
-            map_name: Name of map to load (None = use current map)
-        """
-        self.host = host
-        self.port = port
-
-        # Connect to CARLA
+    def __init__(self, host: str, port: int, map_name: str | None = None):
+        self.host, self.port = host, port
         logger.info(f"Connecting to CARLA server at {host}:{port}")
         self.client = carla.Client(host, port)
         self.client.set_timeout(FRAME_TIMEOUT_SECONDS)
         self.world = self.client.get_world()
         self.original_settings = self.world.get_settings()
-
-        # Load map if specified
         if map_name:
             logger.info(f"Loading map: {map_name}")
             self.world = self.client.load_world(map_name)
-
         self.carla_map = self.world.get_map()
-        self.map_name = self.carla_map.name.split('/')[-1]
+        self.map_name = self.carla_map.name.split("/")[-1]
         logger.info(f"Using map: {self.map_name}")
-
-        # Enable synchronous mode for consistent captures
         settings = self.world.get_settings()
         settings.synchronous_mode = True
         settings.no_rendering_mode = False
-        settings.fixed_delta_seconds = 0.05  # 20 FPS
+        settings.fixed_delta_seconds = 0.05
         try:
             self.world.apply_settings(settings)
         except BaseException:
@@ -335,245 +234,110 @@ class MapBEVCapture:
             raise
         logger.info("Synchronous mode enabled")
 
-    def calculate_map_bounds(self, margin: float = 50.0) -> Tuple[float, float, float, float]:
-        """
-        Calculate bounding box of the map based on road topology.
-
-        Args:
-            margin: Additional margin around map bounds in meters
-
-        Returns:
-            Tuple of (min_x, max_x, min_y, max_y)
-        """
+    def calculate_map_bounds(self, margin: float = 50.0) -> Bounds:
+        """Return (min_x, max_x, min_y, max_y) including the given margin in meters."""
         logger.info("Calculating map boundaries...")
-
-        topology = self.carla_map.get_topology()
-
-        if not topology:
-            logger.warning("No topology found, using spawn points for bounds")
-            spawn_points = self.carla_map.get_spawn_points()
-            if not spawn_points:
-                raise ValueError("Map has no topology or spawn points")
-
-            positions = [sp.location for sp in spawn_points]
+        if topology := self.carla_map.get_topology():
+            positions = [
+                p.transform.location
+                for a, b in topology
+                for p in ((a, b) if b else (a,))
+            ]
         else:
-            # Extract all waypoint locations from topology
-            positions = []
-            for waypoint_pair in topology:
-                positions.append(waypoint_pair[0].transform.location)
-                if waypoint_pair[1]:
-                    positions.append(waypoint_pair[1].transform.location)
-
-        # Calculate bounds
-        min_x = min(pos.x for pos in positions) - margin
-        max_x = max(pos.x for pos in positions) + margin
-        min_y = min(pos.y for pos in positions) - margin
-        max_y = max(pos.y for pos in positions) + margin
-
-        logger.info(f"Map bounds: X[{min_x:.1f}, {max_x:.1f}], Y[{min_y:.1f}, {max_y:.1f}]")
+            logger.warning("No topology found, using spawn points for bounds")
+            positions = [p.location for p in self.carla_map.get_spawn_points()]
+            if not positions:
+                raise ValueError("Map has no topology or spawn points")
+        xs, ys = zip(*((p.x, p.y) for p in positions))
+        min_x, max_x = min(xs) - margin, max(xs) + margin
+        min_y, max_y = min(ys) - margin, max(ys) + margin
+        logger.info(
+            f"Map bounds: X[{min_x:.1f}, {max_x:.1f}], Y[{min_y:.1f}, {max_y:.1f}]"
+        )
         logger.info(f"Map size: {max_x - min_x:.1f}m x {max_y - min_y:.1f}m")
-
         return min_x, max_x, min_y, max_y
 
-    def _decode_depth_from_bgra(self, depth_bgra: np.ndarray) -> np.ndarray:
-        """
-        Decode depth values from CARLA BGRA encoded depth image.
-
-        CARLA Raw format encodes depth in RGB channels as:
-        depth_meters = (R + G*256 + B*256²) / (256³-1) * 1000
-
-        Args:
-            depth_bgra: BGRA encoded depth image (height, width, 4)
-
-        Returns:
-            Depth values in meters as float32 array (height, width)
-        """
-        b = depth_bgra[:, :, 0].astype(np.uint32)
-        g = depth_bgra[:, :, 1].astype(np.uint32)
-        r = depth_bgra[:, :, 2].astype(np.uint32)
-
-        # CARLA formula: depth = (R + G*256 + B*256²) / (256³-1) * 1000
-        depth_encoded = r + g * 256 + b * 256 * 256
-        depth_meters = depth_encoded.astype(np.float32) / (256**3 - 1) * 1000.0
-
-        return depth_meters
-
     def normalize_depth(self, depth_stitched: np.ndarray) -> np.ndarray:
-        """
-        Apply global depth normalization to stitched depth image.
-
-        Normalizes the entire stitched depth image using global percentile-based
-        adaptive range for unified depth representation across the entire map.
-
-        Args:
-            depth_stitched: Stitched BGRA encoded depth image
-
-        Returns:
-            Globally normalized grayscale depth image (height, width) with values 0-255
-        """
         logger.info("Applying global depth normalization to stitched image...")
+        return _grayscale(self._decode_depth_from_bgra(depth_stitched), report=True)
 
-        # Decode BGRA depth image to meters
-        depth_meters = self._decode_depth_from_bgra(depth_stitched)
-
-        # Find valid depth values (greater than 0)
-        valid_depths = depth_meters[depth_meters > 0]
-
-        if len(valid_depths) == 0:
-            logger.warning("No valid depth values found in stitched image")
-            return np.zeros(depth_meters.shape[:2], dtype=np.uint8)
-
-        # Use global 1%-99% percentile range to avoid outliers
-        min_depth = np.percentile(valid_depths, 1)
-        max_depth = np.percentile(valid_depths, 99)
-
-        if max_depth <= min_depth:
-            max_depth = min_depth + 1.0
-            logger.warning(f"Narrow depth range: [{min_depth:.2f}, {max_depth:.2f}] meters")
-
-        # Global normalization to 0-255 range
-        depth_normalized = np.clip((depth_meters - min_depth) / (max_depth - min_depth), 0, 1)
-        depth_grayscale = (depth_normalized * 255).astype(np.uint8)
-        depth_grayscale[depth_meters <= 0] = 0
-
-        logger.info(f"Global depth normalization complete: range [{min_depth:.2f}, {max_depth:.2f}] meters")
-
-        # Release memory
-        del depth_meters, valid_depths, depth_normalized
-
-        return depth_grayscale
-
-    def generate_camera_grid(self, bounds: Tuple[float, float, float, float],
-                            height: float, fov: float, resolution: int,
-                            overlap: float = 0.15) -> List[Tuple[float, float]]:
-        """
-        Generate grid of camera positions to cover the entire map.
-
-        Args:
-            bounds: Map boundaries (min_x, max_x, min_y, max_y)
-            height: Camera height above ground
-            fov: Field of view in degrees
-            resolution: Camera resolution (used for aspect ratio)
-            overlap: Overlap ratio between adjacent cameras (0.0 - 1.0)
-
-        Returns:
-            List of (x, y) positions for camera centers
-        """
+    def generate_camera_grid(
+        self,
+        bounds: Bounds,
+        height: float,
+        fov: float,
+        resolution: int,
+        overlap: float = 0.15,
+    ) -> tuple[Grid, float, float]:
+        """Return camera centers in grid order, tile width and spacing in meters."""
         min_x, max_x, min_y, max_y = bounds
+        coverage_width = 2.0 * height * math.tan(math.radians(fov) / 2.0)
+        step, half = coverage_width * (1.0 - overlap), coverage_width / 2
+        logger.info(
+            f"Camera coverage: {coverage_width:.1f}m x {coverage_width:.1f}m per camera"
+        )
+        logger.info(f"Grid step size: {step:.1f}m (overlap: {overlap * 100:.0f}%)")
 
-        # Calculate coverage area for a single camera
-        fov_rad = math.radians(fov)
-        coverage_width = 2.0 * height * math.tan(fov_rad / 2.0)
+        def centers(low, high):
+            return takewhile(lambda z: z <= high + half, count(low + half, step))
 
-        # Calculate step size with overlap
-        step = coverage_width * (1.0 - overlap)
-
-        logger.info(f"Camera coverage: {coverage_width:.1f}m x {coverage_width:.1f}m per camera")
-        logger.info(f"Grid step size: {step:.1f}m (overlap: {overlap*100:.0f}%)")
-
-        # Generate grid positions
-        grid_positions = []
-
-        x = min_x + coverage_width / 2
-        while x <= max_x + coverage_width / 2:
-            y = min_y + coverage_width / 2
-            while y <= max_y + coverage_width / 2:
-                grid_positions.append((x, y))
-                y += step
-            x += step
-
+        grid_positions = list(product(centers(min_x, max_x), centers(min_y, max_y)))
         logger.info(f"Generated grid with {len(grid_positions)} camera positions")
-        logger.info(f"Grid layout: {int((max_x - min_x) / step) + 1} x {int((max_y - min_y) / step) + 1}")
-
+        logger.info(
+            f"Grid layout: {int((max_x - min_x) / step) + 1} x {int((max_y - min_y) / step) + 1}"
+        )
         return grid_positions, coverage_width, step
 
-    def capture_at_grid_positions(self, grid_positions: List[Tuple[float, float]],
-                    height: float, fov: float, resolution: int) -> Dict:
-        """
-        Capture images at all grid positions using single camera with set_transform.
-
-        Args:
-            grid_positions: List of (x, y) camera positions
-            height: Camera height
-            fov: Field of view
-            resolution: Image resolution
-
-        Returns:
-            Dictionary containing image file paths, positions, and temp directory
-        """
+    def capture_at_grid_positions(
+        self,
+        grid_positions: Grid,
+        height: float,
+        fov: float,
+        resolution: int,
+    ) -> dict:
         logger.info(f"Starting capture of {len(grid_positions)} positions...")
-
         if not grid_positions:
-            raise ValueError('Camera grid is empty')
-
-        # Create temporary directory for captured images
+            raise ValueError("Camera grid is empty")
         temp_dir = tempfile.mkdtemp(prefix="carla_overhead_")
         logger.info(f"Temporary directory created: {temp_dir}")
-
-        captured_data = {
-            'rgb_paths': [],
-            'depth_paths': [],
-            'semantic_paths': [],
-            'positions': [],
-            'tiles': [],
-            'temp_dir': temp_dir
-        }
-
-        rotation = carla.Rotation(pitch=-90.0, yaw=0.0, roll=0.0)  # Overhead view
-
-        # Create single SynchronizedCameraGroup for reuse (KEY OPTIMIZATION)
-        first_pos = carla.Location(x=grid_positions[0][0], y=grid_positions[0][1], z=height)
-        camera_group = SynchronizedCameraGroup(self.world, first_pos, rotation, resolution, fov)
-
+        data = {f"{key}_paths": [] for key in STREAMS}
+        data.update(positions=[], tiles=[], temp_dir=temp_dir)
+        rotation = carla.Rotation(pitch=-90.0)
+        first = carla.Location(*grid_positions[0], height)
+        camera_group = SynchronizedCameraGroup(
+            self.world, first, rotation, resolution, fov
+        )
         try:
-            # Spawn cameras once (KEY OPTIMIZATION)
             camera_group.spawn_cameras()
             logger.info("Cameras spawned once for all positions")
-
-            for idx, (x, y) in enumerate(grid_positions):
-                logger.info(f"Capturing position {idx + 1}/{len(grid_positions)}: ({x:.1f}, {y:.1f})")
-                position = carla.Location(x=x, y=y, z=height)
-                camera_group.set_transform(position)
-                # CARLA can publish the preceding pose for one camera on the move tick.
-                # Discard that complete tick, then check the pose of every captured image.
+            for idx, (x, y) in enumerate(grid_positions, 1):
+                logger.info(
+                    f"Capturing position {idx}/{len(grid_positions)}: ({x:.1f}, {y:.1f})"
+                )
+                camera_group.set_transform(carla.Location(x=x, y=y, z=height))
+                # Skip the move tick, which can still contain one camera’s previous pose.
                 self.world.tick(FRAME_TIMEOUT_SECONDS)
-                rgb_path, depth_path, semantic_path = camera_group.capture_images(temp_dir)
-                captured_data['rgb_paths'].append(rgb_path)
-                captured_data['depth_paths'].append(depth_path)
-                captured_data['semantic_paths'].append(semantic_path)
-                captured_data['positions'].append((x, y))
-                captured_data['tiles'].append(camera_group.last_tile)
+                paths = camera_group.capture_images(temp_dir)
+                for key, path in zip(STREAMS, paths, strict=True):
+                    data[f"{key}_paths"].append(path)
+                data["positions"].append((x, y))
+                data["tiles"].append(camera_group.last_tile)
         except BaseException:
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise
         finally:
-            # Destroy cameras once at the end (KEY OPTIMIZATION)
             camera_group.destroy()
             logger.info("Cameras destroyed after all captures")
-
         logger.info("Grid capture completed")
-        return captured_data
+        return data
 
-    def create_blend_mask(self, img_shape: Tuple[int, int], overlap_pixels: int,
-                           sharpness: float = 0.02) -> np.ndarray:
-        """
-        Create blend weight mask for an image.
-
-        Creates a smooth weight mask that transitions from 1.0 in the center to 0.0
-        at the edges, enabling seamless blending in overlap regions.
-
-        Args:
-            img_shape: (height, width) of the image
-            overlap_pixels: Number of pixels for feather blend at edges
-            sharpness: Sharpness of the feather transition (0.02 is typical)
-
-        Returns:
-            Weight mask (height, width) with values 0.0-1.0
-        """
+    def create_blend_mask(
+        self, img_shape: tuple[int, int], overlap_pixels: int, sharpness: float = 0.02
+    ) -> np.ndarray:
+        """Compute one feather weight per pixel from distance to the nearest border."""
         height, width = img_shape
         if overlap_pixels <= 0:
-            return np.ones((height, width), dtype=np.float32)
-        # The same distance to the nearest border always gives the same weight.
+            return np.ones(img_shape, dtype=np.float32)
         y, x = np.ogrid[:height, :width]
         edges = np.minimum(np.minimum(y, height - 1 - y), np.minimum(x, width - 1 - x))
         distances = np.arange(overlap_pixels + 1) / overlap_pixels
@@ -581,236 +345,118 @@ class MapBEVCapture:
         weights[-1] = 1.0
         return weights.astype(np.float32)[np.minimum(edges, overlap_pixels)]
 
-    def stitch_images(self, image_paths: List[str], grid_positions: List[Tuple[float, float]],
-                     bounds: Tuple[float, float, float, float], coverage_width: float,
-                     step: float, resolution: int, overlap: float = 0.15, *, categorical: bool = False) -> np.ndarray:
-        """
-        Stitch captured tiles into a single overhead view.
-
-        In categorical mode each output pixel is copied from the covering tile
-        with the highest feather weight. Ties keep the first tile in grid order.
-
-        Args:
-            image_paths: List of image file paths (some may be None)
-            grid_positions: List of camera (x, y) positions
-            bounds: Map boundaries
-            coverage_width: Coverage width of each camera
-            step: Grid step size
-            resolution: Camera resolution
-            overlap: Overlap ratio between cameras (default: 0.15)
-            categorical: Keep exact source pixels for encoded depth or semantic classes.
-
-        Returns:
-            Stitched image as numpy array
-        """
+    def stitch_images(
+        self,
+        image_paths: list[str],
+        grid_positions: Grid,
+        bounds: Bounds,
+        coverage_width: float,
+        step: float,
+        resolution: int,
+        overlap: float = 0.15,
+        *,
+        categorical: bool = False,
+    ) -> np.ndarray:
+        """Blend RGB tiles. For categorical pixels, keep the highest weight (first wins ties)."""
         min_x, max_x, min_y, max_y = bounds
-
-        # Calculate output image dimensions
-        # CRITICAL: In overhead view, axes are swapped:
-        # - pixel_x uses cam_y, so output_width corresponds to Y range
-        # - pixel_y uses cam_x, so output_height corresponds to X range
-        map_width_x = max_x - min_x  # X range in CARLA
-        map_width_y = max_y - min_y  # Y range in CARLA
-
-        # Pixels per meter ratio
         pixels_per_meter = resolution / coverage_width
-
-        # Swap width/height to match swapped pixel coordinate mapping
-        output_width = int(map_width_y * pixels_per_meter)   # Y range → image width
-        output_height = int(map_width_x * pixels_per_meter)  # X range → image height
-
-        logger.info(f"Creating stitched image: {output_width} x {output_height} pixels")
-
-        # Determine number of channels from first valid image
-        channels = 4  # Default BGRA
-        for img_path in image_paths:
-            if img_path is not None:
-                temp_img = cv.imread(img_path, cv.IMREAD_UNCHANGED)
-                if temp_img is not None:
-                    channels = temp_img.shape[2] if len(temp_img.shape) == 3 else 1
-                    del temp_img
-                    break
-
-        # Calculate overlap in pixels
+        # Overhead pitch -90° maps increasing Y to the right and increasing X upward.
+        width = int((max_y - min_y) * pixels_per_meter)
+        height = int((max_x - min_x) * pixels_per_meter)
+        logger.info(f"Creating stitched image: {width} x {height} pixels")
+        # Allocate the canvas on the first readable tile to avoid a second full image decode.
+        canvas = tile_weight = None
         overlap_pixels = int(coverage_width * overlap * pixels_per_meter)
         method = "source pixel selection" if categorical else "feather blending"
         logger.info("Using %s with %d pixel overlap", method, overlap_pixels)
-
-        shape = (output_height, output_width, channels) if channels > 1 else (output_height, output_width)
-        canvas = np.zeros(shape, dtype=np.uint8 if categorical else np.float32)
         # A tile border can have zero weight and still contain a valid class.
-        weight_map = np.full(shape[:2], -1.0 if categorical else 0.0, dtype=np.float32)
-
+        weight_map = np.full(
+            (height, width), -1.0 if categorical else 0.0, dtype=np.float32
+        )
         for img_path, (cam_x, cam_y) in zip(image_paths, grid_positions, strict=True):
             if img_path is None:
                 logger.warning(f"Skipping None image at ({cam_x:.1f}, {cam_y:.1f})")
                 continue
-
-            # Load image from file
             img = cv.imread(img_path, cv.IMREAD_UNCHANGED)
             if img is None:
                 raise OSError(f"Failed to load image from {img_path}")
-
-            # Calculate pixel position in output image
-            # CRITICAL: In overhead view (pitch=-90°), CARLA axes map to image axes as:
-            # - CARLA Y-axis (left-right in world) → image X-axis (left-right in image)
-            # - CARLA X-axis (forward-back in world) → image Y-axis (top-bottom in image)
-            #
-            # Mapping verified by user tile layout [2,3 / 0,1]:
-            # - Horizontal (pixel_x): smaller Y_carla → left side (0)
-            # - Vertical (pixel_y): larger X_carla → top (0), using RIGHT edge of tile
-            #
-            # Use RIGHT edge (cam_x + coverage_width/2) for pixel_y to align tiles correctly:
-            # - tile_2 right edge (503) > max_x (446) → negative pixel_y → clipped to 0 (top)
-            # - tile_0 right edge (248) < max_x (446) → positive pixel_y (middle-bottom)
-            pixel_x = int((cam_y - coverage_width/2 - min_y) * pixels_per_meter)
-            pixel_y = int((max_x - (cam_x + coverage_width/2)) * pixels_per_meter)
-
-            # Calculate how much of the image to use (may be clipped at boundaries)
-            img_height, img_width = img.shape[:2]
-
-            # Create blend weight mask for this tile
-            tile_weight = self.create_blend_mask(img.shape[:2], overlap_pixels)
-
-            # Source region (from captured image)
-            src_x1, src_y1 = 0, 0
-            src_x2, src_y2 = img_width, img_height
-
-            # Destination region (in stitched image)
-            dst_x1, dst_y1 = pixel_x, pixel_y
-            dst_x2, dst_y2 = pixel_x + img_width, pixel_y + img_height
-
-            # Clip to output bounds with safer integer conversion
-            if dst_x1 < 0:
-                src_x1 = int(src_x1 - dst_x1)
-                dst_x1 = 0
-            if dst_y1 < 0:
-                src_y1 = int(src_y1 - dst_y1)
-                dst_y1 = 0
-            if dst_x2 > output_width:
-                src_x2 = int(src_x2 - (dst_x2 - output_width))
-                dst_x2 = output_width
-            if dst_y2 > output_height:
-                src_y2 = int(src_y2 - (dst_y2 - output_height))
-                dst_y2 = output_height
-
-            # Ensure source indices are valid
-            src_x1 = max(0, min(src_x1, img_width))
-            src_x2 = max(0, min(src_x2, img_width))
-            src_y1 = max(0, min(src_y1, img_height))
-            src_y2 = max(0, min(src_y2, img_height))
-
-            # Ensure destination indices are valid
-            dst_x1 = max(0, min(dst_x1, output_width))
-            dst_x2 = max(0, min(dst_x2, output_width))
-            dst_y1 = max(0, min(dst_y1, output_height))
-            dst_y2 = max(0, min(dst_y2, output_height))
-
-            # Skip if no valid region to copy
-            if dst_x1 >= dst_x2 or dst_y1 >= dst_y2 or src_x1 >= src_x2 or src_y1 >= src_y2:
+            if canvas is None:
+                canvas = np.zeros(
+                    (height, width, *img.shape[2:]),
+                    np.uint8 if categorical else np.float32,
+                )
+            x = int((cam_y - coverage_width / 2 - min_y) * pixels_per_meter)
+            y = int((max_x - (cam_x + coverage_width / 2)) * pixels_per_meter)
+            # Intersect in canvas coordinates, then translate the same rectangle to tile coordinates.
+            x1, x2 = max(0, x), min(width, x + img.shape[1])
+            y1, y2 = max(0, y), min(height, y + img.shape[0])
+            if x1 >= x2 or y1 >= y2:
                 logger.debug(f"Skipping invalid region at ({cam_x:.1f}, {cam_y:.1f})")
-                del img, tile_weight
                 continue
-
-            # Extract source region and corresponding weight mask
+            # All tiles from the same rig share a single feather mask.
+            if tile_weight is None or tile_weight.shape != img.shape[:2]:
+                tile_weight = self.create_blend_mask(img.shape[:2], overlap_pixels)
+                if not categorical:
+                    # Keep RGB borders visible even when tanh rounds their weights to zero.
+                    np.maximum(tile_weight, 1e-6, out=tile_weight)
             try:
-                src_region = img[src_y1:src_y2, src_x1:src_x2]
-                weight_roi = tile_weight[src_y1:src_y2, src_x1:src_x2]
-
-                # Ensure dimensions match
-                dst_h = dst_y2 - dst_y1
-                dst_w = dst_x2 - dst_x1
-                src_h = src_y2 - src_y1
-                src_w = src_x2 - src_x1
-
-                if dst_h != src_h or dst_w != src_w:
-                    # Resize if needed (shouldn't happen with correct math, but safety check)
-                    src_region = cv.resize(src_region, (dst_w, dst_h), interpolation=cv.INTER_NEAREST)
-                    weight_roi = cv.resize(weight_roi, (dst_w, dst_h), interpolation=cv.INTER_LINEAR)
-
-                destination = canvas[dst_y1:dst_y2, dst_x1:dst_x2]
-                weights = weight_map[dst_y1:dst_y2, dst_x1:dst_x2]
+                source = np.s_[y1 - y : y2 - y, x1 - x : x2 - x]
+                region = np.s_[y1:y2, x1:x2]
+                pixels, alpha = img[source], tile_weight[source]
+                target, weights = canvas[region], weight_map[region]
                 if categorical:
-                    take = weight_roi > weights
-                    destination[take] = src_region[take]
-                    weights[take] = weight_roi[take]
+                    take = alpha > weights
+                    target[take] = pixels[take]
+                    weights[take] = alpha[take]
                 else:
-                    # The tanh mask rounds to zero on tile borders, including at the map edge.
-                    weight_roi = np.maximum(weight_roi, 1e-6)
-                    pixel_weights = weight_roi[..., np.newaxis] if channels > 1 else weight_roi
-                    destination += src_region.astype(np.float32) * pixel_weights
-                    weights += weight_roi
-
-                logger.debug(f"Blended image at ({cam_x:.1f}, {cam_y:.1f}): dst[{dst_y1}:{dst_y2}, {dst_x1}:{dst_x2}]")
-
+                    weights += alpha
+                    if canvas.ndim > 2:
+                        alpha = alpha[..., None]
+                    target += np.multiply(pixels, alpha, dtype=np.float32)
+                logger.debug(
+                    f"Blended image at ({cam_x:.1f}, {cam_y:.1f}): dst[{y1}:{y2}, {x1}:{x2}]"
+                )
             except Exception as e:
-                raise RuntimeError(f"Failed to blend image at ({cam_x:.1f}, {cam_y:.1f})") from e
-
-            finally:
-                # Release image memory after processing this tile
-                del img, tile_weight
-
+                raise RuntimeError(
+                    f"Failed to blend image at ({cam_x:.1f}, {cam_y:.1f})"
+                ) from e
+            del pixels, img, alpha
+        if canvas is None:
+            return np.zeros((height, width, CARLA_IMAGE_CHANNELS), np.uint8)
         if categorical:
             return canvas
-
-        # Normalize by weight map to get final blended image
         logger.info("Normalizing weighted accumulation...")
         weight_map[weight_map == 0] = 1  # Avoid division by zero
-
-        canvas /= weight_map[..., np.newaxis] if channels > 1 else weight_map
-        np.rint(canvas, out=canvas)
-        stitched = canvas.astype(np.uint8)
-
+        canvas /= weight_map[..., np.newaxis] if canvas.ndim > 2 else weight_map
+        stitched = np.rint(canvas, out=canvas).astype(np.uint8)
         logger.info("Image stitching with feather blending completed")
         return stitched
 
-    def save_outputs(self, rgb_stitched: np.ndarray, depth_stitched: np.ndarray,
-                    depth_normalized_stitched: np.ndarray, semantic_stitched: np.ndarray,
-                    output_path: str, metadata: Dict):
-        """
-        Save stitched images and metadata to disk.
-
-        Args:
-            rgb_stitched: Stitched RGB image
-            depth_stitched: Stitched depth image
-            depth_normalized_stitched: Stitched normalized depth grayscale image
-            semantic_stitched: Stitched semantic image
-            output_path: Output directory path
-            metadata: Metadata dictionary
-        """
-        # Create output directory
+    def save_outputs(
+        self,
+        rgb_stitched: np.ndarray,
+        depth_stitched: np.ndarray,
+        depth_normalized_stitched: np.ndarray,
+        semantic_stitched: np.ndarray,
+        output_path: str,
+        metadata: dict,
+    ):
         os.makedirs(output_path, exist_ok=True)
-
-        # Save images
-        rgb_path = os.path.join(output_path, f"{self.map_name}_rgb.png")
-        depth_path = os.path.join(output_path, f"{self.map_name}_depth.png")
-        depth_normalized_path = os.path.join(output_path, f"{self.map_name}_depth_normalized.png")
-        semantic_path = os.path.join(output_path, f"{self.map_name}_semantic.png")
-
-        logger.info(f"Saving RGB image to {rgb_path}")
-        # RGB image is in BGRA format, OpenCV saves as-is
-        write_png(rgb_path, rgb_stitched)
-
-        logger.info(f"Saving Depth image to {depth_path}")
-        write_png(depth_path, depth_stitched)
-
-        logger.info(f"Saving Normalized Depth image to {depth_normalized_path}")
-        write_png(depth_normalized_path, depth_normalized_stitched)
-
-        logger.info(f"Saving Semantic image to {semantic_path}")
-        write_png(semantic_path, semantic_stitched)
-
-        # Save metadata
-        metadata_path = os.path.join(output_path, "metadata.json")
+        for name, title, image in (
+            ("rgb", "RGB", rgb_stitched),
+            ("depth", "Depth", depth_stitched),
+            ("depth_normalized", "Normalized Depth", depth_normalized_stitched),
+            ("semantic", "Semantic", semantic_stitched),
+        ):
+            path = os.path.join(output_path, f"{self.map_name}_{name}.png")
+            logger.info(f"Saving {title} image to {path}")
+            write_png(path, image)
+        metadata_path = Path(output_path) / "metadata.json"
         logger.info(f"Saving metadata to {metadata_path}")
-
-        with open(metadata_path, 'w', encoding='utf-8') as f:
-            json.dump(metadata, f, indent=2)
-
+        metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         logger.info("All outputs saved successfully")
 
     def cleanup(self):
-        """Restore CARLA settings and cleanup."""
         logger.info("Restoring CARLA settings...")
         try:
             self.world.apply_settings(self.original_settings)
@@ -820,52 +466,51 @@ class MapBEVCapture:
 
 
 def main():
-    """Main entry point."""
-    parser = argparse.ArgumentParser(
-        description="Capture bird's eye view (BEV) of CARLA maps with RGB, Depth, and Semantic images",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Capture Town02_Opt map with default settings (FOV 60°)
-  python tools/capture_map_bev.py --map Town02_Opt --output ./output
-
-  # Test different FOV values to control distortion
-  python tools/capture_map_bev.py --map Town01_Opt --fov 50 --output ./test_fov50  # Less distortion, more tiles
-  python tools/capture_map_bev.py --map Town01_Opt --fov 70 --output ./test_fov70  # More distortion, fewer tiles
-
-  # High resolution capture with custom parameters
-  python tools/capture_map_bev.py --map Town01_Opt --output ./output --height 200 --resolution 4000 --overlap 0.2
-        """
+    parser = example_parser(
+        "Capture bird's eye view (BEV) of CARLA maps with RGB, Depth, and Semantic images",
+        "python tools/capture_map_bev.py",
+        (
+            "Capture Town02_Opt map with default settings (FOV 60°)",
+            "--map Town02_Opt --output ./output",
+        ),
+        (
+            "Test different FOV values to control distortion",
+            "--map Town01_Opt --fov 50 --output ./test_fov50  # Less distortion, more tiles",
+            "--map Town01_Opt --fov 70 --output ./test_fov70  # More distortion, fewer tiles",
+        ),
+        (
+            "High resolution capture with custom parameters",
+            "--map Town01_Opt --output ./output --height 200 --resolution 4000 --overlap 0.2",
+        ),
     )
-
-    parser.add_argument('--host', default='localhost',
-                       help='CARLA server IP address (default: localhost)')
-    parser.add_argument('--port', type=int, default=2000,
-                       help='CARLA server port (default: 2000)')
-    parser.add_argument('--map', dest='map_name', default=None,
-                       help='Map name to load (default: use current map)')
-    parser.add_argument('--output', required=True,
-                       help='Output directory path (required)')
-    parser.add_argument('--height', type=float, default=120.0,
-                       help='Camera height in meters (default: 120)')
-    parser.add_argument('--fov', type=float, default=60.0,
-                       help='Camera field of view in degrees (default: 60, lower FOV reduces distortion)')
-    parser.add_argument('--overlap', type=float, default=0.15,
-                       help='Overlap ratio between cameras 0.0-1.0 (default: 0.15)')
-    parser.add_argument('--resolution', type=int, default=2000,
-                       help='Camera resolution in pixels (default: 2000)')
-    parser.add_argument('--margin', type=float, default=50.0,
-                       help='Margin around map bounds in meters (default: 50)')
-    parser.add_argument('--verbose', action='store_true',
-                       help='Enable verbose debug logging')
-
+    arg = parser.add_argument
+    arg(
+        "--host",
+        default="localhost",
+        help="CARLA server IP address (default: localhost)",
+    )
+    number(parser, "--port", 2000, "CARLA server port")
+    arg(
+        "--map",
+        dest="map_name",
+        help="Map name to load (default: use current map)",
+    )
+    arg("--output", required=True, help="Output directory path (required)")
+    number(parser, "--height", 120.0, "Camera height in meters")
+    number(
+        parser,
+        "--fov",
+        60.0,
+        "Camera field of view in degrees",
+        note=", lower FOV reduces distortion",
+    )
+    number(parser, "--overlap", 0.15, "Overlap ratio between cameras 0.0-1.0")
+    number(parser, "--resolution", 2000, "Camera resolution in pixels")
+    number(parser, "--margin", 50.0, "Margin around map bounds in meters")
+    arg("--verbose", action="store_true", help="Enable verbose debug logging")
     args = parser.parse_args()
-
-    # Set logging level
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
-
-    # Validate arguments
     if args.height <= 0:
         parser.error("Height must be positive")
     if not (0.0 <= args.overlap < 1.0):
@@ -874,135 +519,76 @@ Examples:
         parser.error("Resolution must be at least 100 pixels")
     if not (10.0 <= args.fov <= 120.0):
         parser.error("FOV must be between 10 and 120 degrees")
-
-    # Initialize capture tool
-    capture = None
-    temp_dir = None
+    capture = temp_dir = None
     try:
-        logger.info("=" * 70)
-        logger.info("CARLA Map Bird's Eye View (BEV) Capture Tool")
-        logger.info("=" * 70)
-
+        _banner("CARLA Map Bird's Eye View (BEV) Capture Tool")
         capture = MapBEVCapture(args.host, args.port, args.map_name)
-
-        # Calculate map bounds
         bounds = capture.calculate_map_bounds(margin=args.margin)
-
-        # Generate camera grid
-        grid_positions, coverage_width, step = capture.generate_camera_grid(
-            bounds, args.height, args.fov, args.resolution, args.overlap
+        settings = dict(height=args.height, fov=args.fov, resolution=args.resolution)
+        grid, coverage, step = capture.generate_camera_grid(
+            bounds, **settings, overlap=args.overlap
         )
-
-        # Capture images at all grid positions
-        captured_data = capture.capture_at_grid_positions(
-            grid_positions, args.height, args.fov, args.resolution
-        )
-
-        # Track temp directory for cleanup
-        temp_dir = captured_data.get('temp_dir')
-
-        # Explicitly run garbage collection before stitching
+        data = capture.capture_at_grid_positions(grid, **settings)
+        temp_dir = data.get("temp_dir")
         gc.collect()
         logger.info("Garbage collection completed")
-
-        # Save individual camera images for debugging/verification
         logger.info("Saving individual camera images for verification...")
         os.makedirs(args.output, exist_ok=True)
-
-        for idx, (rgb_path, depth_path, semantic_path, (cam_x, cam_y)) in enumerate(zip(
-            captured_data['rgb_paths'],
-            captured_data['depth_paths'],
-            captured_data['semantic_paths'],
-            grid_positions
-        )):
-            # Copy individual images to output directory with position info
-            if rgb_path:
-                shutil.copy(rgb_path, f"{args.output}/tile_{idx}_x{int(cam_x)}_y{int(cam_y)}_rgb.png")
-            if depth_path:
-                shutil.copy(depth_path, f"{args.output}/tile_{idx}_x{int(cam_x)}_y{int(cam_y)}_depth.png")
-            if semantic_path:
-                shutil.copy(semantic_path, f"{args.output}/tile_{idx}_x{int(cam_x)}_y{int(cam_y)}_semantic.png")
-            logger.info(f"Saved tile {idx}: position ({cam_x:.1f}, {cam_y:.1f})")
-
+        paths = {key: data[f"{key}_paths"] for key in STREAMS}
+        for idx, ((x, y), *sources) in enumerate(zip(grid, *paths.values())):
+            prefix = f"{args.output}/tile_{idx}_x{int(x)}_y{int(y)}"
+            for key, source in zip(STREAMS, sources):
+                if source:
+                    shutil.copy(source, f"{prefix}_{key}.png")
+            logger.info(f"Saved tile {idx}: position ({x:.1f}, {y:.1f})")
         logger.info(f"Individual tiles saved to {args.output}")
 
-        # Stitch images from file paths
-        logger.info("Stitching RGB images...")
-        rgb_stitched = capture.stitch_images(
-            captured_data['rgb_paths'], grid_positions, bounds,
-            coverage_width, step, args.resolution, args.overlap
-        )
+        def stitch(key):
+            logger.info(f"Stitching {STREAMS[key]} images...")
+            # Depth packs a 24-bit value. Select the same source tile as semantic pixels.
+            return capture.stitch_images(
+                paths[key],
+                grid,
+                bounds,
+                coverage,
+                step,
+                args.resolution,
+                args.overlap,
+                categorical=key != "rgb",
+            )
 
-        logger.info("Stitching Depth images...")
-        depth_stitched = capture.stitch_images(
-            captured_data['depth_paths'], grid_positions, bounds,
-            # A raw depth pixel encodes one 24-bit value. Keep it paired with its semantic tile.
-            coverage_width, step, args.resolution, args.overlap, categorical=True
-        )
-
-        logger.info("Stitching Semantic images...")
-        semantic_stitched = capture.stitch_images(
-            captured_data['semantic_paths'], grid_positions, bounds,
-            coverage_width, step, args.resolution, args.overlap, categorical=True
-        )
-
-        # Apply global depth normalization after stitching
+        rgb, depth, semantic = stitch("rgb"), stitch("depth"), stitch("semantic")
         logger.info("Applying global depth normalization...")
-        depth_normalized_stitched = capture.normalize_depth(depth_stitched)
-
-        # Use standard stitched images
-        rgb_final = rgb_stitched
-        depth_final = depth_stitched
-        semantic_final = semantic_stitched
-        depth_normalized_final = depth_normalized_stitched
-
-        # Prepare metadata
-        metadata = {
-            'map_name': capture.map_name,
-            'bounds': {
-                'min_x': bounds[0],
-                'max_x': bounds[1],
-                'min_y': bounds[2],
-                'max_y': bounds[3]
+        normalized = capture.normalize_depth(depth)
+        images = dict(
+            rgb=rgb, depth=depth, depth_normalized=normalized, semantic=semantic
+        )
+        normalization = dict(
+            enabled=True,
+            method="global_adaptive_percentile",
+            range="1%-99%",
+            strategy="post_stitching",
+            description="Global depth normalization applied after stitching "
+            "for unified depth representation across entire map",
+        )
+        metadata = dict(
+            map_name=capture.map_name,
+            bounds=dict(zip(("min_x", "max_x", "min_y", "max_y"), bounds)),
+            camera_settings=dict(settings, overlap=args.overlap),
+            grid_info=dict(
+                num_positions=len(grid),
+                coverage_width=coverage,
+                step_size=step,
+                tiles=data["tiles"],
+            ),
+            output_dimensions={
+                k: dict(width=v.shape[1], height=v.shape[0]) for k, v in images.items()
             },
-            'camera_settings': {
-                'height': args.height,
-                'fov': args.fov,
-                'resolution': args.resolution,
-                'overlap': args.overlap
-            },
-            'grid_info': {
-                'num_positions': len(grid_positions),
-                'coverage_width': coverage_width,
-                'step_size': step,
-                'tiles': captured_data['tiles']
-            },
-            'output_dimensions': {
-                'rgb': {'width': rgb_final.shape[1], 'height': rgb_final.shape[0]},
-                'depth': {'width': depth_final.shape[1], 'height': depth_final.shape[0]},
-                'depth_normalized': {'width': depth_normalized_final.shape[1], 'height': depth_normalized_final.shape[0]},
-                'semantic': {'width': semantic_final.shape[1], 'height': semantic_final.shape[0]}
-            },
-            'depth_normalization': {
-                'enabled': True,
-                'method': 'global_adaptive_percentile',
-                'range': '1%-99%',
-                'strategy': 'post_stitching',
-                'description': 'Global depth normalization applied after stitching for unified depth representation across entire map'
-            }
-        }
-
-        # Save outputs
-        capture.save_outputs(rgb_final, depth_final, depth_normalized_final, semantic_final,
-                           args.output, metadata)
-
-        logger.info("=" * 70)
-        logger.info("Capture completed successfully!")
-        logger.info(f"Output saved to: {args.output}")
-        logger.info("=" * 70)
-
+            depth_normalization=normalization,
+        )
+        capture.save_outputs(rgb, depth, normalized, semantic, args.output, metadata)
+        _banner("Capture completed successfully!", f"Output saved to: {args.output}")
         return 0
-
     except KeyboardInterrupt:
         logger.warning("Interrupted by user")
         return 1
@@ -1010,11 +596,8 @@ Examples:
         logger.exception(f"Fatal error: {e}")
         return 1
     finally:
-        # Cleanup CARLA resources
         if capture:
             capture.cleanup()
-
-        # Cleanup temporary directory
         if temp_dir and os.path.exists(temp_dir):
             try:
                 shutil.rmtree(temp_dir)
@@ -1023,5 +606,5 @@ Examples:
                 logger.warning(f"Failed to cleanup temporary directory: {e}")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     sys.exit(main())

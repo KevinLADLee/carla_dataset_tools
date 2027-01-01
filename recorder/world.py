@@ -1,124 +1,93 @@
-#!/usr/bin/python3
+import logging
 import os
 import pickle
-import logging
+from collections import Counter
 
 import carla
 
-from recorder.actor import PseudoActor
 from core.geometry import Transform
 from core.types import ObjectLabel
+from recorder.actor import PseudoActor
 from recorder.carla_transform import carla_bbox_to_bbox, carla_transform_to_transform
 
-# Get logger instance
 logger = logging.getLogger(__name__)
+
+# Preserve snapshot order for consumers reading environment meshes before live actors.
+_ENV_LABELS = dict.fromkeys(
+    (
+        getattr(carla.CityObjectLabel, kind)
+        for kind in ("Car", "Truck", "Bus", "Motorcycle", "Bicycle")
+    ),
+    "vehicle",
+)
+_ENV_LABELS[carla.CityObjectLabel.Pedestrians] = "pedestrian"
 
 
 class WorldActor(PseudoActor):
     def __init__(self, uid, carla_world: carla.World, base_save_dir: str):
         super().__init__(uid, self.get_type_id(), None)
-        self.save_dir = "{}/{}_{}".format(base_save_dir, self.get_type_id(), uid)
-        self.carla_world = carla_world
+        self.save_dir, self.carla_world = (
+            f"{base_save_dir}/{self.name}_{uid}",
+            carla_world,
+        )
 
     def save_to_disk(self, frame_id, timestamp, debug=False):
-        """
-        Save world objects to disk
-
-        Args:
-            frame_id: Absolute CARLA frame ID (for file naming)
-            timestamp: Timestamp
-            debug: Debug flag
-
-        Returns:
-            dict: World objects information including counts by type
-        """
-        object_labels = []
-        object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Car)
-        object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Truck)
-        object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Bus)
-        object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Motorcycle)
-        object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Bicycle)
-        object_labels += self.get_env_objects_labels(frame_id, timestamp, carla.CityObjectLabel.Pedestrians)
-
-        carla_actors = self.carla_world.get_actors()
-        for carla_actor in carla_actors:
-            if carla_actor.type_id.startswith('vehicle') \
-                    or carla_actor.type_id.startswith('walker'):
-                transform = carla_transform_to_transform(carla_actor.get_transform())
-                bbox = carla_bbox_to_bbox(carla_actor.bounding_box)
-                if carla_actor.type_id.startswith('walker'):
-                    label_type = 'pedestrian'
-                else:
-                    label_type = 'vehicle'
-                object_labels.append(ObjectLabel(frame=frame_id,
-                                                 timestamp=timestamp,
-                                                 label_type=label_type,
-                                                 carla_id=carla_actor.id,
-                                                 transform=transform,
-                                                 bounding_box=bbox))
-
-        # An empty scene is still a complete observation. Write [] so a missing
-        # snapshot cannot be mistaken for a valid frame with no objects.
-        # Count by type
-        vehicle_count = sum(1 for obj in object_labels if obj.label_type == 'vehicle')
-        pedestrian_count = sum(1 for obj in object_labels if obj.label_type == 'pedestrian')
-        static_count = len(object_labels) - vehicle_count - pedestrian_count
-
+        """Persist the full world snapshot, including an explicit empty list for an empty scene."""
+        labels = [
+            obj
+            for kind in _ENV_LABELS
+            for obj in self.get_env_objects_labels(frame_id, timestamp, kind)
+        ]
+        for actor in self.carla_world.get_actors():
+            if actor.type_id.startswith(("vehicle", "walker")):
+                transform = carla_transform_to_transform(actor.get_transform())
+                bbox = carla_bbox_to_bbox(actor.bounding_box)
+                kind = "pedestrian" if actor.type_id.startswith("walker") else "vehicle"
+                labels.append(
+                    ObjectLabel(frame_id, timestamp, kind, actor.id, transform, bbox)
+                )
+        counts = Counter(obj.label_type for obj in labels)
         os.makedirs(self.save_dir, exist_ok=True)
-        filename = '{:0>10d}.pkl'.format(frame_id)
-        filepath = '{}/{}'.format(self.save_dir, filename)
-
-        with open(filepath, 'wb') as pkl_file:
-            pickle.dump(obj=object_labels, file=pkl_file)
-
+        filename = f"{frame_id:0>10d}.pkl"
+        with open(f"{self.save_dir}/{filename}", "wb") as stream:
+            pickle.dump(labels, stream)
         if debug:
-            logger.debug(f"WorldObjectsLabel: Frame: {frame_id} Total counts: {len(object_labels)}")
-
-        return {
-            'type': 'world',
-            'name': self.name,
-            'objects_count': len(object_labels),
-            'vehicle_count': vehicle_count,
-            'pedestrian_count': pedestrian_count,
-            'static_count': static_count,
-            'file': filename
-        }
+            logger.debug(
+                f"WorldObjectsLabel: Frame: {frame_id} Total counts: {len(labels)}"
+            )
+        return dict(
+            type="world",
+            name=self.name,
+            objects_count=len(labels),
+            vehicle_count=counts["vehicle"],
+            pedestrian_count=counts["pedestrian"],
+            static_count=len(labels) - counts["vehicle"] - counts["pedestrian"],
+            file=filename,
+        )
 
     def get_type_id(self):
-        return 'others.world'
-
-    def get_save_dir(self):
-        return self.save_dir
+        return "others.world"
 
     def get_carla_transform(self) -> carla.Transform:
-        return carla.Transform(carla.Location(0, 0, 0), carla.Rotation(0, 0, 0))
+        return carla.Transform()
 
-    def get_env_objects_labels(self, frame, timestamp, object_type: carla.CityObjectLabel) -> list:
+    def get_env_objects_labels(
+        self, frame, timestamp, object_type: carla.CityObjectLabel
+    ) -> list:
         object_labels = []
-        if object_type in (carla.CityObjectLabel.Car, carla.CityObjectLabel.Truck,
-                           carla.CityObjectLabel.Bus, carla.CityObjectLabel.Motorcycle,
-                           carla.CityObjectLabel.Bicycle):
-            label_type = 'vehicle'
-        elif object_type == carla.CityObjectLabel.Pedestrians:
-            label_type = 'pedestrian'
-        else:
-            label_type = 'any'
-        env_objects = self.carla_world.get_environment_objects(object_type=object_type)
-        for env_object in env_objects:
+        label_type = _ENV_LABELS.get(object_type, "any")
+        for env_object in self.carla_world.get_environment_objects(
+            object_type=object_type
+        ):
             transform = carla_transform_to_transform(env_object.transform)
-            # CARLA 1.0 gives environment meshes world-space boxes. ObjectLabel
-            # stores the box in the object's local frame, just like Actor.bounding_box.
+            # Convert world-space mesh boxes into actor-local boxes for ObjectLabel.
             box = carla_bbox_to_bbox(env_object.bounding_box)
             world_box = Transform(box.location, box.rotation)
             local_box = Transform.create_transform_from_matrix(
                 transform.get_inverse_matrix() @ world_box.get_matrix()
             )
-            box.location = local_box.location
-            box.rotation = local_box.rotation
-            object_labels.append(ObjectLabel(frame=frame,
-                                             timestamp=timestamp,
-                                             label_type=label_type,
-                                             carla_id=env_object.id,
-                                             transform=transform,
-                                             bounding_box=box))
+            box.location, box.rotation = local_box.location, local_box.rotation
+            object_labels.append(
+                ObjectLabel(frame, timestamp, label_type, env_object.id, transform, box)
+            )
         return object_labels

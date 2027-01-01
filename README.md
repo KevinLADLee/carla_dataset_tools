@@ -47,6 +47,8 @@ Run these commands from the root of this repository on Linux x86_64. Set `CARLA_
 export CARLA_ROOT="$(realpath ../CARLA_1.0/Carla-1.0-Linux-Shipping)"
 ```
 
+Strict waypoint following and the route editor use the matching `PythonAPI/carla/agents` from the CARLA 1.0 release. The wheel alone omits these modules. For remote servers, set `CARLA_ROOT` on the client or copy the release’s `agents` directory to the client and add its parent to `PYTHONPATH`.
+
 For a fresh installation, create the virtual environment with uv, install the wheel bundled with the server and install the matching map pack once.
 
 ```bash

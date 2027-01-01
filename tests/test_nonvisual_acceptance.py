@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -154,6 +155,21 @@ class NonvisualAcceptance(unittest.TestCase):
             self.validate(LIDAR, filename, test_points_count='0')
         with self.assertRaisesRegex(ValueError, 'horizontal FOV'):
             self.validate(HSS, filename, test_points_count='1')
+
+    def test_metadata_edit_with_same_size_and_mtime_is_detected(self):
+        path = self.sensor / "0000000001.csv"
+        with path.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(RADAR_FIELDS)
+            writer.writerow([15, 0, 0, 15, 0, 0, 0])
+        metadata = self.sensor / "sensor_metadata.json"
+        metadata.write_text(json.dumps({"attributes": {"range": "20"}}))
+        stat = metadata.stat()
+        self.validate(RADAR, path.name)
+        metadata.write_text(json.dumps({"attributes": {"range": "10"}}))
+        os.utime(metadata, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        with self.assertRaisesRegex(ValueError, "polar coordinates"):
+            self.validate(RADAR, path.name)
 
     def test_radar_empty_and_mirrored_y(self):
         path = self.sensor / '0000000001.csv'

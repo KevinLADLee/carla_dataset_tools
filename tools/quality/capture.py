@@ -1,10 +1,13 @@
 """Independent, frame-keyed physics rays for auditing instance reappearance."""
+
 import json
+from itertools import product
 from pathlib import Path
 
 import carla
 import numpy as np
 
+from core.verification.checks import check
 from recorder.session import DataRecorder
 
 
@@ -18,8 +21,12 @@ class QualityRecorder(DataRecorder):
     def setting_world_and_actors(self, config):
         super().setting_world_and_actors(config)
         walkers = self.flow.crossings.actors if self.flow.crossings else {}
-        self.reference = VisibilityReference(self.actor_tree, walkers, self.groups, self.base_save_dir, self._cleanup)
-        self.index_manager.publish_run(visibility_reference='visibility_rays.jsonl', visibility_probes=self.groups)
+        self.reference = VisibilityReference(
+            self.actor_tree, walkers, self.groups, self.base_save_dir, self._cleanup
+        )
+        self.index_manager.publish_run(
+            visibility_reference="visibility_rays.jsonl", visibility_probes=self.groups
+        )
 
     def on_sample(self, snapshot):
         self.reference.observe(snapshot)
@@ -27,70 +34,82 @@ class QualityRecorder(DataRecorder):
 
 class VisibilityReference:
     def __init__(self, tree, walkers, groups, directory, cleanup):
-        actors = [n.get_actor() for n in tree.node_list]
-        cameras = {f'{a.parent.name}/{a.name}': a for a in actors if a is not None
-                   and a.get_type_id() == 'sensor.camera.instance_segmentation'}
-        targets = {a.name: a.carla_actor for a in actors if a is not None and a.get_type_id().startswith('vehicle.')}
+        actors = [a for n in tree.node_list if (a := n.get_actor()) is not None]
+        cameras = {
+            f"{a.parent.name}/{a.name}": a
+            for a in actors
+            if a.get_type_id() == "sensor.camera.instance_segmentation"
+        }
+        targets = {
+            a.name: a.carla_actor
+            for a in actors
+            if a.get_type_id().startswith("vehicle.")
+        }
         targets.update(walkers)
-        self.world = tree.world
-        self.views = {}
-        self.targets = {}
-        for group in groups:
-            name, *names = group
-            if name not in cameras:
-                raise ValueError(f'Missing live instance camera {name!r}')
+        self.world, self.views, self.targets = tree.world, {}, {}
+        for name, *names in groups:
+            check(name in cameras, f"Missing live instance camera {name!r}")
             camera = cameras[name]
             self.views[name] = camera.carla_actor.id, camera.get_camera_info(), names
             for target in names:
-                if target not in targets:
-                    raise ValueError(f'Unknown visibility target {target!r}')
+                check(target in targets, f"Unknown visibility target {target!r}")
                 actor = targets[target]
                 self.targets[target] = actor.id, actor.bounding_box, actor.type_id
-        path = Path(directory) / 'visibility_rays.jsonl'
-        self.stream = cleanup.enter_context(path.open('x', buffering=1))
+        self.stream = cleanup.enter_context(
+            (Path(directory) / "visibility_rays.jsonl").open("x", buffering=1)
+        )
+
+    def _rays(self, camera, intr, actor_pose, box, walker):
+        origin, rotation, inverse = camera
+        centre = actor_pose.transform(carla.Location(box.location))
+        distance = centre.distance(origin)
+        if distance > 65:
+            return
+        extent = box.extent
+        # Probe a horizontal grid in a car or the torso and shoulders of a walker.
+        for row, col in product((-0.65, 0.0, 0.65), (-0.6, 0.0, 0.6)):
+            if walker:
+                offset = carla.Location(0, col * extent.y, row * extent.z * 0.65)
+            else:
+                offset = carla.Location(row * extent.x, col * extent.y, 0)
+            site = actor_pose.transform(box.location + offset)
+            x, y, z, _ = inverse @ [site.x, site.y, site.z, 1]
+            if x <= 0.2:
+                continue
+            u = int(np.floor(intr["cx"] + intr["fx"] * y / x))
+            v = int(np.floor(intr["cy"] - intr["fy"] * z / x))
+            if not (0 <= u < intr["width"] and 0 <= v < intr["height"]):
+                continue
+            # Match the physics ray to the centre of the same pixel used in the audit.
+            right = (u + 0.5 - intr["cx"]) / intr["fx"]
+            up = -(v + 0.5 - intr["cy"]) / intr["fy"]
+            direction = rotation @ [1, right, up]
+            ray = carla.Vector3D(*(direction / np.linalg.norm(direction)))
+            hit = self.world.project_point(origin, ray, distance + extent.length() + 1)
+            if hit:
+                p = hit.location
+                yield [u, v, int(hit.label), box.contains(p, actor_pose), p.x, p.y, p.z]
+            else:
+                yield [u, v, None, False, None, None, None]
 
     def observe(self, snapshot):
         rows = {}
-        for camera, (camera_id, intr, names) in self.views.items():
+        for name, (camera_id, intr, targets) in self.views.items():
             pose = snapshot.find(camera_id).get_transform()
-            origin = pose.location
-            matrix = np.array(pose.get_matrix())
-            inverse = np.array(pose.get_inverse_matrix())
-            rows[camera] = {}
-            for name in names:
-                actor_id, box, kind = self.targets[name]
-                actor_pose = snapshot.find(actor_id).get_transform()
-                walker = kind.startswith('walker.')
-                result = dict(actor_id=actor_id, type=kind, rays=[])
-                rows[camera][name] = result
-                centre = actor_pose.transform(carla.Location(box.location))
-                if centre.distance(origin) > 65:
-                    continue
-                # A body-centred horizontal grid for cars; a torso/shoulder grid for walkers.
-                for row in (-.65, 0., .65):
-                    for col in (-.6, 0., .6):
-                        extent = box.extent
-                        offset = (carla.Location(0, col * extent.y, row * extent.z * .65) if walker
-                                  else carla.Location(row * extent.x, col * extent.y, 0))
-                        site = actor_pose.transform(box.location + offset)
-                        x, y, z, _ = inverse @ [site.x, site.y, site.z, 1]
-                        if x <= .2:
-                            continue
-                        u = int(np.floor(intr['cx'] + intr['fx'] * y/x))
-                        v = int(np.floor(intr['cy'] - intr['fy'] * z/x))
-                        if not (0 <= u < intr['width'] and 0 <= v < intr['height']):
-                            continue
-                        local = [1, (u + .5 - intr['cx'])/intr['fx'], -(v + .5 - intr['cy'])/intr['fy']]
-                        direction = matrix[:3, :3] @ local
-                        ray = carla.Vector3D(*(direction / np.linalg.norm(direction)))
-                        hit = self.world.project_point(origin, ray, centre.distance(origin) + extent.length() + 1)
-                        if hit:
-                            p = hit.location
-                            result['rays'].append([u, v, int(hit.label), box.contains(p, actor_pose), p.x, p.y, p.z])
-                        else:
-                            result['rays'].append([u, v, None, False, None, None, None])
+            rotation = np.array(pose.get_matrix())[:3, :3]
+            camera = pose.location, rotation, np.array(pose.get_inverse_matrix())
+            rows[name] = {}
+            for target in targets:
+                actor_id, box, kind = self.targets[target]
+                actor = snapshot.find(actor_id).get_transform()
+                rays = self._rays(camera, intr, actor, box, kind.startswith("walker."))
+                rows[name][target] = dict(actor_id=actor_id, type=kind, rays=list(rays))
         current = self.world.get_snapshot()
         if current.frame != snapshot.frame or current.id != snapshot.id:
-            raise RuntimeError(f'World changed from frame {snapshot.frame} to {current.frame} while sampling visibility')
-        self.stream.write(json.dumps(dict(frame=snapshot.frame, timestamp=snapshot.timestamp.elapsed_seconds,
-                                          cameras=rows), separators=(',', ':'), allow_nan=False) + '\n')
+            raise RuntimeError(
+                f"World changed from frame {snapshot.frame} to {current.frame} while sampling visibility"
+            )
+        timestamp = snapshot.timestamp.elapsed_seconds
+        sample = dict(frame=snapshot.frame, timestamp=timestamp, cameras=rows)
+        line = json.dumps(sample, separators=(",", ":"), allow_nan=False)
+        self.stream.write(line + "\n")
