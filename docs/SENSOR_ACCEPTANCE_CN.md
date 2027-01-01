@@ -1,22 +1,22 @@
-# CARLA 1.0 传感器原始数据验收
+# CARLA 1.0 原始传感器验收
 
 [English version](SENSOR_ACCEPTANCE.md)
 
-验收对象是一份由正式录制入口生成、可移交给另一位研究者离线解析的运行目录。以 Linux 发行包配套 Python 3.12 wheel 和服务端的实际蓝图库为版本依据。本机枚举到 28 个蓝图，当前录制器实现其中 17 个。官方手册定义测量物理量、单位和编码，本仓库定义测试场景、容差及通过条件。[发行版传感器手册（固定提交）](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md) · [官方同步时钟说明](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)
+Linux Python 3.12 wheel 支持 **17/28 类**。按[发行版编码](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md)、[同步时钟](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)与项目阈值验收。
 
 <a name="all-sensor-smoke-test"></a>
 
 ## 全传感器一秒回归
 
-从项目根目录运行以下命令，环境要求见[本地安装](../AGENTS.md)。测试会自动启动和关闭独占的 CARLA 1.0 Linux 服务，使用 Epic 离屏渲染、64 spp 鱼眼和阻塞回读。默认端口为 3700–3703，`--port` 可更换起始端口。
+[安装](../AGENTS.md)后在仓库根目录运行。自动启停独占 Epic 离屏服务，端口 3700–3703，`--port` 改起点。
 
 ```sh
 .venv/bin/python tests/smoke_all_sensors.py
 ```
 
-每次在 `raw_data/` 下创建新的 `all-sensors-*` 目录，包含 `capture.log`、原始录制目录和 `report.json`。标准输出也是 JSON。自动化任务用退出码 0 和顶层 `passed=true` 判定通过。录制失败或数据不合格时退出 1，查看 `error`、`failure_reason` 和 `last_verified_frame`。
+`raw_data/all-sensors-*` 含 `capture.log`、实录及 `report.json`。须退出 0 且输出 `passed=true`。退出 1 查 `error` 及可用的 `failure_reason` 与 `last_verified_frame`。
 
-需要指定输出目录和离线复验时可执行以下命令。只回读可信的本地录制。
+另可指定新目录离线复验可信实录。YAML 须逐字节匹配[短测配置](../tests/fixtures/all_sensors.yaml)，否则用 `tools/verify_recording.py`。
 
 ```sh
 set -e
@@ -25,84 +25,73 @@ out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
 .venv/bin/python tests/smoke_all_sensors.py --verify-only "$out"/record_* > "$out/replay.json"
 ```
 
-`--output` 拒绝已有目录。`--verify-only` 不启动服务，要求录制时使用的 YAML 与仓库里的[短测配置](../tests/fixtures/all_sensors.yaml)逐字节一致。其他配置用 `tools/verify_recording.py` 核验。
-
 ### 短测通过条件
 
-- Town02_Opt、ClearNoon、种子 42。两辆车和一个路侧单元共用 20 Hz 的世界时钟，连续录 20 帧。自车挂载当前注册的全部 17 类传感器，对车加装两种电台，路侧单元加装自定义电台。共 20 路、400 条观测。新增注册类型漏配、重复挂载同类自车传感器或缺少解码器时，启动前即失败。
-- 录制成功退出，新目录只有一份录制，清单为 `complete`。用正式核验器按请求 SHA-256、清单、世界快照、位姿、标定和索引逐帧解码，每路 20 条，时间戳容差 1 微秒。缺文件、数据损坏或索引错帧均失败。
-- 每帧检查针孔和鱼眼 RGB 的灰度变化、深度变化、语义类别和实例码的多样性。三种 LiDAR 每帧均须有点。光流至少一帧有绝对值大于 `1e-5` 的归一化分量。整段须有 DVS 事件和雷达检测。IMU 与 GNSS 每帧数值合法，整段各至少一次有非零加速度分量和非零经纬度分量。
-- [同机位光追三路](RT_LENS_CN.md)逐帧核对标定和实测外参。距离未命中与实例天空掩码一致率至少 99.9%。在有效命中区域，RGB 灰度、米制距离、语义类别和实例键每帧均需有变化。
-- CAM 每辆车至少两帧收到唯一对车的消息。自定义 V2X 的每个接收端须收到另两端的消息。检查站号、正文名称和角色，虚拟路侧单元的站号取自电台元数据。允许单帧无消息，收包数与文件数分别统计。
+Town02_Opt，ClearNoon，种子 42。仅一份完整录制，**20 Hz 连续 20 帧 × 20 路 = 400 条**。启动前查自车每类一路、对车两种电台、路侧自定义电台及各类解码器。
+
+| 范围 | 信号要求 |
+| --- | --- |
+| 每帧 | 旋转、语义、HSS 点云非空，针孔灰度、深度、类别和实例码各有变化。 |
+| 每帧[光追三路](RT_LENS_CN.md) | 核对标定、实测位姿。未命中与天空一致率 ≥99.9%，命中区灰度、距离、类别、实例各有变化。 |
+| 全段 | 至少各一次归一化光流分量绝对值 >1e-5、DVS 事件、雷达回波、非零加速度分量和非零经纬分量。逐帧验 IMU、GNSS。 |
+| 通信 | 各车 ≥2 帧收到对车 CAM。各站收齐另两站自定义消息。查站号、名称、角色。路侧站号取电台元数据。可静默。 |
 
 ### 读取报告
 
-`rt_lens` 汇总同机位的帧数、像素数、天空不一致数和最大位姿差。见[17 类实录结果和故障注入](RT_LENS_CN.md#自动化回归)。
+- `rt_lens` 汇总帧、像素、天空冲突及最大位姿差。[结果与反例](RT_LENS_CN.md#自动化回归)
+- `coverage` 按类统计。通用核验失败标 `unverified`。单路失败继续查，全接收端通过才算该类通过。`unregistered_1_0` 不计。
+- `streams["ego/hss"]` 含观测数、有效帧及最大时差。按 `unit` 读 `total`，电台 `messages_from` 分站计数。
 
-用 `coverage` 了解注册数、通过数、失败和未核验的类型。按 `streams["ego/hss"]` 等路径查询各路观测数、有效帧数、相对主时钟的最大位姿时间差。按 `unit` 解读 `total`，单位为点、事件、检测、消息或有效帧。电台另列 `messages_from`。通用核验失败时，尚未执行的内容检查标为 `unverified`。某一路内容异常时继续检查其余流，同类型的全部接收端都通过才计入通过类型数。
+## 录制要求
 
-`unregistered_1_0` 列出本页 Linux 发行包清单中尚未接入的蓝图，不参与通过率。短测检查多传感器同步采集和基本信号。物理精度、通信极限与持续稳定性由受控场景和长录分别验证。
+1. 单客户端[推进时钟](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)，`synchronous_mode: true`，同步 Traffic Manager。写前核对 `world.tick()`、快照与原生帧，采用实测位姿，写完再推进。渲染与周期回调各限墙钟 120 s。
+2. [启动](../AGENTS.md) Epic 离屏，路径追踪上限 ≥64，`carla.RTLens.SyncModeBlockingReadback=1`。[光追 RGB](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera) 默认 64 spp、降噪和 AutomotiveHDR，YAML 可覆盖。配对 HSS 扫 120°，间隔 0.1°。
+3. [慢速采样](CARLA_1_0_REVIEW_CN.md)的 `sensor_tick / fixed_delta_seconds` 须为 `frame_step` k（默认 1）的正因数。预热对相（V2X 除外），忽略预热和跳帧。无共同相位或队列溢出即失败。
+4. N 步从零存 ⌈N/k⌉ 组，主索引帧差 k、时差 k 步 ±10 µs。车、传感器、位姿对主时钟 ≤1 µs。20 Hz、200 步共 10 s，k=1 首末差 9.95 s。
+5. 查两端 1.0、请求归档及 SHA-256、完整性、车数（须符合显式 YAML）、末帧和各路计数。按主体、传感器、帧解码索引文件与表行，含原始语义和光流。查属性与有限位姿。静态像素不能证明对时。
+6. 事件单计，保留 DVS 纳秒与 CAM 生成时刻。DVS 空包可存零行，严格同步缺回调则超时并留部分结果。物理精度、通信边界和耐久性另验。
 
-## 离线渲染与同步时间戳
+## 已支持类型与测试
 
-默认 profile 的 `frame_step=1`。世界和 Traffic Manager 同步运行，按 `fixed_delta_seconds` 推进。每次保存前核对 `world.tick()` 返回的绝对帧号与快照帧号，再将周期传感器的原生 `frame` 和 `timestamp` 与快照对齐，时间容差为 1 µs。录制器等待所有应到的观测写完后才请求下一步。渲染和周期回调各有 120 秒的墙钟故障时限。显式降采样的配置按其保存周期验收。DVS 包内各事件的纳秒时刻、CAM 正文内的生成时间均原样保留。[官方同步时钟](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)
+- [9 种相机](SENSOR_CAMERAS_CN.md)含针孔与鱼眼 RGB、光追距离与实例、深度、语义、实例、光流和 DVS。
+- [其余 8 类](SENSOR_LIDAR_NAV_V2X_CN.md)为旋转、语义、HSS 点云，雷达、IMU、GNSS、CAM 和自定义 V2X。
+- [13 配置 4 组](../tests/smoke_sensor_profiles.py) · [混采](../tests/smoke_multirate.py) · [参考](../tests/smoke_sensor_reference.py) · [核验](../core/verification/) · [集成](../tests/validate_sensor_recording.py)
 
-正式实景使用 Epic 离屏渲染。光追鱼眼使用 `sensor.camera.rt_lens`，每像素默认 64 次采样，移动平台开启降噪，采用 AutomotiveHDR。自定义 YAML 可覆盖这些渲染属性。服务端需将每帧路径追踪的采样次数上限设为至少 64，并将 `carla.RTLens.SyncModeBlockingReadback` 设为 1。配对的 HSS 在 120° 视场内以 0.1° 角距扫描。验收逐帧检查镜头重投影和点云，测量图、类别图等模态按照各自原生编码验收。[服务启动命令](../AGENTS.md) · [官方光追镜头属性](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera)
+## 本机结果
 
-同步录制要求 `synchronous_mode: true`。慢速周期传感器的 `sensor_tick` 必须是世界步长的整数倍，且该倍数必须整除 `frame_step`。录制器用预热回调确定各路首个共同采样帧，忽略预热和未选中的帧。没有公共相位或回调队列溢出时，录制失败并保留失败原因。V2X 按事件接收，不参与周期相位计算。[混合采样复跑与边界](CARLA_1_0_REVIEW_CN.md)
+Linux RTX 4090 样本前缀 `raw_data/record_2026_1130_`。
 
-## 已接入的 17 种
-
-| 责任与入口 | 每种数据的标准 |
+| 后缀 | 证据 |
 | --- | --- |
-| 相机组，9 种 | 针孔 RGB、光追鱼眼 RGB、光追射线距离、光追实例、深度、语义分割、实例分割、光流、DVS。逐种列出原始通道、标定、正例、反例和物理参考。[相机验收表](SENSOR_CAMERAS_CN.md) |
-| 点云、导航与通信组，8 种 | 旋转、语义和混合固态 LiDAR，Radar、IMU、GNSS、CAM 和自定义 V2X。逐种列出字段类型、单位、允许的空观测和场景判据。[非相机验收表](SENSOR_LIDAR_NAV_V2X_CN.md) |
-| 采集与集成组 | 校验 YAML、运行结果和完整帧组，从归档配置遍历到实际字节。真实服务检查 13 个配置并执行四组短录制，另测混合周期、静态物理参考场景和 Town12 雨夜 200 帧样例。[全类型采集](../tests/smoke_sensor_profiles.py) · [混合采样](../tests/smoke_multirate.py) · [物理参考场景](../tests/smoke_sensor_reference.py) · [离线核验库](../core/verification/) · [集成验收脚本](../tests/validate_sensor_recording.py) |
+| `2250` | Town12 HardRainNight，20 Hz，一主五背景车，200 组 400 文件。`2249` 加载超时。 |
+| `2253`、`_1`–`_3` | 15 类 97 条。鱼眼 19/30 <3 px，中位 1.15 px。每车收 13 CAM，175 静物回波全过。 |
+| `2256` | [Town01_Opt 6 m](SENSOR_CAMERAS_CN.md)九路六帧。末三帧深度中位差 0.315 mm，道路 100%，HSS 每帧区内 2,044 点，高差 P95 <0.001 mm。 |
+| `2304`、`_1`–`_3` | 时钟、光学轴、无线等待修正后过 15 类 97 条、117 测试。鱼眼中位 1.46 px，CAM 各 15 帧。 |
+| `2335_1` | Town01_Opt Epic，64 spp，帧 1377991–1378090。100 对 PNG/PLY 同步，跨度 4.95 s，各 46,461–50,522 点。步进加写盘中位 131 ms，均 >50 ms。鱼眼 25/32 <3 px，中位 1.06 px。暂停 0.10 s 时钟不变。 |
 
-### 通用通过条件
+[运动与亮度](CONTROLLED_MOTION_CN.md) · [色板、平面、遮挡、通信](CONTROLLED_TARGETS_CN.md)
 
-1. 同一专用服务由一个客户端推进同步世界，使用固定步长。写盘前将原生测量的帧号和时间与当步快照对照，有回调的传感器使用测量自带的世界位姿。完整运行须记录双方版本 1.0、原始或生效配置归档、SHA-256、成功状态以及请求和实生车辆数。显式 YAML 的车辆数必须满足请求。
-2. 设世界步数为 N、每 k 步保存一次，从第一个世界步开始保存。完整组数为 ⌈N/k⌉。主索引的绝对帧号每次增加 k，仿真时间差与 k 倍固定步长的偏差 ≤10 µs；车辆、传感器索引及位姿与主索引的时间差 ≤1 µs。最后完整帧和每路计数须与磁盘数据一致。20 Hz、200 步共 10 秒仿真时间，首末样本时间差应为 9.95 秒。
-3. 以父演员和传感器名定位观测。核对蓝图、显式属性、位姿有限值，解码每个被索引文件或聚合表对应的绝对帧。语义类别及光流的原始文件也必须可解码；将别帧文件改名、错帧、截断、元数据与内容矛盾等故障在相应可检测的字段上应使验收失败。纯静态场景可能连续产生相同像素，文件名与内容不能单独证明回调时序，录制时还需比对原生测量帧号。
-4. 事件数与帧组数分开统计。DVS 静止时或 V2X 无接收方时可能安静；以触发正例另验数据链。当前严格同步录制在 DVS 整帧无回调时会报告超时并保留部分结果；已收到的零事件包则可保存为零行数组。异步事件流的长时汇聚列入 S1。CAM 双车用例要求两端各有至少两个实收帧且每端可辨认唯一对端。公式、范围、同帧关联、对照参考场景分别留证。专表中尚待执行的移动、刺激或故障场景保持待验收。
+## 未接入的 11 类
 
-## 本机实测记录
+注册前验 CLI、离线解码、受控场景及反例。蓝图前缀 `sensor.`。
 
-本机使用配套 1.0 客户端和服务端、RTX 4090、Linux 离屏渲染。以下目录名位于项目的 `raw_data/` 下；原始数据保留在开发机。用归档 YAML 可在另一实例重新生成并独立验收。
-
-| 场景 | 证据和结果 |
+| 蓝图 | 拟验要求 |
 | --- | --- |
-| Town12、HardRainNight、20 Hz | `record_2026_1130_2250`，1 辆主车、5 辆背景车。200 个连续帧组共解码 400 个文件。大地图加载超时的首次失败记录保留在 `record_2026_1130_2249`。 |
-| 模态、校准与通信 | `record_2026_1130_2253` 及同名的 `_1`、`_2`、`_3` 目录，四组共 97 个传感器帧记录、覆盖 15 种蓝图。光追鱼眼 30 对匹配中 19 对误差 <3 px，中位数 1.15 px。两辆车各收到 13 条对车 CAM；175 个静态目标雷达回波均在速度对照容差内。 |
-| Town01_Opt、6 m 固定支架 | `record_2026_1130_2256`，9 路 × 6 帧共 54 条。最后三帧深度中位误差均为 0.315 mm，道路类别一致率 100%；HSS 每帧有 2044 个点落在参考路面区域，高程绝对误差 P95 <0.001 mm。误差衡量同一仿真中独立数据接口的一致性。[参考场景细则](SENSOR_CAMERAS_CN.md) |
-
-最终写入器增加了原生测量时钟检查、测量位姿的相机光学坐标转换和无线回调等待。再次完整运行四组采集（`record_2026_1130_2304` 及 `_1` 至 `_3`）后，15 类、97 条观测再次通过；鱼眼重投影中位误差 1.46 px，两个 CAM 接收端各有 15 个非空帧。117 项离线回归也已通过。
-
-2026-11-30，改用 Epic 离屏和每像素 64 次采样后，在 `Town01_Opt` 连续录制 100 个 0.05 秒的仿真步。目录 `raw_data/record_2026_1130_2335_1` 中 100 张鱼眼 PNG 和 100 份 HSS PLY 全部解码，两路原生测量时间与主索引的最大差均为 0 秒。绝对帧为 1377991–1378090，首末时间差 4.95 秒，点云每帧 46461–50522 点。逐帧日志中 tick 和写盘的墙钟耗时之和中位数为 131 毫秒，全部 100 帧均超过仿真步长的 50 毫秒。同配置独立对拍得到 32 对有效匹配，其中 25 对重投影误差小于 3 px，中位数 1.06 px。在一次 tick 返回后等待两路图像，再人为暂停 0.10 秒，期间世界帧号和仿真时间均保持原值。
-
-受控实录另覆盖动态光流、DVS 明暗切换、运动靶雷达、RGB 色板、双距离深度、同类双车遮挡和 V2X 通信距离。[运动与明暗切换](CONTROLLED_MOTION_CN.md) · [色板、平面、实例和通信距离](CONTROLLED_TARGETS_CN.md)
-
-## 本机其余 11 个蓝图的接入门槛
-
-下表为待开发项。每个新写入器均需使正常 CLI、离线解码、受控场景和反例回归一起通过，再加入支持清单。数值阈值为本项目首版受控场景门槛。
-
-| 完整蓝图 | 最小实景与判据 |
-| --- | --- |
-| `sensor.camera.normals` | 保存原始 BGRA。俯拍已知水平路面，对 RGB 作 2v/255−1 解码；中心 9×9 像素的法向模长中位数距 1 ≤0.03，竖直分量中位数 >0.95。[法线](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#normals-camera) |
-| `sensor.camera.rgb_fisheye` | 保存原始像素与光栅镜头参数。固定 Kannala–Brandt 镜头同位姿对拍，至少 12 对特征重投影误差 <3 px，匹配误差中位数 <3 px；再用红绿蓝目标逐块核对主色通道。当前 Linux Low 光栅样本发现颜色和纹理异常，需在目标渲染设置重验。[鱼眼家族](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.camera.depth_fisheye` | 用无损原始 RGB24 解码米值。在镜头中心用已知平面与射线测距，中位误差 ≤0.15 m；在两个离轴角度额外对照射线与平面，记录实测深度定义、投影和有效掩码。[鱼眼家族](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.camera.semantic_segmentation_fisheye` | 记录原始类别。与同一镜头同位姿的实例通道比较，避开轮廓的路面及车辆 ROI 中 ≥99% 的像素与各自已知类别一致。[鱼眼家族](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.camera.instance_segmentation_fisheye` | 同画面两辆同类车各取内部 ROI。每个 ROI ≥99% 同一实例码，两车实例码不同，连续静止三帧保持关联；用已知字节样本验证 G 为低位、B 为高位。[鱼眼家族](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.other.collision` | 同一仿真场景先停车，再低速接触已知固定障碍。静止隔离段零事件，触碰时返回双方身份、绝对帧和有限且模长大于零的冲量（N·s）。同帧多对象碰撞逐条保留，以双事件回放测试防覆盖。[碰撞](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#collision-detector) |
-| `sensor.other.lane_invasion` | 沿车道行驶一段、随后越过已知车道线。前段零事件，跨线段至少一条，穿越标线类型与该路段 OpenDRIVE 标线一致，保留同事件中所有标线。[车道越界](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#lane-invasion-detector) |
-| `sensor.other.obstacle` | 设有限探测距离与已知半径，用同一静止目标测试范围内、外两处。范围内事件须记录正确目标、米制距离（与沿程目标表面真值差 ≤0.2 m），范围外及空路段零事件。[障碍物检测](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#obstacle-detector) |
-| `sensor.other.autoware_gnss` | 零噪声与普通 GNSS 同位姿采三帧，对照地图投影，经纬误差 ≤10⁻⁶ 度、高程误差 ≤0.10 m。Python 输出按地理坐标验收；ROS 2 的 MGRS 主题属独立接口。[Autoware GNSS](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#autoware-gnss-sensor) |
-| `sensor.other.vehicle_status` | Python 回调仅提供帧、时间和变换，做三帧挂载几何与时钟检查。需要车辆运动和控制量时对照同帧 `carla.Vehicle` 与已有 `vehicle_status.csv`。ROS 2 六类报告若另行接入，分别验证消息类型、时间及字段。[车辆状态](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#vehicle-status-sensor) |
-| `sensor.other.rss` | 本机列出蓝图，随包 wheel 未导出 `RssSensor` 和 `RssResponse`。先用同版本客户端和服务端收到可解码的有效响应，再以空路、前方近距离慢车两段验证约束随风险改变，保存响应有效性、帧号和施加约束；本发行组合标为能力不可用。 |
+| [camera.normals](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#normals-camera) | 原始 BGRA，平路 RGB 按 2v/255−1 解。中心 9×9 模长中位 1±0.03，竖直中位 >0.95。 |
+| [camera.rgb_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | 存原图标定。同位 Kannala–Brandt ≥12 对 <3 px，中位 <3 px。Low 纹理色异常，复查三原色。 |
+| [camera.depth_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | 原始 RGB24，中心平面比射线中位误差 ≤0.15 m，另查两离轴角、深度定义、投影和掩码。 |
+| [camera.semantic_segmentation_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | 原始标签比同位实例，路、车内部各 ≥99% 正确。 |
+| [camera.instance_segmentation_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | 同类两车异码，静止三帧稳定，各 ≥99% 纯度。验 G 低 B 高。 |
+| [other.collision](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#collision-detector) | 隔离零事件，慢碰存双方 ID、帧及有限非零冲量 N·s。同帧双碰不得丢失。 |
+| [other.lane_invasion](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#lane-invasion-detector) | 车道内零事件，越线 ≥1，全部标线匹配 OpenDRIVE。 |
+| [other.obstacle](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#obstacle-detector) | 已知半径量程，目标正确，表面距差 ≤0.2 m。超距或空路零事件。 |
+| [other.autoware_gnss](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#autoware-gnss-sensor) | 同位 GNSS 无噪三帧，地图差 ≤1e-6°、≤0.10 m。ROS 2 MGRS 另验。 |
+| [other.vehicle_status](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#vehicle-status-sensor) | Python 仅帧、时间、位姿，验三帧。运动与控制查 `carla.Vehicle` 和 `vehicle_status.csv`。ROS 2 六报告另验。 |
+| `other.rss` | wheel 缺 `RssSensor` 与 `RssResponse`，不可用。须先解码有效响应，再比空路和近距慢车逐帧约束。 |
 
 ## 本地复跑
 
-先启动独立的 CARLA 1.0 渲染服务，按顺序使用该端口。最后一条命令也可脱离服务运行，输入换成实际录制目录；损坏时返回非零并指出文件或传感器、帧与原因。
+独占服务串行运行。末条改路径离线复验。损坏报非零并标明帧、文件或传感器、原因。
 
 ```sh
 .venv/bin/python -m unittest discover -s tests

@@ -1,835 +1,156 @@
-# CARLA Dataset Tools - Developer Guide
+# CARLA 1.0 developer guide
 
 [Chinese version](DEVELOPER_CN.md)
 
-This guide covers architecture, configuration details, API reference, and advanced usage for developers.
+After [setup](../README.md#install-once), set `CARLA_ROOT` and activate `.venv` at the repository root.
 
-See [capture architecture and examples](ARCHITECTURE.md) for the session, batch and verification APIs.
+[Code map](#code-map) · [Configuration](#configure-a-scene) · [Python API](#record-and-verify) · [Routes and V2X](#control-actors) · [Extensions and tests](#extend-and-test)
 
-## Table of Contents
+## Code map
 
-- [Architecture Overview](#architecture-overview)
-- [Configuration System](#configuration-system)
-- [API Reference](#api-reference)
-- [Advanced Usage](#advanced-usage)
-- [Extending the Toolkit](#extending-the-toolkit)
-- [Development Workflow](#development-workflow)
-
----
-
-## Architecture Overview
-
-Choose an entry point according to the state that your change affects.
-
-| Entry | Responsibility |
+| Task | Entry points |
 | --- | --- |
-| [config](../config/capture.py) | `ConfigManager.load_request` resolves a YAML file and preserves its bytes. `RecorderOptions` holds process settings. |
-| [recorder](../recorder/session.py) | `DataRecorder.record` owns the world clock and resources. `IndexManager` commits complete frame groups. |
-| [batch](../batch/) | `run_batch` coordinates recorder processes. `batch_status` reads progress. |
-| [core](../core/) | `discover_recordings` selects published takes. `RecordingReader` aligns frames. `verify_recording` and `verify_batch` check archived data offline. |
-| [tools](../tools/) and [label_tools](../label_tools/) | Configuration commands, quality checks, previews and labels. Offline consumers can read trusted archives without CARLA bindings. |
+| Inputs | [ConfigManager](../config/config_manager.py) preserves YAML bytes. [RecorderOptions](../config/capture.py) separates process settings from the scene. |
+| Recording | [DataRecorder](../recorder/session.py) controls the clock and cleanup. `ActorTree` manages sensors. `IndexManager` commits complete frame groups. |
+| Batches | [run_batch and batch_status](ARCHITECTURE.md#submit-and-resume-batches-directly) submit, resume and inspect jobs. `discover_recordings` selects published attempts. |
+| Offline | [RecordingReader](RECORDING_READER.md) aligns trusted archives by frame. `verify_recording` and `verify_batch` run without CARLA bindings. |
 
-See the [data flow and extension guide](ARCHITECTURE.md) and [recording regressions](ARCHITECTURE_REGRESSION.md).
+## Configure a scene
 
----
-
-## Configuration System
-
-### YAML Structure
-
-Configuration files use YAML format with the following sections:
+Save as `config/profiles/demo.yaml` for one second at 20 Hz. Reuse `&rgb` with distinct names and mounts.
 
 ```yaml
-# Recording settings
-recording:
-  frame_total: 12000        # Total frames to record
-  frame_step: 1             # Save every simulation tick by default
-  map: Town02_Opt               # CARLA map name
-  weather: ClearNoon        # Weather preset (optional)
-
-# Spectator camera position
-spectator:
-  x: 100.0
-  y: -150.0
-  z: 150.0
-  pitch: 60.0
-  yaw: -90.0
-  roll: 0.0
-
-# World physics settings
+# Save ceil(frame_total / frame_step) groups, starting at tick 0.
+recording: {map: Town02_Opt, weather: ClearNoon, frame_total: 20, frame_step: 1}
 world_settings:
   synchronous_mode: true
-  fixed_delta_seconds: 0.1
+  fixed_delta_seconds: 0.05
+  # With substepping, fixed_delta_seconds <= max_substep_delta_time * max_substeps.
   substepping: true
   max_substep_delta_time: 0.01
-  max_substeps: 16
-
-# Optional. Omit to keep map timings. Add record_states: true to save sampled states.
-traffic_lights:
-  red_time: 2.0
-  green_time: 2.0
-  yellow_time: 0.01
-
-# Sensor templates (YAML anchors for reuse)
+  max_substeps: 10
 sensor_templates:
-  rgb_camera: &rgb_camera
+  rgb: &rgb
     type: sensor.camera.rgb
     image_size_x: 800
     image_size_y: 600
-    fov: 90.0
-
-# Vehicle and sensor actors
+    fov: 90
 actors:
   - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
+    name: ego
+    spawn_point: 1
     sensors:
-      - <<: *rgb_camera        # Reuse template
-        name: front_camera
-        spawn_point:
-          x: 2.0
-          y: 0.0
-          z: 2.0
-          roll: 0.0
-          pitch: 0.0
-          yaw: 0.0
-
-# Background traffic
-other_vehicles:
-  count: 50
-  spawn_points: [44, 55, 64]
+      - <<: *rgb
+        name: front
+        spawn_point: {x: 2.0, y: 0.0, z: 1.5}
 ```
 
-### CARLA 1.0 maps
-
-The shipped profiles use `Town01_Opt`, `Town02_Opt` and `Town03_Opt`. Install AdditionalMaps 1.0. For a custom profile, set `recording.map` to a name returned by `client.get_available_maps()` on your server.
-
-### Weather Presets
-
-Control environmental conditions with weather presets:
-
-**Clear Weather:**
-- `ClearNoon`, `ClearSunset`, `ClearNight` - Clear sky conditions
-
-**Cloudy Weather:**
-- `CloudyNoon`, `CloudySunset`, `CloudyNight` - Overcast conditions
-
-**Wet Weather:**
-- `WetNoon`, `WetSunset`, `WetNight` - Wet roads, no rain
-- `WetCloudyNoon`, `WetCloudySunset`, `WetCloudyNight` - Wet and cloudy
-
-**Rainy Weather:**
-- `SoftRainNoon`, `SoftRainSunset`, `SoftRainNight` - Light rain
-- `MidRainyNoon`, `MidRainSunset`, `MidRainyNight` - Moderate rain
-- `HardRainNoon`, `HardRainSunset`, `HardRainNight` - Heavy rain
-
-**Extreme Weather:**
-- `DustStorm` - Desert dust storm conditions
-
-**Default:**
-- `Default` - CARLA's default weather
-
-### Supported Sensor Types (CARLA 1.0)
-
-- `sensor.camera.rt_lens` — calibrated Kannala–Brandt fisheye RGB in the `fisheye_hss` profile
-- `sensor.lidar.hss_lidar` — hybrid solid-state LiDAR with XYZ and intensity in PLY
-- `sensor.camera.rgb` - RGB Camera
-- `sensor.camera.depth` - Depth Camera
-- `sensor.camera.semantic_segmentation` - Semantic Segmentation Camera
-- `sensor.lidar.ray_cast` - LiDAR
-- `sensor.lidar.ray_cast_semantic` - Semantic LiDAR
-- `sensor.other.radar` - Radar
-
-### Route Configuration
-
-Vehicles can be configured to follow predefined routes using topology-aware path planning:
-
-#### Route Configuration in YAML
-
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      # Option 1: Load from file
-      from_file: my_route.yaml
-
-      # Option 2: Inline waypoints
-      mode: strict              # strict | disabled
-      loop: true                # Optional: for circular routes
-      waypoints:
-        - {x: 107.5, y: -133.2, z: 0.3}
-        - {x: 150.0, y: -130.5, z: 0.3}
-        - {x: 200.3, y: -128.8, z: 0.3}
-    sensors: [...]
-```
-
-#### Route File Format
-
-Route files (YAML) contain waypoint definitions:
-
-```yaml
-# routes/my_route.yaml
-mode: strict
-loop: false
-waypoints:
-  - {x: 107.5, y: -133.2, z: 0.3}
-  - {x: 150.0, y: -130.5, z: 0.3}
-  - {x: 200.3, y: -128.8, z: 0.3}
-  - {x: 250.8, y: -125.1, z: 0.3}
-```
-
-Corresponding pickle files (`.pkl`) are automatically generated for internal use.
-
-#### Route Following Modes
-
-- **`strict`**: Vehicle follows waypoints using GlobalRoutePlanner
-  - Waypoints are expanded into complete road-topology-aware paths
-  - Respects lanes, intersections, and road structure
-  - Example: 8 user waypoints → 450+ road waypoints
-
-- **`disabled`**: Route is ignored, uses default autopilot
-
-- **No route specified**: Default autopilot behavior (backward compatible)
-
-#### Creating Routes
-
-Use the interactive route editor:
-
-```bash
-python3 tools/editor_route.py --map Town02_Opt --name my_route
-```
-
-**Features:**
-- Visual waypoint selection on map
-- Real-time topology-aware path preview using GlobalRoutePlanner
-- Auto-detect loop routes (first and last waypoints within 5m)
-- Undo support (Ctrl+Z)
-- Saves both YAML (human-readable) and PKL (internal) formats
-
-**Controls:**
-- Left click: Add waypoint
-- Right click on circle: Delete waypoint
-- Ctrl+Z: Undo
-- Enter: Save and exit
-- Escape: Cancel
-
-#### Implementation Details
-
-**Path Planning Process:**
-
-1. **User Input**: Define 3-8 key waypoints in route editor or YAML
-2. **GlobalRoutePlanner**: Calculates complete road paths between waypoints
-   - Uses CARLA's road topology graph
-   - Respects lane markings, turn restrictions, intersections
-3. **Route Expansion**: Waypoints expanded to 100s of road waypoints
-4. **BasicAgent**: Navigates vehicle along the complete path
-   - Uses LocalPlanner for trajectory control
-   - PID controllers for steering, throttle, brake
-
-**Validation Rules:**
-- Minimum 2 waypoints required
-- Each waypoint must have x, y, z coordinates
-- Route files validated during configuration loading
-- Invalid route files trigger ConfigValidationError
-
-### Configuration Validation
-
-The ConfigManager validates:
-
-1. **File size**: Maximum 10MB (security)
-2. **YAML syntax**: Valid YAML structure
-3. **Required fields**: All mandatory fields present
-4. **Sensor types**: Match CARLA 1.0 API
-5. The recorder checks map availability against the connected server.
-6. **Weather**: Valid weather presets
-7. **Physics constraints**: `fixed_delta_seconds <= max_substep_delta_time * max_substeps`
-
-### YAML Advanced Features
-
-#### Anchors and Aliases
-
-Reuse configurations with YAML anchors:
-
-```yaml
-sensor_templates:
-  # Define template with anchor
-  base_camera: &base_camera
-    type: sensor.camera.rgb
-    image_size_x: 800
-    image_size_y: 600
-    fov: 90.0
-
-actors:
-  - type: vehicle.tesla.model3
-    sensors:
-      # Reuse template and override specific fields
-      - <<: *base_camera
-        name: front_camera
-        spawn_point: {x: 2.0, y: 0.0, z: 2.0}
-
-      - <<: *base_camera
-        name: rear_camera
-        spawn_point: {x: -2.0, y: 0.0, z: 2.0, yaw: 180.0}
-```
-
-#### Comments
-
-YAML supports inline and block comments:
-
-```yaml
-recording:
-  frame_total: 12000        # Total frames to record
-  frame_step: 3             # Save every 3rd frame
-```
-
----
-
-## API Reference
-
-### ConfigManager API
+Check all profiles offline and list their maps, weather presets and sensor IDs. Loading by path ignores `CARLA_MAP`. Only named profiles honor it.
 
 ```python
-from config.config_manager import ConfigManager, ConfigValidationError
+from config.config_manager import ConfigManager
 
-# Initialize
-config_manager = ConfigManager(config_root="/path/to/config")
-
-# Load profile
-config = config_manager.load_profile("kitti")
-
-# Load custom config file
-config = config_manager.load_config("/path/to/config.yaml")
-
-# List available profiles
-profiles = config_manager.list_profiles()
-
-# Validate configuration
-try:
-    config = config_manager.load_profile("my_profile")
-except ConfigValidationError as e:
-    print(f"Validation error: {e}")
+cm = ConfigManager()
+demo = cm.load_config("config/profiles/demo.yaml")
+maps = {
+    cm.load_config(cm.profiles_dir / f"{name}.yaml")["recording"]["map"]
+    for name in cm.list_profiles()
+}
+print(sorted(maps))
+print(sorted(cm.VALID_WEATHER_PRESETS))
+print(sorted(cm.VALID_SENSOR_TYPES))
 ```
 
-### Capture and sensor APIs
+- Limit YAML to 10 MiB. Catch `ConfigValidationError` for invalid syntax, fields, duplicate names or unsupported attributes. Check maps with `client.get_available_maps()` on the server.
+- Use synchronous ticks of at most 0.1 s. For slower periodic sensors, `sensor_tick / fixed_delta_seconds` must be an integer divisor of `frame_step`.
+- [default.yaml](../config/profiles/default.yaml) shows spectator poses and signal timings. Omit `traffic_lights` to keep map timings. Set `record_states: true` there to log signals.
+- [Traffic generation](TRAFFIC_POPULATION.md#routine-configuration) adds `other_vehicles.count` random vehicles to fixed spawn points.
 
-Use a recording session to manage the world. Override `before_tick(step)` and `on_sample(snapshot)` for custom scene logic.
+## Record and verify
+
+Reserve ports 3670–3673. This managed server records three fisheye and HSS frames on a ray-tracing GPU. Change `source` to the demo path for RGB only.
 
 ```python
 from pathlib import Path
-from config.config_manager import ConfigManager
 from config.capture import RecorderOptions
-from recorder.session import DataRecorder
+from config.config_manager import ConfigManager
 from core.verification import verify_recording
+from recorder.session import DataRecorder
 
 source = Path("config/profiles/fisheye_hss.yaml")
 request = ConfigManager().load_request(source)
-session = DataRecorder(RecorderOptions(port=3670, launch_server="capture"))
-directory = session.record(request)
-print(verify_recording(directory, source))
+options = RecorderOptions(port=3670, launch_server="capture")
+directory = DataRecorder(options).record(request)
+report = verify_recording(directory, source)
+if not report["passed"]:
+    raise RuntimeError(report["error"])
+print(directory, report["verified_frame_groups"])
 ```
 
-### Transform Utilities
+Keep the request immutable. When given a source file, verification checks its exact bytes, including comments. `capture.resolved.yaml` freezes external routes.
+
+In a [session subclass](ARCHITECTURE.md#single-captures-and-scene-control), call parent setup first. `before_tick(step)` follows controls. `on_sample(snapshot)` runs between sensor writes and index commit. Never tick inside either hook.
+
+## Control actors
+
+Actor names are optional but must be unique. Choose a spawn index or a right-handed pose in meters and degrees. For custom weather and pose changes on a dedicated world, use the [coordinate conversions](../recorder/carla_transform.py).
 
 ```python
-from core.geometry import Transform, Location, Rotation
+import carla
+from core.geometry import Transform
 from recorder.carla_transform import transform_to_carla_transform
 
-# Create transform
-transform = Transform(
-    Location(x=10.0, y=5.0, z=2.0),
-    Rotation(pitch=0.0, yaw=90.0, roll=0.0)
-)
-
-# Convert to CARLA transform
-carla_transform = transform_to_carla_transform(transform)
-
-# Apply to actor
-actor.set_transform(carla_transform)
+def configure_scene(world, actor, pose: Transform):
+    world.set_weather(carla.WeatherParameters(cloudiness=80.0))
+    actor.set_transform(transform_to_carla_transform(pose))
+    return world.get_map().get_spawn_points()
 ```
 
----
+**Routes.** Use the [editor](USER_GUIDE.md#route-editor) or supply at least two native CARLA `x, y, z` points. Choose one source per vehicle.
 
-## Advanced Usage
-
-### Custom Spawn Points
-
-Find spawn points in a map:
-
-```python
-import carla
-
-client = carla.Client('localhost', 2000)
-world = client.get_world()
-spawn_points = world.get_map().get_spawn_points()
-
-for i, point in enumerate(spawn_points):
-    print(f"Spawn point {i}: {point.location}")
-```
-
-### Infrastructure (V2X) Recording
-
-Infrastructure actors represent static roadside units (RSUs) for V2X (Vehicle-to-Everything) communication scenarios. Infrastructure actors are virtual (not spawned as CARLA actors) but can have sensors attached.
-
-#### Basic Infrastructure Configuration
+- [Route file](../routes/Town02_example_route.yaml) under `routes/`, up to 1 MiB. In strict mode the map must match.
 
 ```yaml
-actors:
-  - type: infrastructure
-    name: rsu_intersection_1
-    spawn_point:
-      x: 41
-      y: -240
-      z: 15.0
-    sensors:
-      - type: sensor.camera.rgb
-        name: infra_camera
-        spawn_point: {x: 0.0, y: 0.0, z: 0.0}
+route: {from_file: Town02_example_route.yaml, mode: strict, speed_kmh: 20}
 ```
 
-#### V2X Sensor Support
+- [Inline waypoints](../config/profiles/route_example.yaml) in `route.waypoints`, optionally with `loop: true`. In `strict` mode, `GlobalRoutePlanner` expands the path for `BasicAgent` to follow.
 
-Infrastructure supports V2X Custom sensors for broadcasting and receiving messages.
+With `parked: true`, omit `route`. Otherwise, omitting the route or setting `mode: disabled` enables [Traffic Manager](../recorder/simulation.py) autopilot. It controls synchronization, distance, speed and seed. Its port defaults to RPC + 3 for managed servers or 8000 for external serial capture.
 
-```yaml
-actors:
-  - type: infrastructure
-    name: rsu_highway_1
-    spawn_point:
-      x: 100.0
-      y: -200.0
-      z: 10.0
-    sensors:
-      - type: sensor.other.v2x_custom
-        name: v2x_broadcast
-        spawn_point: {x: 0.0, y: 0.0, z: 5.0}
-        transmit_power: 30.0
-        receiver_sensitivity: -99.0
-        frequency_ghz: 5.9
-        filter_distance: 500
-        path_loss_model: geometric
-        scenario: urban
+**V2X.** Automatic CAM messages require vehicle dynamics. Vehicles and virtual roadside units can exchange custom broadcasts in range. [Radio settings](../config/profiles/v2x_test.yaml) · [UTF-8 transmission](../recorder/v2x_sensor.py)
+
+```text
+sensor.other.v2x          CAM, vehicles only
+sensor.other.v2x_custom   CustomV2XSensor.send_text, vehicles and infrastructure
 ```
 
-**Important Limitations:**
-- Infrastructure does **NOT** support `sensor.other.v2x` (V2X CAM) sensors
-- V2X CAM requires vehicle dynamics (speed, acceleration) which Infrastructure cannot provide
-- Only `sensor.other.v2x_custom` is supported for Infrastructure
-- Infrastructure can receive broadcasts from in-range vehicles.
+Automatic custom packets use `VEHICLE` or `RSU`, the actor name and CARLA world coordinates in meters.
 
-#### V2X Sensor Types
-
-**1. V2X CAM (`sensor.other.v2x`)**
-- ETSI standard Cooperative Awareness Message sensor
-- Automatically generates messages based on vehicle dynamics
-- Requires: speed, acceleration, yaw rate (vehicles only)
-- Use case: Standard V2V communication following ETSI protocols
-
-**2. V2X Custom (`sensor.other.v2x_custom`)**
-- Custom message sensor for arbitrary string messages
-- Manual message sending via `send()` API
-- Supports both vehicles and infrastructure
-- Use case: Custom V2X protocols, infrastructure broadcasting
-
-#### V2X Communication Scenarios
-
-**V2V (Vehicle-to-Vehicle):**
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: vehicle_01
-    spawn_point: 60
-    sensors:
-      - type: sensor.other.v2x_custom
-        name: v2x_custom
-        spawn_point: {x: 0.0, y: 0.0, z: 2.0}
-  
-  - type: vehicle.audi.a2
-    name: vehicle_02
-    spawn_point: 76
-    sensors:
-      - type: sensor.other.v2x_custom
-        name: v2x_custom
-        spawn_point: {x: 0.0, y: 0.0, z: 2.0}
-```
-
-**V2I/I2V (Vehicle-Infrastructure):**
-```yaml
-actors:
-  - type: infrastructure
-    name: rsu_intersection
-    spawn_point: {x: 100.0, y: -200.0, z: 10.0}
-    sensors:
-      - type: sensor.other.v2x_custom
-        name: v2x_broadcast
-        spawn_point: {x: 0.0, y: 0.0, z: 5.0}
-  
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    sensors:
-      - type: sensor.other.v2x_custom
-        name: v2x_receiver
-        spawn_point: {x: 0.0, y: 0.0, z: 2.0}
-```
-
-#### V2X Message Format
-
-Infrastructure generates JSON messages automatically:
 ```json
-{
-  "type": "RSU",
-  "name": "rsu_intersection_1",
-  "location": {
-    "x": 100.0,
-    "y": -200.0,
-    "z": 10.0
-  }
-}
+{"type":"RSU","name":"infrastructure_rsu","location":{"x":90,"y":180,"z":5}}
 ```
 
-Vehicles generate similar messages with vehicle position:
-```json
-{
-  "type": "VEHICLE",
-  "name": "vehicle_01",
-  "location": {
-    "x": 92.0,
-    "y": 188.0,
-    "z": 0.3
-  }
-}
-```
-
-#### BEV Map Capture Tool
-
-Generate bird's-eye view (BEV) maps of entire CARLA maps:
+**Bird's-eye maps.** On a dedicated running server, load Town02 and stitch RGB, depth, normalized depth and semantic PNGs with `metadata.json`. Height is in meters, FOV in degrees and tile size in pixels.
 
 ```bash
-# Capture BEV map with default settings
-python3 tools/capture_map_bev.py --map Town02_Opt --output ./bev_output
-
-# Custom parameters
-python3 tools/capture_map_bev.py \
-  --map Town01_Opt \
-  --output ./bev_output \
-  --height 150 \
-  --fov 60 \
-  --overlap 0.15 \
-  --resolution 2000
+python tools/capture_map_bev.py --map Town02_Opt --output bev_output \
+  --height 120 --fov 60 --overlap 0.15 --resolution 2000
 ```
 
-**Parameters:**
-- `--map`: CARLA map name (Town01_Opt, Town02_Opt, etc.)
-- `--output`: Output directory path
-- `--height`: Camera height in meters (default: 120)
-- `--fov`: Field of view in degrees (default: 60, lower = less distortion)
-- `--overlap`: Overlap ratio between camera tiles (default: 0.15)
-- `--resolution`: Camera resolution in pixels (default: 2000)
+## Extend and test
 
-**Output:**
-- `{map_name}_rgb.png`: RGB BEV image
-- `{map_name}_depth.png`: Depth BEV image
-- `{map_name}_depth_normalized.png`: Normalized depth grayscale
-- `{map_name}_semantic.png`: Semantic segmentation BEV image
-- `metadata.json`: Capture parameters and grid information
+1. [Add a sensor](ARCHITECTURE.md#add-a-sensor). Update the [attributes](../config/sensor_attributes_1_0.json) and [layout](../config/sensor_catalog.py). Implement `Sensor.save_to_disk_impl` or use `TableSensor` for CSV. Register in [SENSOR_WRITERS](../recorder/actor_factory.py) and add an [offline decoder](../core/verification/).
+2. For new exports, reuse [frame alignment](../label_tools/recordings.py) as in [KITTI](../label_tools/kitti_objects_label.py) or [YOLO](../label_tools/yolo_label.py). Test outputs and update both user guides.
 
-### Multi-Vehicle Synchronized Recording
-
-Configure multiple vehicles with different sensor setups:
-
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    sensors: [...]
-
-  - type: vehicle.audi.a2
-    name: following_vehicle
-    spawn_point: 76
-    sensors: [...]
-```
-
-All vehicles are synchronized using CARLA's synchronous mode.
-
-### Route-Based Data Collection
-
-Configure vehicles to follow specific paths for reproducible data collection:
-
-#### Creating a Custom Route
+Follow PEP 8. Test your feature branch before opening a pull request. Exclude recordings.
 
 ```bash
-# Start CARLA server
-cd $CARLA_ROOT && ./CarlaUnreal.sh
-
-# Create route using interactive editor
-python3 tools/editor_route.py --map Town02_Opt --name highway_loop
-
-# Click waypoints on the map following your desired path
-# Press Enter to save
+python -m unittest tests.test_architecture
+python -m unittest discover -s tests
+git diff --check
 ```
 
-#### Using Route in Configuration
+Check spawns with `python tools/debug_info.py --port 2000`. Run `data_recorder.py` with `--verbose` to compare tick and write times. Match callback frames and timestamps against indexes. Repeat relevant [sensor](SENSOR_ACCEPTANCE.md) and [capture](ARCHITECTURE_REGRESSION.md) regressions.
 
-**Method 1: Load from file**
-
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      from_file: highway_loop.yaml
-    sensors:
-      - type: sensor.camera.rgb
-        name: front_camera
-        spawn_point: {x: 2.0, y: 0.0, z: 2.0}
-      - type: sensor.lidar.ray_cast
-        name: lidar
-        spawn_point: {x: 0.0, y: 0.0, z: 2.5}
-```
-
-**Method 2: Inline waypoints**
-
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      mode: strict
-      loop: true
-      waypoints:
-        - {x: 107.5, y: -133.2, z: 0.3}
-        - {x: 150.0, y: -130.5, z: 0.3}
-        - {x: 200.3, y: -128.8, z: 0.3}
-        - {x: 180.5, y: -170.8, z: 0.3}
-    sensors: [...]
-```
-
-#### Route Following Behavior
-
-When route is configured with `mode: strict`:
-
-1. **At Startup**: GlobalRoutePlanner calculates complete road path
-   - Input: User's 8 waypoints
-   - Output: 450+ road waypoints following topology
-   - Console: `Vehicle 'ego_vehicle' configured with route: 8 waypoints expanded to 453 road waypoints (LOOP)`
-
-2. **During Recording**: BasicAgent follows the path
-   - Maintains lane discipline
-   - Respects traffic lights (optional)
-   - Handles intersections properly
-   - Loops back to start if `loop: true`
-
-3. **Data Collection**: Vehicle follows same path every recording
-   - Reproducible dataset collection
-   - Consistent lighting/weather conditions
-   - Same viewpoints for multi-session comparison
-
-#### Example: Loop Route for Continuous Recording
-
-```yaml
-# config/profiles/continuous_loop.yaml
-recording:
-  frame_total: 50000        # Long recording
-  frame_step: 1
-  map: Town02_Opt
-  weather: ClearNoon
-
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      from_file: continuous_loop.yaml
-    sensors:
-      - type: sensor.camera.rgb
-        name: front_camera
-        spawn_point: {x: 2.0, y: 0.0, z: 2.0}
-        image_size_x: 1920
-        image_size_y: 1080
-```
-
-Run with:
-```bash
-python3 data_recorder.py --config config/profiles/continuous_loop.yaml
-```
-
-Vehicle will loop continuously collecting data until `frame_total` is reached.
-
-### Custom Weather Conditions
-
-Apply custom weather parameters programmatically:
-
-```python
-import carla
-
-world = client.get_world()
-weather = carla.WeatherParameters(
-    cloudiness=80.0,
-    precipitation=30.0,
-    sun_altitude_angle=70.0
-)
-world.set_weather(weather)
-```
-
-### Traffic Manager Configuration
-
-[configure_traffic_manager](../recorder/simulation.py) checks the port, configures synchronization, following distance, speed and seed, then restores asynchronous operation on exit. Managed servers use RPC + 3. An external serial server defaults to 8000.
-
----
-
-## Extending the Toolkit
-
-### Adding New Sensor Types
-
-Add the attributes of the CARLA 1.0 blueprint to `config/sensor_attributes_1_0.json`. Define exceptional file layouts in `config/sensor_catalog.py`. Implement `Sensor.save_to_disk_impl` or extend `TableSensor` for shared CSV recordings. Register the class in `recorder.actor_factory.SENSOR_WRITERS`. Add a decoder to `core/verification/`, run `.venv/bin/python -m unittest tests.test_architecture`, and validate controlled recordings. See [the extension guide](ARCHITECTURE.md).
-
-### Adding New Dataset Formats
-
-1. **Create labeling script** in `label_tools/`:
-
-```python
-# label_tools/my_format_label.py
-
-def convert_to_my_format(raw_data_path, output_path):
-    # Load raw data
-    # Transform to dataset format
-    # Write output files
-    pass
-```
-
-2. **Follow existing patterns** from `kitti_objects_label.py` or `yolo_label.py`
-
-3. **Add documentation** to USER_GUIDE.md
-
-### Custom Configuration Profiles
-
-Create specialized profiles for specific scenarios:
-
-```yaml
-# config/profiles/urban_night.yaml
-recording:
-  map: Town03_Opt
-  weather: ClearNight
-  frame_total: 5000
-
-# High-sensitivity night camera
-sensor_templates:
-  night_camera: &night_camera
-    type: sensor.camera.rgb
-    image_size_x: 1920
-    image_size_y: 1080
-    fov: 90.0
-    exposure_mode: manual
-    exposure_compensation: 0.5
-```
-
----
-
-## Development Workflow
-
-### Setting Up Development Environment
-
-```bash
-# Clone repository
-git clone --branch migration/carla-1.0 https://github.com/KevinLADLee/carla_dataset_tools.git
-cd carla_dataset_tools
-
-# Create virtual environment
-python3 -m venv venv
-source venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Install development tools
-pip install pytest black flake8
-```
-
-### Running Tests
-
-```bash
-# Validate all profiles
-python3 tools/config_validate.py --all
-
-# Test configuration loading
-python3 -c "from config.config_manager import ConfigManager; \
-             cm = ConfigManager('config'); \
-             config = cm.load_profile('default'); \
-             print('Success!')"
-```
-
-### Code Style
-
-Follow PEP 8 guidelines:
-
-```bash
-# Format code
-black data_recorder.py
-
-# Check style
-flake8 recorder/ --max-line-length=100
-```
-
-### Git Workflow
-
-```bash
-# Create feature branch
-git checkout -b feature/my-new-feature
-
-# Make changes and commit
-git add .
-git commit -m "Add: My new feature"
-
-# Push to remote
-git push origin feature/my-new-feature
-```
-
-### Debugging Tips
-
-1. **Enable CARLA logging:**
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)
-```
-
-2. **Check sensor callbacks:**
-```python
-def _on_data(self, data):
-    print(f"Received data: {data.frame} at {data.timestamp}")
-    # Process data
-```
-
-3. **Verify spawn points:**
-```bash
-python3 tools/debug_info.py --map Town02_Opt
-```
-
-4. **Monitor performance:**
-```python
-import time
-start = time.time()
-# ... operation ...
-print(f"Operation took {time.time() - start:.3f}s")
-```
-
----
-
-## Contributing
-
-Contributions are welcome! Areas for contribution:
-
-- Additional dataset format support (nuScenes, Waymo, etc.)
-- Enhanced documentation and examples
-- Bug fixes and performance improvements
-- New sensor types or features
-
-Please submit pull requests to the main repository.
-
----
-
-[← Back to README](../README.md) | [User Guide ←](USER_GUIDE.md)
+[README](../README.md) · [User guide](USER_GUIDE.md) · [Development workflow](../AGENTS.md)

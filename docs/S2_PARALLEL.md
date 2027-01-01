@@ -1,20 +1,10 @@
-# S2 parallel capture on multiple instances on one host
+# S2 · Parallel capture on one host
 
 [Chinese version](S2_PARALLEL_CN.md)
 
-## Acceptance criteria defined before implementation
-
-The 2026-12-18 comparison used the CARLA 1.0 release and the same GPU on one host. The single-instance run finished before the two-server run started, so the experiments never used the GPU at the same time. Both used the previous S2 batch of 100 original requests. We checked each SHA-256 in submission order. Each combination of Town01_Opt or Town02_Opt and ClearNoon or HardRainNight had 25 jobs. Each job used 20 Hz, 10 world steps, a single vehicle, front RGB and 16-channel rotating LiDAR. The 100 jobs had 96 distinct hashes.
-
-1. **Isolation and concurrency.** Run two independent server processes in separate user directories with distinct RPC, streaming, auxiliary and Traffic Manager ports. One recorder per instance drives the clock. Require concurrent recording on different instances and zero overlapping attempts on the same instance. Bind each attempt to a unique combination of job, attempt number, instance and output directory. Reject conflicting ports and a second scheduler.
-2. **Live failure and recovery.** During parallel capture, terminate one CARLA server owned by the test to cause an actual failure in an active job. Keep the healthy instance running. Restore the failed server, then forcibly stop and restart the scheduler before the batch finishes. Preserve incomplete records, errors and exit information. Only failed jobs may retry, within budget. Recover finished and active attempts. The batch directory alone must suffice to recover assignments and server settings.
-3. **Frame verification.** For each job, compare the original YAML, frozen plan, state, actual directory, instance ports, map, weather, seed and publication manifest. Use independent server world and sensor provenance evidence to detect cross-instance mix-ups. Verify frame IDs, timestamps, vehicle and world poses, images and point clouds for every accepted frame. Different worlds may share frame IDs. Swapping samples between instances must fail verification.
-4. **Completeness and deduplication.** Each run must yield exactly 100 accepted jobs, 1,000 published groups and 2,000 decodable observations. Require zero mixed frames, missed captures, duplicate publications or recaptures of completed jobs after restart. Expect only one additional failed attempt with two instances. Exclude its directory from publication. Repeating a completed batch must add zero attempts and zero recording directories.
-5. **Comparable capacity measurements.** Use identical rendering and sampling settings in both runs. Measure wall time from server readiness to publication, including scheduling overhead, failure and recovery. Report throughput during fault-free operation separately. Sample total memory for the servers, scheduler and recorders and GPU memory across the whole card at equal intervals. Report peaks, sampling methodology and observed speedup without assuming linear scaling. If the hardware cannot sustain parallel capture, record the bottleneck and revised settings.
-
 ## Usage
 
-Batches follow the [S2 per-job snapshot and publication rules](S2_BATCH.md). Start two dedicated CARLA 1.0 servers on the Linux host with separate user directories and Epic offscreen rendering as described in [AGENTS.md](../AGENTS.md). Add `-carla-rpc-port=3670` to one launch command and `-carla-rpc-port=3680` to the other. Ensure no other client advances either world. In parallel mode each Traffic Manager (TM) uses the instance's RPC port plus three. Single-instance mode with an external server still defaults to TM port 8000.
+Follow [S2 publication rules](S2_BATCH.md). For persistent servers, start two [Epic offscreen instances](../AGENTS.md) on one Linux host with separate user directories. Add `-carla-rpc-port=3670` and `-carla-rpc-port=3680` respectively. Each world needs a single clock owner.
 
 ```sh
 .venv/bin/python tools/capture_batch.py raw_data/pool01 first.yaml second.yaml third.yaml \
@@ -24,21 +14,19 @@ Batches follow the [S2 per-job snapshot and publication rules](S2_BATCH.md). Sta
 .venv/bin/python tools/verify_recording.py raw_data/pool01 --batch
 ```
 
-- `--ports` requires at least two separate RPC ports on one host. Reserve four consecutive ports per instance, here 3670–3673 and 3680–3683. The scheduler rejects overlapping ranges, instances in use by another scheduler and changes in instance identity or order on resume. Locks coordinate batch processes running under the same user on the same host.
-- With `--launch-server`, each attempt starts and stops a dedicated server. This suits short queues or cases requiring complete isolation per attempt. Omit it to reuse running servers. The capacity test below reuses two persistent processes. A separate test script injects failures and restarts servers. The production scheduler never stops or restarts external servers.
-- One scheduler claims jobs, updates state and verifies results. Each instance drives one world. Job IDs and publication order follow the original YAML list even when jobs finish out of order. By default an idle instance receives the next job immediately. Use `--start-interval` to set a minimum dispatch interval and stagger GPU memory peaks during map loads. Free-space checks include estimated storage for all active jobs plus the new one.
-- The scheduler temporarily skips unreachable external instances. If none are available and no recording is active, the batch pauses without consuming pending jobs' attempts. After a retryable error such as an RPC timeout, the scheduler briefly stops dispatching to that instance and prefers another available one. After an external server failure, wait for the old recorder to exit before restoring the server on its original port. Resume the queue if it has paused.
-- Use the third command once the original scheduler has exited. Active child processes inherit the locks. Wait for their completion before verification and dispatch. Both the frozen plan and initialization journal contain the parallel instance settings. Recovery stops if a completed job fails revalidation. Failed attempt directories remain available for diagnosis. Only after all jobs pass does the scheduler publish `batch_acceptance.json` in original order.
+- `--ports` requires at least two RPC endpoints. Reserve four ports each for RPC, streaming, secondary traffic and Traffic Manager (RPC + 3, versus 8000 for external serial runs). Here use 3670–3673 and 3680–3683. Same-user batch locks reject conflicts on this host. Resume requires the original pool and order.
+- `--launch-server` starts and stops a dedicated server per attempt. Otherwise you manage external servers. The scheduler dispatches to idle instances, one attempt each. `--start-interval` staggers map loads in seconds. Disk checks include all active jobs plus the next.
+- Skip unreachable servers. After transient errors, favor healthy instances during cooldown. With no reachable servers or active attempts, pause without spending pending retries. Wait for old recorders to exit before restarting on the same port.
+- Run command 3 after scheduler exit. Surviving recorders hold locks. Resume restores settings from the plan or initialization journal, waits for locks and rechecks finished takes. Stop on invalid completed data. Preserve failed attempts separately. Only full success publishes `batch_acceptance.json` in input order.
 
 ## Detect mixed frames
 
-At dispatch, the scheduler combines the batch plan hash, job ID and attempt number into an attempt token. It explicitly passes the host, RPC port, TM port and token to the recorder. Before capture, the recorder reads the world ID, map, actual weather parameters and TM port. At each tick it checks the snapshot's world ID and frame ID. Different instances can share a frame ID, so this alone cannot establish duplication.
+1. Bind plan hash, job ID and attempt number to the output directory, host and RPC/TM ports. Check actual map, weather, world ID and TM port before capture. Check snapshot world and frame each tick. Independent worlds may share frame numbers.
+2. After writes, `frame_sources.csv` records instance, time and SHA-256 for each sensor file and world snapshot. Checkpoint it with the indexes. Recompute hashes and verify calibration, poses, timestamps and decoded payloads. Digests detect only changes after writing. Check aggregate GNSS and IMU row by row. Older serial archives need no source table.
 
-After sensor writes finish, parallel capture creates `frame_sources.csv`. For each frame it records the instance details above, timestamp and SHA-256 hashes of individual sensor files and the world snapshot. The provenance table and indices share a checkpoint. Verification recomputes hashes from actual files, then checks calibration, clocks, poses and decoded observations. The table can detect content changes only after the data was saved. Aggregated GNSS and IMU streams still undergo row-by-row validation. Legacy single-instance recordings need no additional provenance table.
+## Repeat the comparison
 
-## Repeat and compare the live captures
-
-Run the following commands from the repository root. Use an existing 100-job single-server batch as the frozen input. Choose a new output directory for each run and wait for one run to exit before starting the next. The dedicated test script takes control of the specified ports. In `parallel` mode it terminates only the server process groups and scheduler that it started.
+From the repository root, reuse the 100 frozen S2 requests and a fresh output path. Run modes sequentially on one GPU. Only the parallel test kills its own server group and scheduler.
 
 ```sh
 source_batch=raw_data/audits/s2_20261216/full/batch
@@ -50,55 +38,56 @@ done
 .venv/bin/python tests/compare_parallel_batch.py "$out/single" "$out/parallel"
 ```
 
-> Commit `5a1e505` predates the history squash. Exact reproduction requires a repository that still contains this commit. For a new comparison using current code, skip the archive step and omit `--code-root`.
+The example compares current code. For the historical serial baseline, first define `out` and extract the pre-squash commit if available locally. Only the `single` capture command needs `--code-root "$out/baseline"`.
 
-Single-instance mode defaults to the current workspace code. To reproduce this comparison, first run `mkdir -p "$out/baseline"` and `git archive 5a1e505 | tar -xf - -C "$out/baseline"`. Append `--code-root "$out/baseline"` only to the `single` capture command. For each full experiment, measure from server readiness until successful scheduler verification and publication. Exclude replay of the completed batch and additional offline acceptance checks. Also measure the fault-free window from the first dispatch until the 40th job passes.
+```sh
+mkdir -p "$out/baseline"
+git archive 5a1e505 | tar -xf - -C "$out/baseline"
+```
 
-Sample once per second. RSS sums resident memory across the servers, scheduler and recorder processes at each sample. PSS apportions shared pages proportionally. The monitor keeps tracking active recorders after scheduler exit. Process totals exclude the acceptance script itself. GPU memory comes from `nvidia-smi` for the entire card, including desktop workloads. The sampling interval affects the observed peaks.
+## Live comparison · 2026-12-18
 
-## Live failure timeline on 2026-12-18
+CARLA 1.0 with identical Epic visibility fixes. Cross Town01_Opt and Town02_Opt with ClearNoon and HardRainNight, 25 jobs each (96 unique hashes). Verify ordered YAML hashes, plan, state, actual directories, ports, seeds, scene and publication. One ego, front RGB and rotating 16-channel LiDAR, 10 ticks at 20 Hz per job.
 
-The RTX 4090 had 24,564 MiB of GPU memory. The single-server control used a working copy of the preceding commit `5a1e505`. The original requests came from `raw_data/audits/s2_20261216/full/batch`. Both experiments used the same visibility corrections and Epic offscreen rendering. This single-server control had no injected failure. Parallel mode used a minimum launch interval of 4 seconds to stagger map loads and reloads. Outputs for both runs remain local under `raw_data/audits/s2_parallel_20261218/`.
+| Parallel fault test | Observed recovery |
+| --- | --- |
+| [Probe](#evidence-1) | Four jobs per server, 80 groups and 160 observations passed. Swapping another instance's image or cloud in a copy failed at 49,125 with filenames and indexes intact. |
+| [Server loss](#evidence-2) | After 40 passes, killed 3670 as job 41 connected to TM in Town01_Opt. Timeout at 120 s, exit 1, zero commits. Ready again after 131.91 s. Port 3680 completed jobs 42–53 and retried 41 successfully. |
+| [Scheduler SIGKILL](#evidence-3) | After 60 passes, [resumed](#evidence-4) with only the directory and `--wait-lock 180`. Jobs 61–62 kept PIDs 2563507 and 2563634, 10 verified frames each, `recovered=true` and `null` exit codes. |
 
-1. **Preliminary run.** We selected the first two identical requests in each combination. Each server completed four jobs. All 80 groups and 160 observations passed. In separate temporary copies, we substituted different image and point cloud bytes from the other instance while retaining the original filenames and indices. The verifier identified frame 49,125 in both cases. [Preliminary report](#evidence-1)
-2. **Server failure.** After the first 40 jobs passed and job 41 loaded Town01_Opt, we terminated the managed server process group on port 3670. The recorder was obtaining the Traffic Manager. It timed out after 120 seconds and exited with code 1 without committing any frames. The original attempt remained separate. The script waited for the old recorder to exit before restarting the server on the original port. The replacement was ready 131.91 seconds after failure injection. The healthy server on port 3680 completed jobs 42–53 during the outage, then handled and passed the second attempt at job 41. [Failure record](#evidence-2)
-3. **Scheduler interruption.** At 60 completed jobs, jobs 61 and 62 were both recording. We sent SIGKILL to the scheduler. Both servers and active recorders continued running. Restart used only the batch directory and `--wait-lock 180`. The original recorders had PIDs 2563507 and 2563634. Each saved 10 frames and passed frame-by-frame verification. Both attempts received `recovered=true`. Exit codes that the previous scheduler could not collect remained `null`. [State at interruption](#evidence-3) · [Resume command](#evidence-4)
+[Serial](#evidence-5) and [parallel](#evidence-6) each passed 100 jobs. Parallel made 101 attempts, retrying only job 41. Ports 3670 and 3680 [published](#evidence-8) 44 and 56 jobs. Successful attempts overlapped for 463.12 s across ports and never on the same port. Restart retained 63 directory inodes and 61 finished manifest hashes. Replay created no extra attempts or recordings.
 
-## Full batch results
+[Verification](#evidence-9) matched 1,000 timestamped groups to world snapshots, RGB and clouds (2,000 observations) with no mixing, omissions or duplicates. Replacing the image or cloud at frame 50,008 from 3670 with data from 3680 failed both digest checks. Preview, labels and sensor checks saw only accepted jobs.
 
-Both instances together passed all 100 jobs. Port 3670 contributed 44 published jobs and port 3680 contributed 56. Of 101 attempts, only job 41 needed a retry. Successful jobs across the two ports overlapped by a total of 463.12 seconds. There were zero overlaps on the same port. Scheduler restart preserved the inodes of all 63 existing recording directories. Manifest hashes remained unchanged for the 61 finished attempts. Replaying the completed batch added zero attempts and zero recording directories.
+### Capacity on one RTX 4090
 
-Each of the four map and weather combinations accounted for 25 jobs. Checks covered 1,000 timestamped ticks, 1,000 world snapshots, 1,000 RGB images, 1,000 point clouds and corresponding per-frame provenance hashes. No mixed frames, missed jobs or duplicate publications were found. In separate copies of frame 50,008 from port 3670, we substituted an actual image and an actual point cloud from another job on port 3680. Both checks reported a file hash mismatch at that frame. Preview, label input and sensor format checks each found only the 100 accepted results.
+[Measure](#evidence-7) from submission with servers ready to publication, including faults and recovery. Exclude final replay and extra offline checks. Sample every second across servers, scheduler and surviving recorders, excluding test scripts. RSS sums resident memory, PSS apportions shared pages. Whole-card `nvidia-smi` readings include desktop use.
 
-| Measurements on the same RTX 4090 | One instance | Two instances |
+| Metric | One server | Two servers |
 | --- | ---: | ---: |
-| First-attempt passes / final passes | 100 / 100 | 99 / 100 |
-| Submission to publication | 1,051.76 s | 625.61 s |
-| Full batch jobs per wall-clock hour | 342.28 | 575.44 |
-| Full batch groups per wall-clock hour | 3,422.83 | 5,754.38 |
-| Fault-free time for first 40 jobs | 424.41 s | 218.96 s |
-| Jobs per wall-clock hour for first 40 jobs | 339.29 | 657.65 |
-| Total process RSS, mean / peak | 5.17 / 7.36 GiB | 8.53 / 13.52 GiB |
-| Total process PSS, mean / peak | 4.94 / 7.21 GiB | 8.02 / 13.23 GiB |
-| Whole-card GPU memory, mean / peak | 10.51 / 13.22 GiB | 17.99 / 22.22 GiB |
-| Valid samples | 1,052 | 626 |
+| First / final passes | 100 / 100 | 99 / 100 |
+| Full batch (s) | 1,051.76 | 625.61 |
+| Jobs/h | 342.28 | 575.44 |
+| Groups/h | 3,422.83 | 5,754.38 |
+| First 40 jobs (s) | 424.41 | 218.96 |
+| First 40 jobs/h | 339.29 | 657.65 |
+| RSS mean / peak (GiB) | 5.17 / 7.36 | 8.53 / 13.52 |
+| PSS mean / peak (GiB) | 4.94 / 7.21 | 8.02 / 13.23 |
+| GPU mean / peak (GiB) | 10.51 / 13.22 | 17.99 / 22.22 |
+| Samples | 1,052 | 626 |
 
-Fault-free throughput reached 1.94 times the single-instance rate. Across the full batch, including a server outage and scheduler recovery, two instances saved 426.15 seconds and reached 1.68 times the single-instance throughput. One server was offline during the outage, lowering the overall average. Peak card usage reached 22,755 MiB (92.6%), leaving only 1,809 MiB free. For this workload on this machine, limit persistent instances to two and retain the 4-second launch interval. These measurements cover only the short jobs described above. Measure six-fisheye setups, HSS or larger maps separately.
-
-Traffic Manager initialization used the 120-second rendering timeout. After a server failure, this wait delays reuse of the same port. Evaluate a separate TM connection timeout while retaining the existing rendering wait for complex scenes.
-
-[Single-instance acceptance](#evidence-5) · [Dual-instance acceptance and negative controls](#evidence-6) · [Capacity comparison](#evidence-7) · [Publication manifest](#evidence-8) · [Full segment verification](#evidence-9)
+**Limit this workload to two servers, with 4 s between starts.** Peak use was 22,755 of 24,564 MiB (92.6%), leaving 1,809 MiB. Throughput rose 1.94× over the fault-free first 40 jobs and 1.68× overall, saving 426.15 s. Remeasure six fisheyes, HSS or larger maps. TM inherits the 120 s render timeout, delaying port reuse. Evaluate its connection timeout separately.
 
 ## Local evidence
 
-Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+Relative to `raw_data/audits/s2_parallel_20261218/` on the capture host. Git excludes these files.
 
-- <a name="evidence-1"></a>Preliminary report — `raw_data/audits/s2_parallel_20261218/probe/result.json`
-- <a name="evidence-2"></a>Failure record — `raw_data/audits/s2_parallel_20261218/parallel/server_fault.json`
-- <a name="evidence-3"></a>State at interruption — `raw_data/audits/s2_parallel_20261218/parallel/interrupted_state.json`
-- <a name="evidence-4"></a>Resume command — `raw_data/audits/s2_parallel_20261218/parallel/resume.command.json`
-- <a name="evidence-5"></a>Single-instance acceptance — `raw_data/audits/s2_parallel_20261218/single/result.json`
-- <a name="evidence-6"></a>Dual-instance acceptance and negative controls — `raw_data/audits/s2_parallel_20261218/parallel/result.json`
-- <a name="evidence-7"></a>Capacity comparison — `raw_data/audits/s2_parallel_20261218/parallel/comparison.json`
-- <a name="evidence-8"></a>Publication manifest — `raw_data/audits/s2_parallel_20261218/parallel/batch/batch_acceptance.json`
-- <a name="evidence-9"></a>Full segment verification — `raw_data/audits/s2_parallel_20261218/parallel/verify.log`
+- <a name="evidence-1"></a>Probe — `probe/result.json`
+- <a name="evidence-2"></a>Server loss — `parallel/server_fault.json`
+- <a name="evidence-3"></a>Interruption — `parallel/interrupted_state.json`
+- <a name="evidence-4"></a>Resume — `parallel/resume.command.json`
+- <a name="evidence-5"></a>Serial — `single/result.json`
+- <a name="evidence-6"></a>Parallel — `parallel/result.json`
+- <a name="evidence-7"></a>Capacity — `parallel/comparison.json`
+- <a name="evidence-8"></a>Publication — `parallel/batch/batch_acceptance.json`
+- <a name="evidence-9"></a>Verification — `parallel/verify.log`

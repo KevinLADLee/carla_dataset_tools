@@ -1,14 +1,13 @@
-# Town10HD 基础交通流
+# Town10HD 交通流
 
 [English version](TRAFFIC_FLOW.md)
 
-在同一份采集 YAML 中指定车辆、行人、路口配时和传感器。遮挡由车辆与行人的相对位置自然产生，日常录制没有探针开销。需要核对遮挡后第一帧是否画出原实例时，使用[独立的遮挡质检工具](OCCLUSION_QA_CN.md)。
-
 ## 如何组合
 
-只需要基础车流和人流时，使用[按数量生成的完整示例](../config/examples/town10hd_population.yaml)。`other_vehicles` 和 `pedestrians` 各自接受 `count`、`radius_m` 和 `seed`。生成器自动选择行人起终点，按需保留少量固定的 `crossings`。详见[采样规则、清单与实录复跑](TRAFFIC_POPULATION_CN.md)。
+日常无探针，首帧身份用[专项验收](OCCLUSION_QA_CN.md)。
 
-[可直接录制的 YAML](../config/examples/town10hd_flow.yaml) 使用现有顶层字段。先选地图、车辆与机位，再按需添加过街行人和路口配时。以下片段来自示例里的一个过街方向。
+- [按量](../config/examples/town10hd_population.yaml)为 `other_vehicles`、`pedestrians` 各设 `count`、`radius_m`、`seed`。[采样](TRAFFIC_POPULATION_CN.md)可加固定过街。
+- [示例](../config/examples/town10hd_flow.yaml)在 `actors` 设具名车，选 `parked: true`、目标速度 `tm_speed_kmh` 或路线，另加匿名车。每人由 `controller.ai.walker` 导航到达即停。出生和过街端点右手系，严格路线用 CARLA 坐标。
 
 ```yaml
 pedestrians:
@@ -24,17 +23,13 @@ pedestrians:
 traffic_lights: {red_time: 3.0, green_time: 15.0, yellow_time: 1.0, record_states: true}
 ```
 
-| 需求 | 配置与行为 |
-| --- | --- |
-| 主车和普通交通 | 在 `actors` 配置具名车。指定 `parked: true` 停车，使用 `tm_speed_kmh` 让 Traffic Manager 控制行驶，也可固定路线。用 `other_vehicles` 增加匿名背景交通。 |
-| 过街 | 每条 `crossings` 对应一个行人和一个 `controller.ai.walker`。由官方控制器导航，到达时停住。行人起终点和车辆出生点使用工具的右手坐标，严格路线的途经点使用 CARLA 原生坐标。 |
-| 信号灯 | 省略 `traffic_lights` 沿用地图默认周期。只写 `{record_states: true}` 可记录默认周期。自定义配时需同时给出红、绿、黄三项秒数，作用于全图。路口灯组由 CARLA 调度，不保证每盏灯按三项之和独立循环。记录开关默认关闭。 |
+默认地图周期，不记录。仅写 `{record_states: true}` 可记录。改全图配时须给三色秒数。灯组调度，单灯周期未必等于总和。
 
-正式采集由 [DataRecorder](../recorder/session.py) 推进每个世界步。[TrafficFlow](../recorder/traffic_flow.py) 在当前世界中组合 [Crossings](../recorder/pedestrians.py) 和 [TrafficLights](../recorder/traffic_lights.py)。行人控制器生成后需要一次预热同步，发生在采样开始前。采样期间没有额外 tick。组件写入失败时该帧组不进索引，恢复只承认已经提交的帧组。
+[录制器](../recorder/session.py)推进，[交通流](../recorder/traffic_flow.py)组合[行人](../recorder/pedestrians.py)和[灯](../recorder/traffic_lights.py)。控制器采前预热一步，采样无额外步进。写失败不提交帧组。
 
 ## 复跑与核验
 
-从仓库根目录运行，使用本机发行包和连续四个空闲端口。可以将同一份 YAML 直接交给 [S2 批量入口](S2_BATCH_CN.md)。
+根目录留连续四端口。[S2](S2_BATCH_CN.md)同配置。
 
 ```sh
 set -e
@@ -47,63 +42,60 @@ out=$(mktemp -d "$PWD/raw_data/flow-XXXXXXXX")
 "$py" tools/verify_recording.py "$out"/record_* --config "$cfg"
 ```
 
-通用核验按主索引对齐每路观测，并校验以下文件。核验通过要求输出 `passed=true` 和 `status=complete`。读取未完成的录制时只检查已提交部分，报告中会说明中断。
+须 `passed=true` 且 `status=complete`。中断仅核已提交组。按主索引对齐。
 
-| 文件 | 内容 |
-| --- | --- |
-| `pedestrian_tracks.csv` | 世界帧、仿真时间、行人名字、世界 actor ID、姿态、是否在行车道和是否到达 |
-| `traffic_light_states.csv` | 每个采样帧按数值 actor ID 升序记录灯态。清单的 `traffic_lights.actors` 保存 OpenDRIVE ID 和预热后回读的配时。报告的 `traffic_light_changes` 统计同一盏灯在相邻采样间的状态变化，跳采时中间变化可能不可见 |
+- `pedestrian_tracks.csv` 存帧、时间、名、ID、位姿、车道和到达。
+- `traffic_light_states.csv` 每帧按数字ID排序。`traffic_lights.actors` 存OpenDRIVE ID和预热后配时。`traffic_light_changes` 计采样间变化，跳采可漏。
 
 ## 历史基线
 
-以下记录对应提交 `359c3d2` 的三份旧请求。历史报告中的遮挡观测由当时的 YAML 开关启用，所列配置哈希只适用于对应归档。新请求使用上面的示例，普通段与专项段的复跑结果见[本轮验收](OCCLUSION_QA_CN.md)。
+`359c3d2` 用旧YAML探针和归档哈希。见[新验收](OCCLUSION_QA_CN.md)。[三段](#evidence-1)用CARLA 1.0 Linux、Town10HD_Opt、ClearNoon、种子42，五辆具名车和两辆背景车均生成。录制、核验均退出0。
 
-下列链接指向本机保留的原始录制和报告，未纳入 Git。[汇总 JSON](#evidence-1) 含每一路的计数、配置 SHA-256、轨迹和故障注入结果。三段均由官方 CARLA 1.0 Linux 发行包及对应 Python wheel 完成，客户端和服务端均为 1.0，地图 Town10HD_Opt，天气 ClearNoon，种子 42，5 辆具名车和 2 辆背景车全部生成。录制和通用核验均退出 0，三份报告均为 `complete`、`passed=true`。
-
-| 实录及核验 | 世界帧 | 采样 | 结果 |
+| 实录/核验 | 帧 | 步距/组 | 解码 |
 | --- | --- | --- | --- |
-| [完整交通流](#evidence-2) · [逐路核验](#evidence-3) | 6822–7301 | 每步，480 组 | 六路鱼眼 2,880 张、六路实例 2,880 张、HSS 480 帧，每路 480 条共 6,240 条。丢帧、重复、乱序、错配均为 0 |
-| [仅车辆和地图灯态](#evidence-4) · [核验](#evidence-5) | 7750–7762 | 每 3 步，5 组 | 仅前视实例和 HSS 各 5 帧，无行人。一个机位两台车，10 条遮挡观测、75 条灯态。默认红、绿、黄分别 2、10、3 秒 |
-| [仅车辆和传感器](#evidence-6) · [核验](#evidence-7) | 8427–8439 | 每 3 步，5 组 | 前视实例和 HSS 各 5 帧，没有额外行人、灯态或射线文件 |
+| [完整](#evidence-2)/[核验](#evidence-3) | 6822–7301 | 1/480 | 六对鱼眼、实例各2880，HSS 480，6240条有序匹配。 |
+| [灯态](#evidence-4)/[核验](#evidence-5) | 7750–7762 | 3/5 | 前实例和HSS各五，无行人。两车10次探测、75条灯态，红绿黄2/10/3 s。 |
+| [普通](#evidence-6)/[核验](#evidence-7) | 8427–8439 | 3/5 | 同上，无行人、灯态或射线记录。 |
 
-完整配置 SHA-256 为 `cadf8702813ec3e3c69caf89500999b2768cb542b9b1691035c5aa95b8b1abce`。[时钟对照](#evidence-8)覆盖 1,920 条行人轨迹、7,200 条灯态和 23,040 条机位目标记录，三段最大时差均为 0。主段的 15 盏灯按红、绿、黄分别 3、15、1 秒设置并读回。第 7102 帧有 5 盏绿转黄，第 7122 帧这 5 盏黄转红，第 7183 帧另 5 盏红转绿。控制器自主调度，共观测到 15 次单灯状态变化。
+主段SHA-256 `cadf8702813ec3e3c69caf89500999b2768cb542b9b1691035c5aa95b8b1abce`。
 
-自车行驶 52.17 m，两辆具名移动车行驶 89.26 和 124.83 m。四名行人的世界 ID 分别为 69、71、73 和 75，轨迹连续，均过街到达，终点误差小于 0.5 m。六路鱼眼每帧均与共机位实例图重投影，边界误差中位数均为 0.955 px。[运动、对齐与过街报告](#evidence-9)
+- [时差](#evidence-8)均0。行人1920、灯态7200、探针23,040条。15灯回读3/15/1 s。五灯7102帧绿转黄、7122转红，另五灯7183转绿。
+- [路程](#evidence-9)自车及两车52.17/89.26/124.83 m。行人69/71/73/75连续过街，终点误差<0.5 m。六路边界误差中位数均0.955 px。
 
-### 遮挡与首帧
+### 首帧
 
-关联系统给八个具名目标全部绑定了实例码。[逐机位报告](#evidence-10)中有三次完整再现，涉及同一名行人和一辆车。三次均在首个几何确认帧找到遮挡前的原码，错码与漏画均为 0。有限的物理采样点可能晚于轮廓边缘露出。
+[八目标](#evidence-10)均绑码。几何首帧无漏画错码，轮廓可提前。
 
-| 目标与机位 | 世界 ID / 实例码 | 连续全遮挡帧 | 轮廓首帧 | 几何首帧 | 几何首帧同码命中像素 | HSS 框内点 |
+| 目标/机位 | ID/码 | 全遮帧 | 轮廓 | 几何 | 命中像素 | HSS |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| return_02 正前 | 75 / 2241 | 52 | 7013 | 7015 | 5 | 0 |
-| return_02 左前 | 75 / 2241 | 92 | 7039 | 7039 | 8 | 78 |
-| parked_target 左前 | 53 / 1931 | 62 | 7040 | 7045 | 2 | 412 |
+| return_02 前 | 75/2241 | 52 | 7013 | 7015 | 5 | 0 |
+| return_02 左前 | 75/2241 | 92 | 7039 | 7039 | 8 | 78 |
+| parked_target 左前 | 53/1931 | 62 | 7040 | 7045 | 2 | 412 |
 
-第 7015 帧 HSS 文件含 80,935 个点，行人框内为零。检查雷达原点到该行人包围盒中心和八角的线段，均与前方车辆包围盒相交。包围盒只提供粗略的几何解释。第 7038 帧行人框内再次测得 9 个点。同步判据是点云文件、帧号、位姿与时钟完整一致，单个目标回波单独报告。[逐帧点云复核](#evidence-11)
+[HSS](#evidence-11) 7015帧80,935点全在框外。至框心及角点均穿车框，仅供参考。7038帧框内九点。同步查文件、帧、位姿和时钟，回波另计。
 
-### 错误对照与兼容性
+### 对照
 
-- 在[实录副本](#evidence-12)交换第 7045 帧车辆码 1931 与 1708、第 7015 帧行人码 2241 与 2227，并独立核对第 7045 帧 HSS 偏移 50 ms。三处均检出，原件哈希一致。
-- [短段副本](#evidence-13)在第 7753 帧分别错移灯态时钟 50 ms、把射线横坐标改为 −1，两次都拒绝该帧，最后通过的帧为 7750。
-- [349 项单测](#evidence-14)通过。原 A/B 和两套三路线批次生成的七份配置逐字节不变，继续使用各自原有的 CLI 探针。原 [480 帧 CLI 实录](#evidence-15)通过，历史串行和并行各 100 项的离线核验 JSON 与本轮修改前一致。此次实录限于西向主段和两段短对照。
+- [副本](#evidence-12)检出7045帧车辆1931↔1708和HSS偏50 ms、7015帧人2241↔2227，原件哈希不变。
+- [短段](#evidence-13)拒绝7753帧灯偏50 ms和射线x=−1，上帧7750通过。
+- [349项单测](#evidence-14)、[480帧CLI](#evidence-15)通过。七份A/B和批次配置及CLI探针不变，历史串并行各100项复验JSON不变。仅新录西向及两短段。
 
-## 本地验证资料
+## 本地证据
 
-以下路径相对于采集机上的仓库根目录。实录数据和生成的报告未纳入 Git。
+本地目录 `raw_data/audits/traffic_flow_20261218/`，不入库。
 
-- <a name="evidence-1"></a>汇总 JSON — `raw_data/audits/traffic_flow_20261218/report.json`
-- <a name="evidence-2"></a>完整交通流 — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/`
-- <a name="evidence-3"></a>逐路核验 — `raw_data/audits/traffic_flow_20261218/full.verify.json`
-- <a name="evidence-4"></a>仅车辆和地图灯态 — `raw_data/audits/traffic_flow_20261218/vehicle_only.yaml`
-- <a name="evidence-5"></a>核验 — `raw_data/audits/traffic_flow_20261218/vehicle_only.verify.json`
-- <a name="evidence-6"></a>仅车辆和传感器 — `raw_data/audits/traffic_flow_20261218/plain.yaml`
-- <a name="evidence-7"></a>核验 — `raw_data/audits/traffic_flow_20261218/plain.verify.json`
-- <a name="evidence-8"></a>时钟对照 — `raw_data/audits/traffic_flow_20261218/full.sync.json`
-- <a name="evidence-9"></a>运动、对齐与过街报告 — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/occlusion_acceptance.json`
-- <a name="evidence-10"></a>逐机位报告 — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/reappearance.json`
-- <a name="evidence-11"></a>逐帧点云复核 — `raw_data/audits/traffic_flow_20261218/lidar_7015.json`
-- <a name="evidence-12"></a>实录副本 — `raw_data/audits/traffic_flow_20261218/full/record_2026_1220_1614/negative_controls.json`
-- <a name="evidence-13"></a>短段副本 — `raw_data/audits/traffic_flow_20261218/flow_negative.json`
-- <a name="evidence-14"></a>349 项单测 — `raw_data/audits/traffic_flow_20261218/unit-final.log`
-- <a name="evidence-15"></a>480 帧 CLI 实录 — `raw_data/audits/traffic_flow_20261218/prior-ab-final.json`
+- <a name="evidence-1"></a>汇总 — `report.json`
+- <a name="evidence-2"></a>主段 — `full/record_2026_1220_1614/`
+- <a name="evidence-3"></a>核验 — `full.verify.json`
+- <a name="evidence-4"></a>灯态 — `vehicle_only.yaml`
+- <a name="evidence-5"></a>核验 — `vehicle_only.verify.json`
+- <a name="evidence-6"></a>普通 — `plain.yaml`
+- <a name="evidence-7"></a>核验 — `plain.verify.json`
+- <a name="evidence-8"></a>时钟 — `full.sync.json`
+- <a name="evidence-9"></a>运动 — `full/record_2026_1220_1614/occlusion_acceptance.json`
+- <a name="evidence-10"></a>事件 — `full/record_2026_1220_1614/reappearance.json`
+- <a name="evidence-11"></a>点云 — `lidar_7015.json`
+- <a name="evidence-12"></a>故障 — `full/record_2026_1220_1614/negative_controls.json`
+- <a name="evidence-13"></a>短段故障 — `flow_negative.json`
+- <a name="evidence-14"></a>测试 — `unit-final.log`
+- <a name="evidence-15"></a>CLI — `prior-ab-final.json`

@@ -1,34 +1,25 @@
-# Live acceptance tests for unnamed actors and sensor motion
+# Unnamed actors and motion tests
 
 [Chinese version](CONTROLLED_MOTION_CN.md)
 
-Record with matching CARLA 1.0 client and server versions in synchronous mode at a fixed time step. Save the effective configuration, world frame IDs, simulation times, independent references and per-frame measurements. We set the following criteria before capture.
+2026-12-05 · Matched CARLA 1.0 client and server. Use fixed synchronous steps and save effective settings, world frames, simulation times, independent references and per-frame measurements. All results were recomputed offline. [Camera formats](SENSOR_CAMERAS.md) · [Radar conventions](SENSOR_LIDAR_NAV_V2X.md)
 
-| Test | Pass criteria |
-| --- | --- |
-| Default profile manifest | Use the standard recorder with the actors, sensors, map and sampling settings in `default`. Shorten the run to three frames. Starting only from the run directory and `dataset_info.json`, use the registered actors, sensors and indices to locate 6 distinct actors and 7 observation streams. Decode 21 observations across three consecutive frames. For every stream, verify type, payload, pose, frame association and timestamp alignment (≤1 µs). Sensors that share a name across actors must never overwrite each other. |
-| Optical flow in motion | Fix a high-contrast textured reference. Include a stationary segment and separate single-axis motions along both axes. In the stationary interior ROI, median displacement magnitude must be <0.5 px. Use at least 12 unoccluded interior RGB features for each horizontal and vertical test with reference displacements of 5–20 px. Compare raw flow to displacement of matched RGB features in each frame. Require median vector error <2 px in moving frames. Swapping components or reversing direction must fail. |
-| DVS light transitions | Fix camera pose, exposure and thresholds. Disable positive and negative threshold noise. Repeat dark → bright → dark three times in the same ROI. Verify the direction of each stimulus with independent RGB images. Require ON events in each brightening window and OFF events in each darkening window. Retain native pixel coordinates, nanosecond event times, polarities and callback status for each stationary frame. Report both polarity counts for all six transitions. Reversing polarity must fail. |
-| Moving radar target | Fix the radar and retain the vehicle's identity, actual velocity and pose. Drive toward and away from the radar along the line of sight. Require at least one confirmed target return in each segment. Report target return counts and measured and reference radial velocities per frame. Compare each return against the velocity projection along its own line of sight using the native CARLA 1.0 sign convention. Require an error ≤0.25 m/s for every target return. Reversing the velocity sign must fail. |
+## Gates and results
 
-See the [camera checks](SENSOR_CAMERAS.md) and [radar checks](SENSOR_LIDAR_NAV_V2X.md) for raw formats, coordinate conventions and independent reference methods for optical flow, DVS and radar.
+Town02_Opt except radar. Each control must fail after corruption.
 
-## Live results from 2026-12-05
+| World frames | Required check | Observed |
+| --- | --- | --- |
+| [Default 68801–68803](#evidence-1) | Shorten only the duration. Use `dataset_info.json` and indices alone to find 6 actors and 7 streams. Check types, payloads, poses and frames within 1 µs. Keep same-name sensors distinct. | Five vehicles, one roadside unit, 63/63 background vehicles. Decoded 18 PNGs from six RGB streams and three nonempty LiDAR PLYs. Zero clock skew. Rejected the old incomplete manifest. |
+| [Flow 514389–514411](#evidence-2) | Fixed textured target. Static median displacement <0.5 px. In each moving frame, match ≥12 unoccluded interior RGB features displaced 5–20 px along one axis. Median vector error <2 px. Convert raw flow to pixels right and down with `(u × W / 2, −v × H / 2)`. | Seven static medians were zero. Four frames per direction, 2,803 pairs (171–177/frame), worst median 0.6051 px. Swapping axes or negating both failed all 16 frames. |
+| [DVS 41–82](#evidence-3) | Fix pose, exposure and thresholds, disable threshold noise. Log callbacks, pixels, nanoseconds and polarities. A co-located RGB camera checks the middle lamp of OpenDRIVE light 465 through three on/off cycles. Require ON on brightening and OFF on darkening. | All 42 callbacks arrived. Dominant polarity matched RGB in every window and first frame. [Inverting polarity](#evidence-4) failed all six windows while RGB passed. |
+| [Radar 275463–275522](#evidence-5) | Town10HD_Opt, fixed radar, one gravity-free vehicle stationary, approaching then receding at 4 m/s, 20 frames each. Confirm ≥1 hit per phase using world rays and the box. Project same-frame velocity onto each ray with CARLA's sign. Error ≤0.25 m/s per hit. | All 400 hits per phase passed. Worst speed error 2.40 × 10⁻⁷ m/s, static range error 0.1241 m. Negating all 800 moving hits failed each. [Controls](#evidence-6) also caught a single sign flip and one pose shifted by a tick. |
 
-We used a CARLA 1.0 server and its matching Python wheel. We recomputed each result offline from local raw files. The following links are relative to the local repository. Git ignores raw recordings.
+## Six DVS transitions
 
-| Recording | Results |
-| --- | --- |
-| Default profile, Town02_Opt, 68801–68803 | The run retained the five default recording vehicles, one roadside unit and 63 background vehicles. All 63 spawned. Given only the run directory, the reader used the manifest and indices to locate six RGB streams and one rotating LiDAR stream. All 18 PNGs and 3 nonempty PLYs decoded. Across 21 observations, the maximum pose timestamp offset from the world frame was 0. Replaying the incomplete manifest from before the fix still detected the error. [Per-file inventory](#evidence-1) |
-| Optical flow in motion, Town02_Opt, 514389–514411 | All 7 stationary frames had a median ROI displacement of 0 px. Motion to the left, right, down and up covered 4 frames each, yielding 2,803 independent RGB feature pairs at 171–177 pairs per frame. The highest per-frame median endpoint error was 0.6051 px. Swapping the components and reversing both signs each failed 16/16 moving frames. Convert raw floating-point flow to pixel displacement positive to the right and down with `(u × W / 2, −v × H / 2)`. [Per-frame errors](#evidence-2) |
-| DVS, Town02_Opt, 41–82 | A fixed camera faced traffic light 465 in OpenDRIVE. An RGB camera at the same pose independently measured the brightness of the middle lamp. Native DVS callbacks arrived in all 42 frames. In all 6 transition windows, the dominant polarity agreed with the RGB change for both the whole window and its first frame. Reversing polarity in a temporary copy of all 42 raw packets left every RGB check passing and failed all 6 polarity checks. [Per-frame counts](#evidence-3) · [Reversed polarity control](#evidence-4) |
-| Moving radar target, Town10HD_Opt, 275463–275522 | With the radar fixed and gravity disabled for the single target vehicle, the vehicle remained stationary, approached at 4 m/s and receded at 4 m/s along a level path above the road. Each segment lasted 20 frames. World rays and the vehicle bounding box independently identified target returns for each beam. The same frame's vehicle velocity supplied the line-of-sight projection. All 400 target returns in each segment passed. Maximum radial velocity error was 2.40 × 10⁻⁷ m/s and maximum stationary slant range error was 0.1241 m. Reversing the signs of all 800 moving returns put each outside tolerance. The checks also detected a single sign reversal and a one-tick pose shift in one frame. [Per-return comparison](#evidence-5) · [Single-error controls](#evidence-6) |
+[Window report](#evidence-7). Each frame lasts 0.05 s. Compare P95 grayscale in the fixed RGB region just before each change and at the end of the window. The six initial dark frames produced 40,581 events even without threshold noise.
 
-### Six DVS transitions
-
-Each stimulus lasted 6 frames at 0.05 s per step. Brightness below is the 95th percentile grayscale value of a fixed ROI in the frame before the transition and in the window's last frame. Even with threshold noise disabled, the first 6 static dark frames produced 40,581 events in this ROI. We retained both polarity counts and compared the dominant polarity with independent RGB measurements. [Full window report](#evidence-7)
-
-| World frames | Stimulus | RGB grayscale | Window ON / OFF | First frame ON / OFF |
+| World frames | Stimulus | RGB grayscale | Window ON/OFF | First frame ON/OFF |
 | --- | --- | --- | --- | --- |
 | 47–52 | Brighten | 114 → 255 | 24,237 / 18,084 | 14,942 / 7,029 |
 | 53–58 | Darken | 255 → 113 | 24,340 / 31,841 | 6,831 / 14,283 |
@@ -37,9 +28,9 @@ Each stimulus lasted 6 frames at 0.05 s per step. Brightness below is the 95th p
 | 71–76 | Brighten | 112 → 255 | 24,314 / 18,104 | 14,840 / 6,798 |
 | 77–82 | Darken | 255 → 113 | 24,999 / 31,465 | 6,840 / 14,545 |
 
-## Rerun the tests
+## Rerun
 
-Use the matching virtual environment from the repository root. The capture scripts require a dedicated CARLA server. On a single GPU with limited memory, run the tests sequentially. Give each test a fresh output directory. The DVS and radar tests control stimuli through the Python API and use the project's sensor writers. Radar uses the server's current empty scene. The commands below load Town10HD_Opt before radar capture to reproduce the test scene.
+From the repository root use a dedicated server, fresh paths and sequential runs. DVS and radar drive the production writers via Python. Radar uses the current empty world.
 
 ```sh
 .venv/bin/python -c "from pathlib import Path; import yaml; p = yaml.safe_load(Path('config/profiles/default.yaml').read_text()); p['recording']['frame_total'] = 3; Path('raw_data/default-three.yaml').write_text(yaml.safe_dump(p, sort_keys=False))"
@@ -50,7 +41,7 @@ Use the matching virtual environment from the repository root. The capture scrip
 .venv/bin/python tests/smoke_moving_radar.py raw_data/controlled-radar --port 2000 --record
 ```
 
-To check this run offline, only the saved files and the virtual environment are required.
+Offline verification uses the saved files only.
 
 ```sh
 audit=raw_data/audits/manifest-motion-qh0clu
@@ -62,12 +53,12 @@ audit=raw_data/audits/manifest-motion-qh0clu
 
 ## Local evidence
 
-Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+Paths start at `raw_data/audits/manifest-motion-qh0clu/` on the capture host. Git excludes data and reports.
 
-- <a name="evidence-1"></a>Per-file inventory — `raw_data/audits/manifest-motion-qh0clu/manifest/acceptance.json`
-- <a name="evidence-2"></a>Per-frame errors — `raw_data/audits/manifest-motion-qh0clu/flow/record_2026_1205_2244/motion_flow_acceptance.json`
-- <a name="evidence-3"></a>Per-frame counts — `raw_data/audits/manifest-motion-qh0clu/dvs/record02/measurements.csv`
-- <a name="evidence-4"></a>Reversed polarity control — `raw_data/audits/manifest-motion-qh0clu/dvs/inverted-control.json`
-- <a name="evidence-5"></a>Per-return comparison — `raw_data/audits/manifest-motion-qh0clu/radar/recording/per_hit.csv`
-- <a name="evidence-6"></a>Single-error controls — `raw_data/audits/manifest-motion-qh0clu/radar/negative_faults.json`
-- <a name="evidence-7"></a>Full window report — `raw_data/audits/manifest-motion-qh0clu/dvs/record02/acceptance.json`
+- <a name="evidence-1"></a>`manifest/acceptance.json`
+- <a name="evidence-2"></a>`flow/record_2026_1205_2244/motion_flow_acceptance.json`
+- <a name="evidence-3"></a>`dvs/record02/measurements.csv`
+- <a name="evidence-4"></a>`dvs/inverted-control.json`
+- <a name="evidence-5"></a>`radar/recording/per_hit.csv`
+- <a name="evidence-6"></a>`radar/negative_faults.json`
+- <a name="evidence-7"></a>`dvs/record02/acceptance.json`

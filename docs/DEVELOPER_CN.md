@@ -1,686 +1,156 @@
-# CARLA 数据集工具 - 开发者指南
+# CARLA 1.0 开发指南
 
 [English version](DEVELOPER.md)
 
-本指南涵盖架构、配置详情、API 参考和开发者高级用法。
+[安装](../README_CN.md#首次安装)后在仓库根目录设置 `CARLA_ROOT` 并激活 `.venv`。
 
-[采集架构与扩展指南](ARCHITECTURE_CN.md)包含可运行的 Python 采集示例、批次恢复与核验接口。
+[代码导航](#代码导航) · [场景配置](#配置场景) · [Python 接口](#录制与验证) · [路线与 V2X](#控制场景主体) · [扩展与测试](#扩展与测试)
 
-## 目录
+## 代码导航
 
-- [架构概述](#架构概述)
-- [配置系统](#配置系统)
-- [API 参考](#api-参考)
-- [高级用法](#高级用法)
-- [扩展工具包](#扩展工具包)
-- [开发工作流](#开发工作流)
-
----
-
-## 架构概述
-
-生产代码按数据的生命周期划分。新增能力时先确定谁持有状态，再选入口。
-
-| 入口 | 职责 |
+| 任务 | 入口 |
 | --- | --- |
-| [config](../config/capture.py) | `ConfigManager.load_request` 解析 YAML 并保留原始字节，`RecorderOptions` 保存进程运行参数。 |
-| [recorder](../recorder/session.py) | `DataRecorder.record` 独占世界时钟并管理资源，`IndexManager` 提交完整帧组。 |
-| [batch](../batch/) | `run_batch` 协调录制子进程，`batch_status` 查看进度。 |
-| [core](../core/) | `discover_recordings` 按发布清单选段，`RecordingReader` 联合读取，`verify_recording` 与 `verify_batch` 离线核验。 |
-| [tools](../tools/) 和 [label_tools](../label_tools/) | 配置命令、专项质检、预览和标注。离线工具可在没有 CARLA 绑定的机器上处理可信归档。 |
+| 输入 | [ConfigManager](../config/config_manager.py) 保留 YAML 原文，[RecorderOptions](../config/capture.py) 管理进程参数。 |
+| 录制 | [DataRecorder](../recorder/session.py) 控制时钟并清理资源，`ActorTree` 管理传感器，`IndexManager` 提交完整帧组。 |
+| 批次 | [run_batch 和 batch_status](ARCHITECTURE_CN.md#直接提交和恢复批次) 提交、恢复和查询任务，`discover_recordings` 筛选已发布录制。 |
+| 离线 | [RecordingReader](RECORDING_READER_CN.md) 按帧对齐可信归档。`verify_recording` 和 `verify_batch` 无需 CARLA 绑定。 |
 
-详见[数据流、依赖和扩展位置](ARCHITECTURE_CN.md)及[实录回归](ARCHITECTURE_REGRESSION_CN.md)。
+## 配置场景
 
----
-
-## 配置系统
-
-### YAML 结构
-
-配置文件使用 YAML 格式,包含以下部分:
+保存为 `config/profiles/demo.yaml`，以 20 Hz 录一秒。复用 `&rgb` 时分别指定名称和位姿。
 
 ```yaml
-# 录制设置
-recording:
-  frame_total: 12000        # 要录制的总帧数
-  frame_step: 1             # 默认每个仿真步保存一次
-  map: Town02_Opt               # CARLA 地图名称
-  weather: ClearNoon        # 天气预设 (可选)
-
-# 观察者相机位置
-spectator:
-  x: 100.0
-  y: -150.0
-  z: 150.0
-  pitch: 60.0
-  yaw: -90.0
-  roll: 0.0
-
-# 世界物理设置
+# Save ceil(frame_total / frame_step) groups, starting at tick 0.
+recording: {map: Town02_Opt, weather: ClearNoon, frame_total: 20, frame_step: 1}
 world_settings:
   synchronous_mode: true
-  fixed_delta_seconds: 0.1
+  fixed_delta_seconds: 0.05
+  # With substepping, fixed_delta_seconds <= max_substep_delta_time * max_substeps.
   substepping: true
   max_substep_delta_time: 0.01
-  max_substeps: 16
-
-# 可选。省略此段时保留地图配时。增加 record_states: true 可按采样帧保存灯态。
-traffic_lights:
-  red_time: 2.0
-  green_time: 2.0
-  yellow_time: 0.01
-
-# 传感器模板 (YAML 锚点用于重用)
+  max_substeps: 10
 sensor_templates:
-  rgb_camera: &rgb_camera
+  rgb: &rgb
     type: sensor.camera.rgb
     image_size_x: 800
     image_size_y: 600
-    fov: 90.0
-
-# 车辆和传感器 actor
+    fov: 90
 actors:
   - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
+    name: ego
+    spawn_point: 1
     sensors:
-      - <<: *rgb_camera        # 重用模板
-        name: front_camera
-        spawn_point:
-          x: 2.0
-          y: 0.0
-          z: 2.0
-          roll: 0.0
-          pitch: 0.0
-          yaw: 0.0
-
-# 背景交通
-other_vehicles:
-  count: 50
-  spawn_points: [44, 55, 64]
+      - <<: *rgb
+        name: front
+        spawn_point: {x: 2.0, y: 0.0, z: 1.5}
 ```
 
-### CARLA 1.0 地图
-
-内置配置使用 `Town01_Opt`、`Town02_Opt` 和 `Town03_Opt`。请安装 AdditionalMaps 1.0。自定义配置的 `recording.map` 使用当前服务上 `client.get_available_maps()` 返回的地图名称。
-
-### 天气预设
-
-使用天气预设控制环境条件:
-
-**晴朗天气:**
-- `ClearNoon`, `ClearSunset`, `ClearNight` - 晴空条件
-
-**多云天气:**
-- `CloudyNoon`, `CloudySunset`, `CloudyNight` - 阴天条件
-
-**潮湿天气:**
-- `WetNoon`, `WetSunset`, `WetNight` - 湿路,无雨
-- `WetCloudyNoon`, `WetCloudySunset`, `WetCloudyNight` - 湿润多云
-
-**雨天:**
-- `SoftRainNoon`, `SoftRainSunset`, `SoftRainNight` - 小雨
-- `MidRainyNoon`, `MidRainSunset`, `MidRainyNight` - 中雨
-- `HardRainNoon`, `HardRainSunset`, `HardRainNight` - 大雨
-
-**极端天气:**
-- `DustStorm` - 沙漠沙尘暴条件
-
-**默认:**
-- `Default` - CARLA 的默认天气
-
-### 支持的传感器类型 (CARLA 1.0)
-
-- `sensor.camera.rt_lens` — 使用 Kannala–Brandt 模型的鱼眼 RGB，见 `fisheye_hss`
-- `sensor.lidar.hss_lidar` — 混合固态 LiDAR，输出带强度的 PLY
-- `sensor.camera.rgb` - RGB 相机
-- `sensor.camera.depth` - 深度相机
-- `sensor.camera.semantic_segmentation` - 语义分割相机
-- `sensor.lidar.ray_cast` - 激光雷达
-- `sensor.lidar.ray_cast_semantic` - 语义激光雷达
-- `sensor.other.radar` - 雷达
-
-### 路线配置
-
-车辆可以配置为使用拓扑感知路径规划跟随预定义路线:
-
-#### YAML 中的路线配置
-
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      # 选项 1: 从文件加载
-      from_file: my_route.yaml
-
-      # 选项 2: 内联路径点
-      mode: strict              # strict | disabled
-      loop: true                # 可选: 用于循环路线
-      waypoints:
-        - {x: 107.5, y: -133.2, z: 0.3}
-        - {x: 150.0, y: -130.5, z: 0.3}
-        - {x: 200.3, y: -128.8, z: 0.3}
-    sensors: [...]
-```
-
-#### 路线文件格式
-
-路线文件 (YAML) 包含路径点定义:
-
-```yaml
-# routes/my_route.yaml
-mode: strict
-loop: false
-waypoints:
-  - {x: 107.5, y: -133.2, z: 0.3}
-  - {x: 150.0, y: -130.5, z: 0.3}
-  - {x: 200.3, y: -128.8, z: 0.3}
-  - {x: 250.8, y: -125.1, z: 0.3}
-```
-
-相应的 pickle 文件 (`.pkl`) 会自动生成供内部使用。
-
-#### 路线跟随模式
-
-- **`strict`**: 车辆使用 GlobalRoutePlanner 跟随路径点
-  - 路径点扩展为完整的道路拓扑感知路径
-  - 尊重车道、交叉口和道路结构
-  - 示例: 8 个用户路径点 → 450+ 个道路路径点
-
-- **`disabled`**: 忽略路线,使用默认自动驾驶
-
-- **未指定路线**: 默认自动驾驶行为(向后兼容)
-
-#### 创建路线
-
-使用交互式路线编辑器:
-
-```bash
-python3 tools/editor_route.py --map Town02_Opt --name my_route
-```
-
-**特性:**
-- 在地图上可视化选择路径点
-- 使用 GlobalRoutePlanner 实时拓扑感知路径预览
-- 自动检测循环路线(首尾路径点在 5 米内)
-- 撤销支持 (Ctrl+Z)
-- 保存 YAML(人类可读)和 PKL(内部)格式
-
-**控制:**
-- 左键点击: 添加路径点
-- 右键点击圆圈: 删除路径点
-- Ctrl+Z: 撤销
-- Enter: 保存并退出
-- Escape: 取消
-
-#### 实现细节
-
-**路径规划过程:**
-
-1. **用户输入**: 在路线编辑器或 YAML 中定义 3-8 个关键路径点
-2. **GlobalRoutePlanner**: 计算路径点之间的完整道路路径
-   - 使用 CARLA 的道路拓扑图
-   - 尊重车道标记、转弯限制、交叉口
-3. **路线扩展**: 路径点扩展到数百个道路路径点
-4. **BasicAgent**: 沿着完整路径导航车辆
-   - 使用 LocalPlanner 进行轨迹控制
-   - 用于转向、油门、刹车的 PID 控制器
-
-**验证规则:**
-- 至少需要 2 个路径点
-- 每个路径点必须有 x、y、z 坐标
-- 在配置加载期间验证路线文件
-- 无效的路线文件会触发 ConfigValidationError
-
-### 配置验证
-
-ConfigManager 验证:
-
-1. **文件大小**: 最大 10MB (安全性)
-2. **YAML 语法**: 有效的 YAML 结构
-3. **必需字段**: 所有必需字段都存在
-4. **传感器类型**: 匹配 CARLA 1.0 API
-5. **地图** 连接时按服务端列出的地图名称校验。
-6. **天气**: 有效的天气预设
-7. **物理约束**: `fixed_delta_seconds <= max_substep_delta_time * max_substeps`
-
-### YAML 高级特性
-
-#### 锚点和别名
-
-使用 YAML 锚点重用配置:
-
-```yaml
-sensor_templates:
-  # 使用锚点定义模板
-  base_camera: &base_camera
-    type: sensor.camera.rgb
-    image_size_x: 800
-    image_size_y: 600
-    fov: 90.0
-
-actors:
-  - type: vehicle.tesla.model3
-    sensors:
-      # 重用模板并覆盖特定字段
-      - <<: *base_camera
-        name: front_camera
-        spawn_point: {x: 2.0, y: 0.0, z: 2.0}
-
-      - <<: *base_camera
-        name: rear_camera
-        spawn_point: {x: -2.0, y: 0.0, z: 2.0, yaw: 180.0}
-```
-
-#### 注释
-
-YAML 支持内联和块注释:
-
-```yaml
-recording:
-  frame_total: 12000        # 要录制的总帧数
-  frame_step: 3             # 每 3 帧保存一次
-```
-
----
-
-## API 参考
-
-### ConfigManager API
+离线校验配置，列出地图、天气预设和传感器 ID。`CARLA_MAP` 仅对按名称加载的配置生效。
 
 ```python
-from config.config_manager import ConfigManager, ConfigValidationError
+from config.config_manager import ConfigManager
 
-# 初始化
-config_manager = ConfigManager(config_root="/path/to/config")
-
-# 加载配置文件
-config = config_manager.load_profile("kitti")
-
-# 加载自定义配置文件
-config = config_manager.load_config("/path/to/config.yaml")
-
-# 列出可用配置文件
-profiles = config_manager.list_profiles()
-
-# 验证配置
-try:
-    config = config_manager.load_profile("my_profile")
-except ConfigValidationError as e:
-    print(f"验证错误: {e}")
+cm = ConfigManager()
+demo = cm.load_config("config/profiles/demo.yaml")
+maps = {
+    cm.load_config(cm.profiles_dir / f"{name}.yaml")["recording"]["map"]
+    for name in cm.list_profiles()
+}
+print(sorted(maps))
+print(sorted(cm.VALID_WEATHER_PRESETS))
+print(sorted(cm.VALID_SENSOR_TYPES))
 ```
 
-### 录制与传感器 API
+- YAML 上限 10 MiB。语法、字段、重名和属性错误抛出 `ConfigValidationError`。用 `client.get_available_maps()` 核对服务端地图。
+- 同步步长不超过 0.1 秒。慢速周期传感器的 `sensor_tick / fixed_delta_seconds` 须为 `frame_step` 的正因数。
+- 视角和信号灯配时见[默认配置](../config/profiles/default.yaml)。省略 `traffic_lights` 沿用地图配时，该节加 `record_states: true` 记录灯态。
+- [背景交通](TRAFFIC_POPULATION_CN.md#日常配置)在固定出生点外另加 `other_vehicles.count` 辆随机车辆。
 
-从会话入口加载配置并管理世界。自定义场景可覆写 `before_tick(step)` 和 `on_sample(snapshot)`。
+## 录制与验证
+
+预留端口 3670–3673。示例自动启停服务，用光追显卡录三帧鱼眼和 HSS。将 `source` 换成上例路径可单录 RGB。
 
 ```python
 from pathlib import Path
-from config.config_manager import ConfigManager
 from config.capture import RecorderOptions
-from recorder.session import DataRecorder
+from config.config_manager import ConfigManager
 from core.verification import verify_recording
+from recorder.session import DataRecorder
 
 source = Path("config/profiles/fisheye_hss.yaml")
 request = ConfigManager().load_request(source)
-session = DataRecorder(RecorderOptions(port=3670, launch_server="capture"))
-directory = session.record(request)
-print(verify_recording(directory, source))
+options = RecorderOptions(port=3670, launch_server="capture")
+directory = DataRecorder(options).record(request)
+report = verify_recording(directory, source)
+if not report["passed"]:
+    raise RuntimeError(report["error"])
+print(directory, report["verified_frame_groups"])
 ```
 
-### 变换工具
+勿修改请求。指定源文件时逐字节复验（含注释）。`capture.resolved.yaml` 固化外部路线。
+
+[继承会话](ARCHITECTURE_CN.md#单次采集和场景控制)时先调用父类初始化。控制后用 `before_tick(step)`，写盘后、提交索引前用 `on_sample(snapshot)`。钩子内禁止推进时钟。
+
+## 控制场景主体
+
+主体名称可省略，指定时须唯一。出生点用索引或右手系位姿（米、度）。在独占场景中设置天气和位姿时注意[坐标转换](../recorder/carla_transform.py)。
 
 ```python
-from core.geometry import Transform, Location, Rotation
+import carla
+from core.geometry import Transform
 from recorder.carla_transform import transform_to_carla_transform
 
-# 创建变换
-transform = Transform(
-    Location(x=10.0, y=5.0, z=2.0),
-    Rotation(pitch=0.0, yaw=90.0, roll=0.0)
-)
-
-# 转换为 CARLA 变换
-carla_transform = transform_to_carla_transform(transform)
-
-# 应用到 actor
-actor.set_transform(carla_transform)
+def configure_scene(world, actor, pose: Transform):
+    world.set_weather(carla.WeatherParameters(cloudiness=80.0))
+    actor.set_transform(transform_to_carla_transform(pose))
+    return world.get_map().get_spawn_points()
 ```
 
----
+**路线。** 用[编辑器](USER_GUIDE_CN.md#路线编辑器)或手写至少两个 CARLA 原生坐标点 `x, y, z`。每车二选一。
 
-## 高级用法
-
-### 自定义生成点
-
-在地图中查找生成点:
-
-```python
-import carla
-
-client = carla.Client('localhost', 2000)
-world = client.get_world()
-spawn_points = world.get_map().get_spawn_points()
-
-for i, point in enumerate(spawn_points):
-    print(f"生成点 {i}: {point.location}")
-```
-
-### 基础设施 (V2X) 录制
-
-包含路侧传感器用于 V2X 场景:
+- [文件路线](../routes/Town02_example_route.yaml)放在 `routes/`，上限 1 MiB，严格模式须匹配地图。
 
 ```yaml
-actors:
-  - type: infrastructure
-    name: rsu_intersection_1
-    spawn_point:
-      x: 41
-      y: -240
-      z: 15.0
-    sensors:
-      - type: sensor.camera.rgb
-        name: infra_camera
-        spawn_point: {x: 0.0, y: 0.0, z: 0.0}
+route: {from_file: Town02_example_route.yaml, mode: strict, speed_kmh: 20}
 ```
 
-### 多车辆同步录制
+- [内联路线](../config/profiles/route_example.yaml)用 `route.waypoints`，循环加 `loop: true`。`strict` 模式由 `GlobalRoutePlanner` 规划，`BasicAgent` 跟随。
 
-配置具有不同传感器设置的多个车辆:
+`parked: true` 与 `route` 互斥。行驶车辆省略路线或设 `mode: disabled` 即由 [Traffic Manager](../recorder/simulation.py) 自动驾驶，统一设置同步、车距、车速和种子。默认端口为 RPC + 3（托管）或 8000（外部串行）。
 
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    sensors: [...]
+**V2X。** CAM 依赖车辆动力学。车辆和虚拟路侧单元可在范围内互发广播。[无线参数](../config/profiles/v2x_test.yaml) · [UTF-8 发送](../recorder/v2x_sensor.py)
 
-  - type: vehicle.audi.a2
-    name: following_vehicle
-    spawn_point: 76
-    sensors: [...]
+```text
+sensor.other.v2x          CAM, vehicles only
+sensor.other.v2x_custom   CustomV2XSensor.send_text, vehicles and infrastructure
 ```
 
-所有车辆使用 CARLA 的同步模式同步。
+自定义广播自动携带类型（`VEHICLE` 或 `RSU`）、名称和 CARLA 世界坐标（米）。
 
-### 基于路线的数据采集
+```json
+{"type":"RSU","name":"infrastructure_rsu","location":{"x":90,"y":180,"z":5}}
+```
 
-配置车辆跟随特定路径以进行可重复的数据采集:
-
-#### 创建自定义路线
+**鸟瞰图。** 独占服务加载 Town02，拼接 RGB、深度、归一化深度及语义 PNG，保存 `metadata.json`。高度用米，视场角用度，瓦片尺寸用像素。
 
 ```bash
-# 启动 CARLA 服务器
-cd $CARLA_ROOT && ./CarlaUnreal.sh
-
-# 使用交互式编辑器创建路线
-python3 tools/editor_route.py --map Town02_Opt --name highway_loop
-
-# 在地图上点击路径点,沿着您想要的路径
-# 按 Enter 保存
+python tools/capture_map_bev.py --map Town02_Opt --output bev_output \
+  --height 120 --fov 60 --overlap 0.15 --resolution 2000
 ```
 
-#### 在配置中使用路线
+## 扩展与测试
 
-**方法 1: 从文件加载**
+1. [新增传感器](ARCHITECTURE_CN.md#新增传感器)时更新[属性](../config/sensor_attributes_1_0.json)和[布局](../config/sensor_catalog.py)，实现 `Sensor.save_to_disk_impl`，CSV 可用 `TableSensor`。在 [SENSOR_WRITERS](../recorder/actor_factory.py) 注册并添加[离线解码](../core/verification/)。
+2. 新标注格式复用[帧对齐](../label_tools/recordings.py)，参考 [KITTI](../label_tools/kitti_objects_label.py) 或 [YOLO](../label_tools/yolo_label.py)。测试输出并同步双语文档。
 
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      from_file: highway_loop.yaml
-    sensors:
-      - type: sensor.camera.rgb
-        name: front_camera
-        spawn_point: {x: 2.0, y: 0.0, z: 2.0}
-      - type: sensor.lidar.ray_cast
-        name: lidar
-        spawn_point: {x: 0.0, y: 0.0, z: 2.5}
-```
-
-**方法 2: 内联路径点**
-
-```yaml
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      mode: strict
-      loop: true
-      waypoints:
-        - {x: 107.5, y: -133.2, z: 0.3}
-        - {x: 150.0, y: -130.5, z: 0.3}
-        - {x: 200.3, y: -128.8, z: 0.3}
-        - {x: 180.5, y: -170.8, z: 0.3}
-    sensors: [...]
-```
-
-#### 路线跟随行为
-
-当路线配置为 `mode: strict` 时:
-
-1. **启动时**: GlobalRoutePlanner 计算完整的道路路径
-   - 输入: 用户的 8 个路径点
-   - 输出: 450+ 个遵循拓扑的道路路径点
-   - 控制台: `Vehicle 'ego_vehicle' configured with route: 8 waypoints expanded to 453 road waypoints (LOOP)`
-
-2. **录制期间**: BasicAgent 跟随路径
-   - 保持车道纪律
-   - 遵守交通灯(可选)
-   - 正确处理交叉口
-   - 如果 `loop: true` 则循环回到起点
-
-3. **数据采集**: 车辆每次录制都遵循相同路径
-   - 可重复的数据集采集
-   - 一致的光照/天气条件
-   - 多次采集的相同视角比较
-
-#### 示例: 用于连续录制的循环路线
-
-```yaml
-# config/profiles/continuous_loop.yaml
-recording:
-  frame_total: 50000        # 长时间录制
-  frame_step: 1
-  map: Town02_Opt
-  weather: ClearNoon
-
-actors:
-  - type: vehicle.tesla.model3
-    name: ego_vehicle
-    spawn_point: 73
-    route:
-      from_file: continuous_loop.yaml
-    sensors:
-      - type: sensor.camera.rgb
-        name: front_camera
-        spawn_point: {x: 2.0, y: 0.0, z: 2.0}
-        image_size_x: 1920
-        image_size_y: 1080
-```
-
-运行:
-```bash
-python3 data_recorder.py --config config/profiles/continuous_loop.yaml
-```
-
-车辆将持续循环采集数据,直到达到 `frame_total`。
-
-### 自定义天气条件
-
-以编程方式应用自定义天气参数:
-
-```python
-import carla
-
-world = client.get_world()
-weather = carla.WeatherParameters(
-    cloudiness=80.0,
-    precipitation=30.0,
-    sun_altitude_angle=70.0
-)
-world.set_weather(weather)
-```
-
-### 交通管理器配置
-
-[configure_traffic_manager](../recorder/simulation.py) 校验端口，设置同步模式、跟车距离、速度和随机种子，并登记清理动作。自管服务使用 RPC 端口加 3，外部单实例默认使用 8000。
-
----
-
-## 扩展工具包
-
-### 添加新的传感器类型
-
-按[新增传感器流程](ARCHITECTURE_CN.md#新增传感器)注册蓝图属性、写入器和离线解码。使用 `SENSOR_WRITERS` 将蓝图 ID 映射到写入器类，统一由 `ActorTree` 批量挂载。共享 CSV 参考 `recorder/gnss.py`。
-
-### 添加新的数据集格式
-
-1. **在 `label_tools/` 中创建标注脚本:**
-
-```python
-# label_tools/my_format_label.py
-
-def convert_to_my_format(raw_data_path, output_path):
-    # 加载原始数据
-    # 转换为数据集格式
-    # 写入输出文件
-    pass
-```
-
-2. **遵循现有模式** 从 `kitti_objects_label.py` 或 `yolo_label.py`
-
-3. **添加文档** 到 USER_GUIDE_CN.md
-
-### 自定义配置文件
-
-为特定场景创建专用配置文件:
-
-```yaml
-# config/profiles/urban_night.yaml
-recording:
-  map: Town03_Opt
-  weather: ClearNight
-  frame_total: 5000
-
-# 高灵敏度夜间相机
-sensor_templates:
-  night_camera: &night_camera
-    type: sensor.camera.rgb
-    image_size_x: 1920
-    image_size_y: 1080
-    fov: 90.0
-    exposure_mode: manual
-    exposure_compensation: 0.5
-```
-
----
-
-## 开发工作流
-
-### 设置开发环境
+遵循 PEP 8，功能分支测试后再提合并请求，排除实录。
 
 ```bash
-# 克隆代码库
-git clone --branch migration/carla-1.0 https://github.com/KevinLADLee/carla_dataset_tools.git
-cd carla_dataset_tools
-
-# 创建虚拟环境
-python3 -m venv venv
-source venv/bin/activate
-
-# 安装依赖
-pip install -r requirements.txt
-
-# 安装开发工具
-pip install pytest black flake8
+python -m unittest tests.test_architecture
+python -m unittest discover -s tests
+git diff --check
 ```
 
-### 运行测试
+用 `python tools/debug_info.py --port 2000` 查出生点。给 `data_recorder.py` 加 `--verbose` 对比步进与写盘耗时。按索引核对回调帧号和时间戳，重测[传感器](SENSOR_ACCEPTANCE_CN.md)和[录制](ARCHITECTURE_REGRESSION_CN.md)。
 
-```bash
-# 验证所有配置文件
-python3 tools/config_validate.py --all
-
-# 测试配置加载
-python3 -c "from config.config_manager import ConfigManager; \
-             cm = ConfigManager('config'); \
-             config = cm.load_profile('default'); \
-             print('成功!')"
-```
-
-### 代码风格
-
-遵循 PEP 8 指南:
-
-```bash
-# 格式化代码
-black data_recorder.py
-
-# 检查风格
-flake8 recorder/ --max-line-length=100
-```
-
-### Git 工作流
-
-```bash
-# 创建功能分支
-git checkout -b feature/my-new-feature
-
-# 进行更改并提交
-git add .
-git commit -m "Add: 我的新功能"
-
-# 推送到远程
-git push origin feature/my-new-feature
-```
-
-### 调试技���
-
-1. **启用 CARLA 日志:**
-```python
-import logging
-logging.basicConfig(level=logging.DEBUG)
-```
-
-2. **检查传感器回调:**
-```python
-def _on_data(self, data):
-    print(f"接收数据: {data.frame} 在 {data.timestamp}")
-    # 处理数据
-```
-
-3. **验证生成点:**
-```bash
-python3 tools/debug_info.py --map Town02_Opt
-```
-
-4. **监控性能:**
-```python
-import time
-start = time.time()
-# ... 操作 ...
-print(f"操作耗时 {time.time() - start:.3f}s")
-```
-
----
-
-## 贡献
-
-欢迎贡献! 贡献领域:
-
-- 额外的数据集格式支持 (nuScenes, Waymo 等)
-- 增强文档和示例
-- 错误修复和性能改进
-- 新的传感器类型或功能
-
-请向主代码库提交拉取请求。
-
----
-
-[← 返回 README](../README_CN.md) | [用户指南 ←](USER_GUIDE_CN.md)
+[项目首页](../README_CN.md) · [用户指南](USER_GUIDE_CN.md) · [开发流程](../AGENTS.md)

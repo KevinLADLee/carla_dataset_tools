@@ -1,61 +1,52 @@
-# CARLA 1.0 色板、平面、双车遮挡与通信距离验收
+# CARLA 1.0 受控目标验收
 
 [English version](CONTROLLED_TARGETS.md)
 
-## 录制前约定
+配套服务和 wheel 固定步长，存世界帧、时间、原始载荷、配置、独立真值与测量供离线复算。相机不得缺帧，时差 ≤1 µs。[相机](SENSOR_CAMERAS_CN.md) · [通信](SENSOR_LIDAR_NAV_V2X_CN.md)
 
-使用 CARLA 1.0 服务端与配套 wheel，固定仿真步长。逐帧保留世界帧号、仿真时间、传感器原始载荷、有效配置、独立真值和测量结果。密集相机须逐帧到齐，测量与世界时钟之差 ≤1 µs。每项都要能从落盘文件独立重算。以下门槛沿用[相机专表](SENSOR_CAMERAS_CN.md)和[通信专表](SENSOR_LIDAR_NAV_V2X_CN.md)。
+## 色板与深度平面
 
-| 项目 | 独立参考与通过条件 | 错误对照 |
+固定曝光、天气、机位。预热后各预设 20×20 像素内区须连续 ≥3 帧达标。漫反射板目标通道中位数比其余两路均高 ≥20 级（8 位）。[24 位深度](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#depth-camera)按 RGB 低位在前换算为米。正对平面中心区域深度中位数与真值之差 ≤0.10 m。交换红蓝须拒红蓝板及两平面。
+
+[Town10HD_Opt 817199–817206](#evidence-1)，正式写入 8 张 RGB 和 16 张深度 PNG。俯拍投影三箱中心，两同轴相机对准立方体面，五射线复核。[PNG 反例](#evidence-2)
+
+| 参考 | 实测 | 红蓝互换 |
 | --- | --- | --- |
-| RGB 色板 | 使用已知红、绿、蓝三块漫反射色板及其几何位置，固定天气、曝光与机位。每块取预先指定、避开边缘的 20×20 像素。预热后至少连续 3 帧，每帧每块的目标通道中位数比另外两个通道的中位数均高 ≥20 个 8 位色阶。 | 交换 R/B 后每帧红板和蓝板均须失败。 |
-| 深度平面 | 平面正对光轴，独立几何真值分别为 5 m 和 15 m。每个距离预热后至少连续 3 帧，解码原始 24 位 PNG。中心 20×20 像素的中位深度与光心到平面的距离之差每帧 ≤0.10 m。保存每帧位姿、参考距离和误差。 | 交换 R/B 后两个距离的判定均须失败。 |
-| 同类双车遮挡 | 两辆同类小汽车有不同的世界 actor ID。用已知相机和车辆几何独立指定内部 ROI。至少连续 3 帧双车可见、3 帧目标完全遮挡、3 帧重新可见。可见时每辆车的 ROI ≥100 个像素，其中 ≥99% 须为车辆类别 14 和该车实例码，两车实例码不同。完全遮挡期间目标仍在世界快照内，实例图中目标可见像素为 0。前后同一世界 actor 应接回同一实例码，记录所有过渡帧。 | 将另一辆车的码复制给目标，或在重现时交换身份，验收须失败。 |
-| V2X 超距 | 分别验证原生 CAM 与自定义协议。固定并导出两端实际生效的距离阈值和无线配置，逐帧用两端世界位姿计算距离。近距 → 超距 → 返回近距，每段至少 20 个同步 tick，每段留足协议发送周期。超距段每帧距离须大于阈值。两次近距均要求双向收到可确认来自对端的消息，超距稳定段应为零。自定义端持续发送含发送方、序号及发送帧的可识别负载，CAM 核对站号。保存跨界首帧、收发日志、回调状态与排空证据，并单列跨界在途包。 | 在超距数据副本中加入一个看似来自对端的有效包必须失败。接收器需要能判别近距未收、跨距漏包与跨界在途，不能只依据空输出文件判定通过。 |
+| 红/绿/蓝 | 最小优势 87.5 / 91 / 85 | 红蓝逐帧失败 |
+| 5 m | 4.999698 m，最大误差 0.303 mm | 661.240 m |
+| 15 m | 14.999689 m，最大误差 0.312 mm | 22.812 m |
 
-深度解码按红、绿、蓝从低到高组合 24 位整数，再缩放到米。实例码使用 G 低字节、B 高字节，通过几何投影与 Python 世界中的 actor 对应。无线实验验证 `filter_distance` 的距离上限，范围内能否收到报文还取决于接收灵敏度、传播模型与 CAM 发送周期。[官方深度编码](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#depth-camera) · [官方实例编码](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#instance-segmentation-camera) · [官方 V2X 参数](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#v2x-sensors-blueprint-attributes)
+## 同类双车遮挡
 
-## 实录结果
+固定相机拍两辆 Tesla Model 3。用首帧几何将世界 ID 分别关联到不同[实例码](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#instance-segmentation-camera)（G + 256 × B）。近车横移，双车可见、远车全遮、同码重现各须连续 ≥3 帧。可见内区 ≥100 像素，其中 ≥99% 为类别 14 且码正确。全遮时快照仍有车，图中零像素。存位姿、区域、射线及所有过渡帧。
 
-### 色板与深度平面
+[默认 Low 第 467101 帧](#evidence-3)露出 10×10 区域中心及四角五射线均命中，远车却从零像素到下帧才有 1,800。仅用 [`-ExecCmds`](#evidence-4) 在 62385 复现。[掩码](#evidence-5)
 
-Town10HD_Opt 中使用三块平坦纸箱面，分别通过 CARLA Python API 赋予纯红、纯绿、纯蓝的漫反射纹理。固定相机从上方拍摄，以几何中心投影选取区域。两台深度相机沿同一光轴正对立方体平面，另用五条世界射线核对参考平面。三台相机均使用本项目的生产写入器。在世界帧 817199–817206 逐帧解码 8 张 RGB 和 16 张深度 PNG。[逐帧颜色、投影位置、深度和通道反例](#evidence-1) · [交换三个原始 PNG 的 R/B 后复核](#evidence-2)
+Linux Shipping Low 独立用户目录载入[三项配置](../config/rendering/visibility.ini)。两轮各 17 帧，可见、入遮、全遮、露出、可见依次 4、2、5、2、4 帧。纯度 100%，零时差。重现首帧[换码或复制](#evidence-6)均被拒。下表按远/近排序。仅验证该机位与组合设置。
 
-| 测量 | 结果 |
-| --- | --- |
-| 红、绿、蓝目标通道相对于其余通道的最小优势 | 分别为 87.5、91、85 个色阶，8 帧均达标。红蓝通道互换后，红板与蓝板在每帧均失败。 |
-| 5 m 参考平面 | 中心区域中位数 4.999698 m，最大误差 0.303 mm。交换 R/B 后误读为 661.240 m。 |
-| 15 m 参考平面 | 中心区域中位数 14.999689 m，最大误差 0.312 mm。交换 R/B 后误读为 22.812 m。 |
+| 帧段 | 世界 ID | 稳定实例码 | 重现帧及像素 |
+| --- | --- | --- | --- |
+| [78373–78389](#evidence-7) | 25 / 26 | 1606 / 1689 | 78384 · 1,278 |
+| [187987–188003](#evidence-8) | 28 / 29 | 1790 / 1873 | 187998 · 1,278 |
 
-### 同类双车遮挡
+## V2X 距离
 
-固定实例相机拍摄两辆 Tesla Model 3，近车横移并完全挡住远车，然后从另一侧移开。每帧保留两车世界快照、相机位姿、预先指定的车身内部区域和世界射线。每轮 17 帧依次覆盖双车可见 4 帧、进入遮挡 2 帧、完全遮挡 5 帧、开始露出 2 帧和两车重新可见 4 帧。实例码在本轮首个可见帧按几何关联，此后用同一码核对。
+[`filter_distance`](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#v2x-sensors-blueprint-attributes) 仅设上限，接收还看灵敏度、传播和 CAM 周期。存两端参数，逐帧由位姿算距离。近、远、近每段同步 ≥20 步，覆盖发送周期。两次近距 CAM 和自定义均须双向有包，超限稳定段零包。记跨界帧、在途包、回调及排空，空文件不足为证。
 
-默认 Low 渲染在第 467101 帧漏画了远车。几何上已露出的 10×10 区域中，中心与四角的射线均命中远车，但整幅实例图中该车为 0 像素，下一帧才出现 1,800 像素。另一次仅通过启动参数 `-ExecCmds` 传入渲染配置，在第 62385 帧重现同样问题。[默认渲染失配](#evidence-3) · [启动参数对照](#evidence-4) · [两种渲染的原始实例掩码对照图](#evidence-5)
+[Town10HD_Opt 逐帧记录](#evidence-9)。等高，WINNER，固定 CAM 周期，零衰落，每段 24 帧，步长 0.1 s。CAM 核对站号，自定义消息逐帧交替文本与二进制（`0xff,0x00`），核发送方、序号、帧及字节。双向计数一致。
 
-在独立 Unreal 用户目录载入三项遮挡剔除配置后，同一轨迹两轮均通过，所有过渡帧参加验收。下表的世界 ID 和实例码按“远车 / 近车”排列。两轮的可见内部区域纯度均为 100%，相机与世界时钟最大差均为 0。将重现首帧 PNG 中的两车实例码互换，或把近车码复制给远车，验收均在该帧失败。此结果覆盖本机 Linux Shipping、Low 及该双车机位，三项设置作为组合验证。[配置模板](../config/rendering/visibility.ini) · [原始 PNG 错误注入](#evidence-6)
-
-| 世界帧 | 世界 ID | 同一轮遮挡前后的实例码 | 完全遮挡 | 再现首帧 |
-| --- | --- | --- | --- | --- |
-| [78373–78389](#evidence-7) | 25 / 26 | 1606 / 1689 | 连续 5 帧，远车 0 像素 | 78384，远车 1,278 像素 |
-| [187987–188003](#evidence-8) | 28 / 29 | 1790 / 1873 | 连续 5 帧，远车 0 像素 | 187998，远车 1,278 像素 |
-
-### V2X 通信距离
-
-Town10HD_Opt 两辆车在同一高度，双方各装一台原生 CAM 和一台自定义收发器。使用 WINNER 传播模型、固定 CAM 周期和零衰落，世界步长 0.1 s。按快照还原双端距离，每段 24 帧。自定义端每帧发送，交替使用文本和含 `0xff,0x00` 的二进制；逐条按站号、发送序号、仿真帧和原始字节核对。下表为每一端收到对方的消息数，两个方向分别核验且计数相同。[逐帧距离与接收账本](#evidence-9)
-
-| 原生距离阈值 | 站间距离 | 每端 CAM | 每端自定义 |
+| 上限（米） | 间距（米） | 每端 CAM | 每端自定义 |
 | --- | --- | ---: | ---: |
-| 35 m | 34 m，初始近距 | 14 | 24 |
-| 35 m | 36 m，超距 | 0 | 0 |
-| 35 m | 34 m，返回近距 | 15 | 24 |
-| 37 m | 36 m，同一位置阳性对照 | 14 | 24 |
+| 35 | 34 | 14 | 24 |
+| 35 | 36 | 0 | 0 |
+| 35 | 34 | 15 | 24 |
+| 37 | 36 | 14 | 24 |
 
-35 m 实录覆盖 1857703–1857774。第 1857727 帧首次超距，此后连续 24 帧四个接收端均无对端消息。回到近距后双向通信恢复。四条原生有序流均收到末帧之后的回调，封闭了接收窗口。自定义包的最大投递延迟为 1 tick，两个跨界点均无前一阶段的自定义包。把一条有效对端 CAM 或一条与发送账本匹配的自定义消息注入超距帧，验收均检出。此前同高、几何传播模型的先导实验未建立近距阳性，距离结论取自有双向阳性的 WINNER 实录。[35 m 主实录](#evidence-10) · [37 m 阳性对照](#evidence-11) · [两类超距错误注入](#evidence-12)
+[35 m 实录](#evidence-10)覆盖 1857703–1857774，1857727 帧起连续超距 24 帧。四路末帧后均有回调。自定义延迟 ≤1 步，无跨界残包。[37 m 对照](#evidence-11)在 36 m 恢复接收。[超距注入](#evidence-12)的有效 CAM 或与账本匹配的自定义包均检出。几何模型近距无阳性，结论仅据 WINNER。
 
 ## 复跑
 
-从仓库根目录使用配套虚拟环境。以下命令可在服务端关闭后，对本次完整原始数据重算结果。
+仓库根目录离线复验。
 
 ```sh
 audit=raw_data/audits/controlled-targets-ujoaPu
@@ -66,7 +57,7 @@ audit=raw_data/audits/controlled-targets-ujoaPu
 .venv/bin/python tests/smoke_v2x_range.py "$audit/v2x/widen37"
 ```
 
-重新实录双车时，从独立用户目录启动带渲染的服务。把版本库中的模板作为启动输入保留，Unreal 退出时可能重写生成目录内的配置。
+遮挡实录用独立渲染目录，保留模板，Unreal 可能重写副本。
 
 ```sh
 render_dir=$(mktemp -d)
@@ -74,7 +65,7 @@ install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engin
 ../CARLA_1.0/Carla-1.0-Linux-Shipping/CarlaUnreal.sh -RenderOffScreen -quality-level=Low -nosound -carla-rpc-port=3060 "-UserDir=$render_dir"
 ```
 
-在另一个终端运行下列命令。每个输出目录须为新目录。`--port` 指向实验独占的服务，按顺序复跑时可共用同一端口。相机需要启用渲染，V2X 可用独立无渲染服务。
+另开终端，使用新目录。各端口需独占服务，也可共用一端口串行。相机必须渲染，V2X 可关闭。
 
 ```sh
 .venv/bin/python tests/smoke_vehicle_instance_occlusion.py raw_data/repeat-occlusion --record --port 3060
@@ -83,19 +74,19 @@ install -D config/rendering/visibility.ini "$render_dir/Saved/Config/Linux/Engin
 .venv/bin/python tests/smoke_v2x_range.py raw_data/repeat-v2x-37 --record --widen-range --port 3080
 ```
 
-## 本地验证资料
+## 本地证据
 
-以下路径相对于采集机上的仓库根目录。实录数据和生成的报告未纳入 Git。
+采集机目录 `raw_data/audits/controlled-targets-ujoaPu/`，数据和报告均未入库。
 
-- <a name="evidence-1"></a>逐帧颜色、投影位置、深度和通道反例 — `raw_data/audits/controlled-targets-ujoaPu/color-depth/take03/acceptance.json`
-- <a name="evidence-2"></a>交换三个原始 PNG 的 R/B 后复核 — `raw_data/audits/controlled-targets-ujoaPu/color-depth/negative_png_controls.json`
-- <a name="evidence-3"></a>默认渲染失配 — `raw_data/audits/controlled-targets-ujoaPu/occlusion/take01/failure.json`
-- <a name="evidence-4"></a>启动参数对照 — `raw_data/audits/controlled-targets-ujoaPu/occlusion/take02/failure.json`
-- <a name="evidence-5"></a>两种渲染的原始实例掩码对照图 — `raw_data/audits/controlled-targets-ujoaPu/occlusion/reappearance-comparison.png`
-- <a name="evidence-6"></a>原始 PNG 错误注入 — `raw_data/audits/controlled-targets-ujoaPu/occlusion/take03/raw_negative_controls.json`
-- <a name="evidence-7"></a>78373–78389 — `raw_data/audits/controlled-targets-ujoaPu/occlusion/take03/acceptance.json`
-- <a name="evidence-8"></a>187987–188003 — `raw_data/audits/controlled-targets-ujoaPu/occlusion/take04/acceptance.json`
-- <a name="evidence-9"></a>逐帧距离与接收账本 — `raw_data/audits/controlled-targets-ujoaPu/v2x/record02/measurements.csv`
-- <a name="evidence-10"></a>35 m 主实录 — `raw_data/audits/controlled-targets-ujoaPu/v2x/record02/acceptance.json`
-- <a name="evidence-11"></a>37 m 阳性对照 — `raw_data/audits/controlled-targets-ujoaPu/v2x/widen37/acceptance.json`
-- <a name="evidence-12"></a>两类超距错误注入 — `raw_data/audits/controlled-targets-ujoaPu/v2x/record02/negative_controls.json`
+- <a name="evidence-1"></a>`color-depth/take03/acceptance.json`
+- <a name="evidence-2"></a>`color-depth/negative_png_controls.json`
+- <a name="evidence-3"></a>`occlusion/take01/failure.json`
+- <a name="evidence-4"></a>`occlusion/take02/failure.json`
+- <a name="evidence-5"></a>`occlusion/reappearance-comparison.png`
+- <a name="evidence-6"></a>`occlusion/take03/raw_negative_controls.json`
+- <a name="evidence-7"></a>`occlusion/take03/acceptance.json`
+- <a name="evidence-8"></a>`occlusion/take04/acceptance.json`
+- <a name="evidence-9"></a>`v2x/record02/measurements.csv`
+- <a name="evidence-10"></a>`v2x/record02/acceptance.json`
+- <a name="evidence-11"></a>`v2x/widen37/acceptance.json`
+- <a name="evidence-12"></a>`v2x/record02/negative_controls.json`

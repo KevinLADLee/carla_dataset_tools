@@ -1,88 +1,52 @@
-# Capture architecture regression results
+# Capture architecture regression
 
 [Chinese version](ARCHITECTURE_REGRESSION_CN.md)
 
-See [capture architecture](ARCHITECTURE.md) for module responsibilities, data flow and extension examples. This page records acceptance criteria and local results for each regression run. Git ignores the raw data and reports under `raw_data/`.
+The three [architecture](ARCHITECTURE.md) checks below cover short runs and archive replay. A [later live regression](POST_REFACTOR_REGRESSION.md) aligned 7,200 Town10HD groups across three segments and recovered all 100 dual-server jobs after server loss and scheduler restart.
 
-After refactoring the main capture path, we also tested [long Town10HD recordings and dual-server recovery](POST_REFACTOR_REGRESSION.md). All 7,200 frame groups across three recordings aligned. All 100 dual-server jobs passed after a server outage and scheduler restart.
+## Main capture path · `301b070`
 
-## Acceptance criteria for the main capture path
+Preserve CLI, YAML, hooks, timing and archive formats. Require the following behaviors.
 
-Use `301b070` as the behavioral baseline. Preserve the CLI, YAML, scene hooks, clock, archive and batch formats.
+- Freeze source, original bytes, map override and effective config on load. Reloads, file replacement and environment changes cannot affect the shared request. Keep simulator and recorder imports out of scheduling.
+- First checkpoint failure means `failed`. Later failures preserve the committed prefix as `partial`. Success requires every planned group and cleanup.
+- Align publication, discovery and verification. Exclude superseded and unpublished attempts, avoid recapture after restart and verify using only `config/` and `core/`. Keep QA independent of preview layouts.
 
-1. Resolve the original YAML, effective configuration, source and map override together at load time. Subsequent loads, source file replacement and environment changes must leave earlier requests intact. Batch and standalone captures share the same request definition. The scheduler process can run without importing the simulator or recorder.
-2. Count only committed index groups when determining the final failure state. Failure to commit the first segment yields `failed`. Failure on the last segment preserves the previous checkpoint and yields `partial`. Success still requires every planned frame group and complete resource cleanup.
-3. Batch publication, directory discovery and offline verification use the same publication rules. A restart must avoid duplicate captures, and downstream tools must exclude unpublished or superseded attempts. Deploying `config/` and `core/` alone supports verification. Specialized traffic checks are independent of preview layouts.
-4. Pass all unit and dependency tests. Repeat offline verification on five existing traffic recordings and the original 100-job serial and parallel batches. Compare the results with the original reports. Make short CARLA 1.0 Town10HD recordings with the same YAML. Compare standalone and batch capture paths, six fisheyes, HSS, world tracks and timestamps.
+Repeat the [original YAML](TRAFFIC_POPULATION.md) on CARLA 1.0 Town10HD_Opt, ClearNoon. Within a run, align by world frame and simulation time. Across runs, match named vehicles and pedestrians by name, background vehicles by spawn point and XYZ by relative step. All rows below had zero clock and position differences. Counts cover six RGB fisheyes, HSS and optional instance images.
 
-### Main capture results
-
-We used both original YAML files from the [traffic baseline](TRAFFIC_POPULATION.md) on CARLA 1.0, Town10HD_Opt, ClearNoon. We matched participants by vehicle name, background vehicle spawn point and pedestrian name, then compared world positions at corresponding relative steps. Within each recording, absolute frame IDs and simulation time aligned observations.
-
-| Run | World frames | Participants | Six fisheye RGB streams | HSS | Instance images | Maximum time offset | Maximum position difference from prior run |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Standalone, random traffic | 6164–6175 | 21 | 72 | 12 | 0 | 0 s | 0 m |
-| S2 job 1, same random traffic | 8430–8441 | 21 | 72 | 12 | 0 | 0 s | 0 m |
-| S2 job 2, mixed fixed and random traffic | 9842–9849 | 18 | 48 | 8 | 48 | 0 s | 0 m |
-
-- All three captures exited with code 0. All 32 groups and 272 observations passed verification. Resuming the batch left both job records and the publication manifest unchanged. Each job had one attempt and no additional recording. See the [segment comparison](#evidence-1) and [batch verification](#evidence-2).
-- Repeating offline verification on five traffic archives and the original 100-job serial and parallel batches reproduced all seven reports byte for byte. The archive with insufficient capacity still failed as expected. With preview, FFmpeg, the recorder and CARLA disabled, we repeated [occlusion checks](#evidence-3) on 480 existing frames. All three outputs matched byte for byte, and all three physical reappearances rendered on their first visible frame.
-- All 410 [unit tests](#evidence-4) passed. They covered dependency direction, isolation of requests from the environment, index write failures, out-of-order completion and rejection of mismatched attempts. This run covered short captures only. It excluded long recordings, parallel server outages and performance benchmarks.
-
-## Acceptance criteria for the traffic refactor
-
-Use `0b3f61a` as the behavioral baseline. Preserve YAML, commands, spawn order, sensors and archive format. Keep occlusion probes disabled by default.
-
-1. A single configuration module independent of CARLA resolves counts, radii, effective seeds and fixed participant counts. Capture, configuration summaries and verification share these rules. Preserve the input dictionary and allow standalone deployment of offline verification.
-2. The recording session obtains the spawn origin through an explicit interface. Fallback vehicle positions belong to one spawn plan. Preparing two plans in sequence with the same factory must keep their fallback positions separate. Separate pedestrian candidate selection from controller lifecycle management. Preserve cleanup on failure, handling of arrivals and a single world clock during sampling.
-3. Retain existing tests and add cases for plan isolation and configuration consistency. Recheck five previous runs covering random traffic, the same seed, a different seed, mixed traffic and insufficient capacity. Compare each with its original report. Record short Town10HD runs on CARLA 1.0 with the same YAML and check sampling, initial positions, per-frame tracks and synchronization of six fisheyes with HSS. World IDs can differ across runs.
-
-See [traffic module responsibilities](ARCHITECTURE.md#traffic-module-responsibilities).
-
-### Live comparisons after refactoring
-
-We started the server twice independently on CARLA 1.0, Town10HD_Opt, ClearNoon. Both short runs used unmodified YAML files from the [previous traffic regression](TRAFFIC_POPULATION.md). We matched named vehicles by name, background vehicles by map spawn point and pedestrians by name. We compared world XYZ coordinates frame by frame without relying on temporary world IDs.
-
-| Configuration | World frames | Participants | Decoded observations | Maximum clock offset | Maximum position difference from original |
+| Capture | Frames | Actors | RGB | HSS | Instance |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Random vehicles and pedestrians | 8721–8732 | 21 | 84 across six fisheyes and HSS | 0 s | 0 m |
-| Fixed and random actors | 7497–7504 | 18 | 104 across six fisheyes, six instance streams and HSS | 0 s | 0 m |
+| Single, random | 6164–6175 | 21 | 72 | 12 | 0 |
+| S2 job 1, random | 8430–8441 | 21 | 72 | 12 | 0 |
+| S2 job 2, mixed | 9842–9849 | 18 | 48 | 8 | 48 |
 
-Both runs reproduced the original vehicle and pedestrian samples, walking speeds, initial destinations and per-frame tracks. Rechecking the previous four complete archives and the failed archive with insufficient capacity yielded the same exit codes and five byte-identical JSON reports. All 401 unit tests passed. See the local [comparison report](#evidence-5). This regression covered short runs only.
+[All three](#evidence-1) exited 0 and passed 32 groups and 272 observations. [Batch replay](#evidence-2) kept both jobs, one attempt each and the same publication. Five traffic archives and two 100-job batches reproduced all seven reports byte for byte, including the expected capacity failure. [Occlusion QA](#evidence-3) reproduced three outputs exactly over 480 frames and caught all three first reappearances without preview, FFmpeg, recorder or CARLA. [410 unit tests](#evidence-4) passed including dependency, isolation, checkpoint, out-of-order completion and provenance checks.
 
-## Initial acceptance criteria for the shared capture architecture
+## Traffic · `0b3f61a`
 
-Use local commit `3b03949` as the behavioral baseline. Preserve CLI arguments, exit codes, YAML, data files, checkpoints and batch publication formats. Historical CARLA 1.0 recordings must remain usable without conversion. Leave simulation, rendering and retry settings unchanged.
+[Preserve](ARCHITECTURE.md#traffic-module-responsibilities) CLI, YAML, spawn order, sensors, format, single clock and disabled occlusion probes. Share CARLA-free, immutable rules for counts, radius, seed and fixed actors across summaries, capture and offline verification. Expose the origin explicitly. Isolate fallback points between plans from the same factory. Separate walker sampling from controller cleanup and arrival.
 
-| Area | Pass criteria |
-| --- | --- |
-| Dependencies | Capture, scheduling and verification are importable from Python. Production modules do not import tests or CLI entry points. Runtime code alone verifies recordings without the test directory, a CARLA server or loaded CARLA bindings. |
-| Sensors and indices | All 15 configured blueprints have matching writers, reading rules and verifiers. Automated checks catch added or missing types. Multi-actor verification streams each master and sensor index once, retaining the independent checkpoint hash precheck and committed prefix semantics. |
-| Capture | Vehicles, roadside units and sensors share the standard batch spawn process. Preserve non-real-time synchronization, rendering waits, cleanup and failure manifests. Run two live RGB and LiDAR captures on CARLA 1.0. Also cover fisheyes, HSS and multi-actor V2X. Check frame IDs, timestamps and decoded counts on every frame. |
-| Scheduling | Serial and parallel modes share plans, state transitions, retries, checkpoint recovery and publication. Test server outages, lock contention, attempt limits, pauses, deduplication after restart and rejection of incorrect provenance or damaged data. Run a short queue on two live instances. Repeating the run must create no new attempts. |
-| Historical data and regression | Pass the existing 305 unit tests and new cases. Run full offline verification on both original 100-job batches, serial and parallel. Compare JSON reports field by field with the baseline. Record coverage and outstanding work. |
+Run the [same two profiles](TRAFFIC_POPULATION.md) on separately started servers. [Both matched](#evidence-5) sampling, speeds, first destinations and every position, with zero clock difference. Random traffic (8721–8732) yielded 21 actors and 84 decodes. Mixed traffic (7497–7504) yielded 18 and 104 including six instance streams. All 401 tests passed. Replay of random, repeated seed, changed seed, mixed and insufficient-capacity archives matched exit codes and JSON bytes.
 
-### Initial results for the shared architecture
+## Shared capture · `3b03949`
 
-We used the CARLA 1.0 Linux release and matching CPython 3.12 wheel. The recordings, logs and reports below remain local. Links are relative to the repository. The data stays outside version control.
+Linux CARLA 1.0 and CPython 3.12. Keep CLI, exits, formats, physics, rendering and retries stable. Runtime modules must import without tests or CLI, and verification must work without CARLA. Check writer, reader and verifier coverage for all 15 blueprints. Precheck checkpoint hashes and stream each committed index once. Keep batch spawning, fixed-step render waits, cleanup and failure records. Both schedulers must share retry, pause, recovery and publication rules, enforcing locks, attempt limits and rejection of corrupt or misattributed data.
 
 | Check | Result |
 | --- | --- |
-| [Unit tests](#evidence-6) | All 328 passed, covering old and new entry points, standalone deployment, frame group streaming, extension timing, configuration-to-writer mappings and interruption boundaries. |
-| [Basic and all-sensor recordings](#evidence-7) | Two basic runs, fisheyes with HSS, an all-sensor vehicle, two vehicles with a roadside unit and CAM between ego vehicles yielded six recordings, 35 groups and 109 observations across 15 blueprints. The world resumed asynchronous operation after each basic run. |
-| [Maps and calibration](#evidence-8) | Checks covered 88 sensor configurations in 13 bundled profiles across four maps. Of 30 fisheye reprojection matches, 20 had errors below 3 px. The median was 1.56 px. |
-| [Moving optical flow](#evidence-9) and [two-light phase changes](#evidence-10) | Scene hooks recorded 23 optical flow frames and 80 frames with two lights. Both had zero maximum time offset. The lights swapped states at frame 41. All 160 exported boxes had the correct class. |
-| [Single instance](#evidence-11) | Eight jobs covered two maps and two weather presets. Job 3 timed out after preserving three groups in a partial recording and retried once. After forced scheduler termination during job 6, recovery reused the original directory. Nine attempts published 80 groups and 160 observations. There were no missed captures, duplicate publications or new recordings on replay. |
-| [Two instances](#evidence-12) | We selected the first two jobs of each combination from the original queue. Each port completed four jobs. All 80 ticks matched the index, and all 160 files had correct provenance. There were no same-port overlaps, mixed frames, missed captures, duplicate publications or new recordings on replay. In a copy, the verifier detected RGB and PLY substitutions from the other instance on the affected frames. |
-| [Historical serial](#evidence-13) and [historical parallel](#evidence-14) | Two batches of 100 jobs each covered 2,000 complete frame groups and 4,000 observations. Each full JSON report matched the output from `3b03949` on the same data byte for byte. |
+| [Units](#evidence-6) | All 328 including 305 existing tests passed. |
+| [Six runs](#evidence-7) | Two RGB/LiDAR runs restored asynchronous stepping. Fisheye/HSS, all-sensor, roadside with two cars and ego CAM completed coverage. Total 35 groups and 109 observations. |
+| [Calibration](#evidence-8) | 13 profiles, four maps, 88 setups. Of 30 fisheye matches, 20 fell below 3 px. Median 1.56 px. |
+| [Flow](#evidence-9) and [lights](#evidence-10) | 23 and 80 frames, zero offset. Two lights swapped at frame 41. All 160 boxes classified correctly. |
+| [Serial](#evidence-11) | Eight jobs, two maps, two weather presets. Job 3 retained three groups on timeout and retried once. Job 6 resumed in place after scheduler termination. Nine attempts published 80 groups and 160 observations. |
+| [Parallel](#evidence-12) | First two jobs per combination, four per port. All 80 ticks and 160 sources matched. No port overlap. Cross-server RGB/PLY swaps detected. Neither queue missed jobs, published duplicates or recaptured on replay. |
+| [Old serial](#evidence-13) and [parallel](#evidence-14) | 100 jobs each, 2,000 groups and 4,000 observations. Byte-identical JSON. |
 
-The first dual-server capture and frame checks passed, but a change to the Traffic Manager port log text caused the independent log audit to fail. We restored the `TM port` field and ran a new batch. The table includes only the final batch that passed the independent audit. Serial settings are recoverable from the first write to the initialization journal. A recorded positive exit code retains its original failure classification after restart. Offline fault injection covered both interruption points.
+The first parallel log audit failed despite valid frames. Results above follow a fresh run with `TM port` restored. Serial recovery accepts the first initialization journal write and preserves positive failure codes. Retain `from data_recorder import DataRecorder`. Replace CLI patching with `command_factory`. Retired `ActorTree.init_legacy` and single-spawn factory methods. [S2 capacity](S2_PARALLEL.md)
 
-Existing CLI options and `from data_recorder import DataRecorder` remain available. We retired the unused `ActorTree.init_legacy` and old factory methods that spawned actors individually. Queue scripts that patched CLI internals can use `command_factory`. This regression did not repeat the two 100-job captures, long Town10HD recordings or a live dual-server outage. See [S2 parallel results](S2_PARALLEL.md) for historical capacity measurements.
+## Repeat
 
-### Repeat the tests
-
-On a dedicated server, run `tests/smoke_recording.py` and `tests/smoke_sensor_profiles.py` following the [basic regression instructions](../TODO.md). For scene hook capture and verification commands, see [moving optical flow](CONTROLLED_MOTION.md) and [two-light phase changes](YOLO_TRAFFIC_LIGHTS.md). Shut down the manually managed server first. The two short batches below manage their own servers and require free ports 3670–3673, 3680–3683 and 8000. Set `original` to an existing local 100-job plan directory.
+On a dedicated server run [basic tests](../TODO.md) (`tests/smoke_recording.py`, `tests/smoke_sensor_profiles.py`), [flow](CONTROLLED_MOTION.md) and [light changes](YOLO_TRAFFIC_LIGHTS.md). Stop that server. Reserve ports 3670–3673, 3680–3683 and 8000 for managed batches. Set `original` to a local 100-job plan.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests
@@ -95,19 +59,27 @@ original=raw_data/audits/s2_parallel_20261218/single/batch
 
 ## Local evidence
 
-Paths are relative to the repository root on the capture machine. Git excludes recordings and generated reports.
+Paths start at `raw_data/audits/` on the capture host. Git excludes data and reports.
 
-- <a name="evidence-1"></a>segment comparison — `raw_data/audits/project_architecture_20261220/report.json`
-- <a name="evidence-2"></a>batch verification — `raw_data/audits/project_architecture_20261220/batch.verify.json`
-- <a name="evidence-3"></a>occlusion checks — `raw_data/audits/project_architecture_20261220/quality/comparison.json`
-- <a name="evidence-4"></a>unit tests — `raw_data/audits/project_architecture_20261220/unit.log`
-- <a name="evidence-5"></a>comparison report — `raw_data/audits/traffic_architecture_20261220/report.json`
-- <a name="evidence-6"></a>Unit tests — `raw_data/audits/architecture_20261218/unit-final.log`
-- <a name="evidence-7"></a>Basic and all-sensor recordings — `raw_data/audits/architecture_20261218/recordings.json`
-- <a name="evidence-8"></a>Maps and calibration — `raw_data/audits/architecture_20261218/real.log`
-- <a name="evidence-9"></a>Moving optical flow — `raw_data/audits/architecture_20261218/hooks/flow/record_2026_1220_1554/motion_flow_acceptance.json`
-- <a name="evidence-10"></a>two-light phase changes — `raw_data/audits/architecture_20261218/hooks/evaluation/acceptance.json`
-- <a name="evidence-11"></a>Single instance — `raw_data/audits/architecture_20261218/serial_final/result.json`
-- <a name="evidence-12"></a>Two instances — `raw_data/audits/architecture_20261218/parallel_final/result.json`
-- <a name="evidence-13"></a>Historical serial — `raw_data/audits/architecture_20261218/single.after.json`
-- <a name="evidence-14"></a>historical parallel — `raw_data/audits/architecture_20261218/parallel.after.json`
+`project_architecture_20261220/`
+
+- <a name="evidence-1"></a>`report.json`
+- <a name="evidence-2"></a>`batch.verify.json`
+- <a name="evidence-3"></a>`quality/comparison.json`
+- <a name="evidence-4"></a>`unit.log`
+
+`traffic_architecture_20261220/`
+
+- <a name="evidence-5"></a>`report.json`
+
+`architecture_20261218/`
+
+- <a name="evidence-6"></a>`unit-final.log`
+- <a name="evidence-7"></a>`recordings.json`
+- <a name="evidence-8"></a>`real.log`
+- <a name="evidence-9"></a>`hooks/flow/record_2026_1220_1554/motion_flow_acceptance.json`
+- <a name="evidence-10"></a>`hooks/evaluation/acceptance.json`
+- <a name="evidence-11"></a>`serial_final/result.json`
+- <a name="evidence-12"></a>`parallel_final/result.json`
+- <a name="evidence-13"></a>`single.after.json`
+- <a name="evidence-14"></a>`parallel.after.json`

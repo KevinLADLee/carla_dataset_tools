@@ -1,22 +1,22 @@
-# Raw sensor data acceptance for CARLA 1.0
+# CARLA 1.0 raw sensor checks
 
 [Chinese version](SENSOR_ACCEPTANCE_CN.md)
 
-The unit under test is a run directory produced by the standard recorder that another researcher can decode offline. The Python 3.12 wheel from the Linux release and the server's actual blueprint library determine the supported version. The local server lists 28 sensor blueprints. The recorder implements 17 of them. The official manual defines the measured quantities, units and encodings. This repository defines the test scenes, tolerances and pass criteria. [Release sensor manual at a fixed commit](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md) · [Official guide to synchronous time](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)
+The recorder supports **17 of 28** Linux blueprints enumerated with the matching Python 3.12 wheel. Use [release units and encodings](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md) and [synchronous time](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/). Thresholds here are project-specific.
 
 <a name="all-sensor-smoke-test"></a>
 
 ## One-second regression for all supported sensors
 
-Run the following command from the repository root after [local setup](../AGENTS.md). The test starts and stops a dedicated CARLA 1.0 Linux server with Epic offscreen rendering, 64 samples per pixel for fisheye cameras and blocking readback. It uses ports 3700–3703 by default. Use `--port` to change the first port.
+After [setup](../AGENTS.md) run from the repository root. The test starts and stops a dedicated Epic offscreen server on ports 3700–3703. Change the base with `--port`.
 
 ```sh
 .venv/bin/python tests/smoke_all_sensors.py
 ```
 
-Each run creates a new `all-sensors-*` directory under `raw_data/` containing `capture.log`, the raw recording directory and `report.json`. The command also writes JSON to standard output. Automation should require exit code 0 and `passed=true` at the top level. Capture or verification failure returns 1. Inspect `error`, `failure_reason` and `last_verified_frame`.
+Look under `raw_data/all-sensors-*` for `capture.log`, the recording and `report.json`. Require exit 0 and `passed=true` on JSON stdout. On exit 1 inspect `error` and, when available, `failure_reason` and `last_verified_frame`.
 
-To specify an output directory and repeat verification offline, use the following commands. Read only trusted local recordings.
+Alternatively use a new output directory and replay offline. Only replay trusted local data. The YAML must match the [fixture](../tests/fixtures/all_sensors.yaml) byte-for-byte. Use `tools/verify_recording.py` for other inputs.
 
 ```sh
 set -e
@@ -25,84 +25,73 @@ out="raw_data/all-sensors-$(date +%Y%m%d-%H%M%S)"
 .venv/bin/python tests/smoke_all_sensors.py --verify-only "$out"/record_* > "$out/replay.json"
 ```
 
-`--output` rejects an existing directory. `--verify-only` runs without a server and requires a byte-for-byte match between the recorded YAML and the [smoke test configuration](../tests/fixtures/all_sensors.yaml) in the repository. Use `tools/verify_recording.py` for other configurations.
+### Pass criteria
 
-### Smoke test pass criteria
+Town02_Opt, ClearNoon, seed 42. Require one complete recording, **20 streams × 20 consecutive frames at 20 Hz = 400 observations**. Before startup check one of each supported type on ego, both radios on the peer, custom radio on the roadside unit and a decoder per type.
 
-- Use Town02_Opt, ClearNoon and seed 42. Two vehicles and a roadside unit share a 20 Hz world clock for 20 consecutive frames. The ego vehicle carries all 17 registered sensor types. The other vehicle carries both radio types and the roadside unit carries a custom radio. This yields 20 streams and 400 observations. The test fails before launch if a newly registered type is missing, the ego vehicle carries duplicate sensors of one type or a decoder is missing.
-- The recorder must exit successfully, the new directory must contain exactly one recording and the manifest must report `complete`. The standard verifier checks the request SHA-256, manifest, world snapshots, poses, calibration and indices as it decodes each frame. Each stream must contain 20 observations with timestamps aligned to within 1 µs. Missing files, corruption or an index that points to the wrong frame fail the test.
-- Check each frame for grayscale variation in both pinhole and fisheye RGB, variation in depth, and a mix of semantic classes and instance codes. All three LiDAR types must produce points in every frame. At least one optical flow frame must have a normalized component with absolute value above `1e-5`. The run must include DVS events and radar detections. IMU and GNSS values must be valid in every frame. At least one sample must have a nonzero acceleration component and at least one must have a nonzero latitude or longitude component.
-- Check calibration and measured extrinsics for the [three co-located ray-traced streams](RT_LENS.md) on every frame. The distance miss mask and instance sky mask must agree on at least 99.9% of pixels. Among valid hits, each frame must show variation in RGB grayscale, distance in meters, semantic classes and instance keys.
-- Each vehicle must receive CAM messages from its sole peer in at least two frames. Each custom V2X receiver must receive messages from both other stations. Check station IDs, names in message bodies and roles. Obtain the virtual roadside unit's station ID from its radio metadata. A frame may contain no messages. Count packets and files separately.
-
-### Reading the report
-
-`rt_lens` summarizes the frame and pixel counts, sky mask mismatches and maximum pose difference for the co-located cameras. See the [live results and fault injection for 17 sensor types](RT_LENS.md#automated-regression).
-
-`coverage` lists registered and passing type counts, failed types and unverified types. Look up a stream such as `streams["ego/hss"]` for its observation count, active frame count and maximum pose timestamp offset from the master clock. Interpret `total` according to `unit`, which can count points, events, detections, messages or active frames. Radio entries also list `messages_from`. If general verification fails, pending content checks remain `unverified`. A content failure in one stream does not stop the remaining checks. A sensor type passes only if all its receivers pass.
-
-`unregistered_1_0` lists blueprints from the Linux release inventory below that the recorder has yet to support. The pass rate excludes them. The smoke test checks synchronized multi-sensor capture and basic signals. Controlled scenes test physical accuracy and communication limits. Long recordings test sustained stability.
-
-## Offscreen rendering and synchronized timestamps
-
-The default profile sets `frame_step=1`. The world and Traffic Manager run synchronously with a fixed step of `fixed_delta_seconds`. Before saving, the recorder compares the absolute frame ID returned by `world.tick()` with the snapshot frame ID. It then checks the native `frame` and `timestamp` of periodic sensors against the snapshot with a time tolerance of 1 µs. The recorder requests the next tick only after writing every expected observation. Rendering and periodic callbacks each have a 120-second wall-clock timeout. Explicitly subsampled profiles use their configured save interval for verification. The recorder preserves individual nanosecond event times inside DVS packets and generation times inside CAM messages. [Official synchronization guide](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/)
-
-Production scenes use Epic offscreen rendering. The `sensor.camera.rt_lens` fisheye defaults to 64 samples per pixel, with denoising enabled on moving platforms and the AutomotiveHDR profile. Custom YAML can override these attributes. The server must allow at least 64 path tracing samples per frame and set `carla.RTLens.SyncModeBlockingReadback` to 1. The paired HSS scans a 120° field of view at 0.1° angular spacing. Check lens reprojection and point clouds frame by frame. Validate measurement and class images in their native encodings. [Server startup commands](../AGENTS.md) · [Official ray-traced lens attributes](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera)
-
-Synchronous capture requires `synchronous_mode: true`. For slower periodic sensors, `sensor_tick` must be an integer multiple of the world step, and that integer must divide `frame_step` evenly. The recorder uses warm-up callbacks to identify the first common sampling frame, discarding warm-up and unselected frames. If the streams have no common sampling phase or a callback queue overflows, the recorder fails and retains the reason. V2X is event-driven and does not participate in periodic phase alignment. [Mixed-rate reruns and limitations](CARLA_1_0_REVIEW.md)
-
-## The 17 supported sensor types
-
-| Responsibility and entry point | Data requirements |
+| Window | Required signals |
 | --- | --- |
-| Cameras, 9 types | Pinhole RGB, ray-traced fisheye RGB, ray-traced distance, ray-traced instance, depth, semantic segmentation, instance segmentation, optical flow and DVS. Each entry specifies raw channels, calibration, positive and negative cases, and physical references. [Camera acceptance criteria](SENSOR_CAMERAS.md) |
-| Point clouds, navigation and communications, 8 types | Rotating, semantic and hybrid solid-state LiDAR, radar, IMU, GNSS, CAM and custom V2X. Each entry specifies field types, units, allowed empty observations and scene criteria. [Non-camera acceptance criteria](SENSOR_LIDAR_NAV_V2X.md) |
-| Capture and integration | Verify YAML, run outcomes and complete frame groups from the archived configuration down to the actual bytes. The live checks cover 13 profiles and four short runs. Additional cases cover mixed rates, static physical references and a 200-frame rainy night in Town12. [All-sensor capture](../tests/smoke_sensor_profiles.py) · [Mixed rates](../tests/smoke_multirate.py) · [Physical references](../tests/smoke_sensor_reference.py) · [Offline verification library](../core/verification/) · [Integration test](../tests/validate_sensor_recording.py) |
+| Every frame | Nonempty rotating, semantic and HSS LiDAR. Variation in pinhole grayscale, depth, class and instance codes. |
+| [RT triplet](RT_LENS.md) per frame | Match calibration and measured poses. Require ≥99.9% agreement between misses and sky. Within hits, grayscale, range, class and instance must each vary. |
+| Whole run | At least one normalized flow component of magnitude >1e-5, DVS event, radar detection, nonzero acceleration component and nonzero latitude or longitude. Check IMU/GNSS validity every frame. |
+| Radio | Each car receives CAM from its sole peer on ≥2 frames. Each custom receiver hears both other senders. Check station, name and role. The roadside station ID comes from radio metadata. Single frames may be quiet. |
 
-### Common pass criteria
+### Read the report
 
-1. One client advances the synchronous world on a dedicated server using a fixed step. Before writing, compare each native frame ID and timestamp with the corresponding snapshot. For callback sensors, use the world pose attached to the measurement. A complete run must record version 1.0 for both client and server, archive the original or effective configuration and retain the SHA-256, success status and requested and actual vehicle counts. The number of vehicles must meet the explicit YAML request.
-2. For N world steps, save every k steps starting at the first step. The expected number of complete groups is ⌈N/k⌉. Absolute frame IDs in the master index must increase by k, and each simulation time interval must equal k times the fixed step to within 10 µs. Vehicle records, sensor indices and poses must be within 1 µs of the master clock. The last complete frame and per-stream counts must match the files on disk. At 20 Hz, 200 steps span 10 seconds of simulation. The first and last samples should be 9.95 seconds apart.
-3. Locate observations by parent actor and sensor name. Check the blueprint, explicit attributes and finite pose values. Decode every indexed file or the row for the absolute frame in an aggregate table. Raw semantic and optical flow files must also decode. Where fields expose a mismatch, the checks must reject renamed files from other frames, frame shifts, truncation and conflicts between metadata and content. Static scenes may generate identical pixels across frames. Filenames and content alone cannot establish callback timing, so check native measurement frame IDs during capture as well.
-4. Count events separately from frame groups. A stationary DVS or V2X setup with no receiver may be silent. Exercise the data path with a positive trigger case. In strict synchronous mode, a missing DVS callback for an entire frame causes a timeout and leaves partial results. A received packet with zero events can be saved as a zero-row array. S1 covers long-term aggregation of asynchronous events. In the two-vehicle CAM case, each receiver must identify its sole peer and receive messages in at least two frames. Retain separate evidence for formulas, ranges, same-frame associations and reference scenes. Moving, stimulus and fault cases that await execution in the detailed tables remain pending.
+- `rt_lens` counts frames, pixels and sky discrepancies and reports maximum pose differences. [Results and injected faults](RT_LENS.md#automated-regression)
+- `coverage` counts types. General verification failures leave content `unverified`. A stream failure allows other checks to continue. A type passes only if all receivers pass. `unregistered_1_0` lists exclusions.
+- `streams["ego/hss"]` gives observations, active frames and maximum clock offset. Check `unit` before interpreting `total`. Radio `messages_from` counts senders' messages separately.
 
-## Local test results
+## Recording contract
 
-The test machine ran matching 1.0 client and server builds on Linux with an RTX 4090 and offscreen rendering. The following directories are under the project's `raw_data/` directory. Raw recordings remain on the development machine. The archived YAML can regenerate the runs for independent verification on another instance.
+1. Give one client exclusive [clock control](https://carla-ue5.readthedocs.io/en/latest/core_synchrony/). Synchronize Traffic Manager with `synchronous_mode: true`. Match `world.tick()`, snapshot and native frame before saving. Use measured poses and finish writes before advancing. Rendering and periodic callbacks each time out after 120 s wall time.
+2. [Start](../AGENTS.md) Epic offscreen with a path-tracing cap ≥64 and `carla.RTLens.SyncModeBlockingReadback=1`. Default [RT RGB](https://github.com/carla-simulator/carla/blob/3ea166118d2c3c094b13b15c5b7a66a9a279998d/Docs/ref_sensors.md#ray-traced-lens-camera) uses 64 spp, denoising and AutomotiveHDR unless YAML overrides these. Paired HSS scans 120° at 0.1° spacing.
+3. For [slower periodic streams](CARLA_1_0_REVIEW.md), `sensor_tick / fixed_delta_seconds` must be an integer divisor of `frame_step` k (default 1). Find a common phase during warmup. Ignore warmup and skipped frames. No common phase or queue overflow fails capture. Exclude V2X from phase matching.
+4. For N world steps, save ⌈N/k⌉ groups starting at step zero. Require master frame stride k and elapsed time k steps ±10 µs. Match vehicle, sensor and pose times to master within 1 µs. At 20 Hz, 200 ticks cover 10 s, spanning 9.95 s between samples at k=1.
+5. Verify both versions 1.0, archived request and SHA-256, completion, requested versus actual vehicle counts, final frame and stream totals. Require explicit YAML counts. Decode every indexed file and table row by actor, sensor and frame including raw semantics and flow. Check attributes, finite poses and consistency. Identical static pixels alone cannot prove timing.
+6. Count events separately. Preserve DVS nanoseconds and CAM generation times. Empty DVS callbacks can produce zero rows. Missing callbacks in strict sync time out with partial data. Verify physical accuracy, radio limits and endurance separately.
 
-| Scene | Evidence and results |
+## Supported types and tests
+
+- [9 cameras](SENSOR_CAMERAS.md) cover pinhole and fisheye RGB, RT distance and instance, depth, semantics, instance, flow and DVS.
+- [8 other types](SENSOR_LIDAR_NAV_V2X.md) cover rotating, semantic and HSS LiDAR, radar, IMU, GNSS, CAM and custom V2X.
+- [13 configurations and 4 captures](../tests/smoke_sensor_profiles.py) · [Mixed rates](../tests/smoke_multirate.py) · [Reference](../tests/smoke_sensor_reference.py) · [Verifier](../core/verification/) · [Integration](../tests/validate_sensor_recording.py)
+
+## Local results
+
+Linux RTX 4090 runs under `raw_data/record_2026_1130_`. Counts below describe these historical tests.
+
+| Suffix | Evidence |
 | --- | --- |
-| Town12, HardRainNight, 20 Hz | `record_2026_1130_2250` captured 1 ego vehicle and 5 background vehicles. All 400 files from 200 consecutive frame groups decoded. The initial large-map loading timeout remains in `record_2026_1130_2249`. |
-| Modalities, calibration and radio | `record_2026_1130_2253` and the directories with suffixes `_1`, `_2` and `_3` yielded 97 sensor frame records across 15 blueprints. Of 30 matched fisheye feature pairs, 19 had errors <3 px and the median was 1.15 px. Each vehicle received 13 CAM messages from its peer. All 175 static-target radar returns met the velocity tolerance. |
-| Town01_Opt, fixed 6 m rig | `record_2026_1130_2256` recorded 9 streams × 6 frames for 54 observations. In each of the last three frames, the median depth error was 0.315 mm and road class agreement was 100%. Each HSS frame contained 2044 points in the reference road region, with P95 absolute elevation error <0.001 mm. These errors measure agreement between independent data interfaces within the same simulation. [Reference scene details](SENSOR_CAMERAS.md) |
+| `2250` | Town12 HardRainNight, 20 Hz. One ego, five background cars, 200 groups, 400 files. `2249` timed out loading the map. |
+| `2253`, `_1`–`_3` | 15 types, 97 observations. Fisheye 19/30 under 3 px, median 1.15 px. Each car received 13 CAMs. All 175 static radar returns passed. |
+| `2256` | [Town01_Opt 6 m rig](SENSOR_CAMERAS.md), nine streams × six frames. Last three depth medians 0.315 mm, road 100%, HSS 2,044 ROI points per frame, elevation P95 <0.001 mm. |
+| `2304`, `_1`–`_3` | Clock, optical axes and radio wait fixes passed 15 types, 97 observations and 117 offline tests. Fisheye median 1.46 px. CAM active on 15 frames per car. |
+| `2335_1` | Town01_Opt Epic, 64 spp, frames 1377991–1378090. All 100 PNG/PLY pairs synchronized over 4.95 s, 46,461–50,522 points each. Tick plus save median 131 ms, all >50 ms. Fisheye 25/32 under 3 px, median 1.06 px. Pausing 0.10 s left the clock unchanged. |
 
-The final writers check native measurement clocks, convert measured camera poses to optical coordinates and wait for radio callbacks. A full rerun of the four captures (`record_2026_1130_2304` and `_1` through `_3`) again passed all 15 types and 97 observations. The median fisheye reprojection error was 1.46 px. Both CAM receivers recorded 15 nonempty frames each. All 117 offline regression tests passed.
+[Motion and brightness](CONTROLLED_MOTION.md) · [Colors, planes, occlusion and radio range](CONTROLLED_TARGETS.md)
 
-On 2026-11-30, after switching to Epic offscreen rendering and 64 samples per pixel, we recorded 100 consecutive 0.05-second simulation steps on `Town01_Opt`. All 100 fisheye PNGs and 100 HSS PLYs in `raw_data/record_2026_1130_2335_1` decoded. The maximum native timestamp offset from the master index was 0 seconds for both streams. Absolute frames 1377991–1378090 covered 4.95 seconds between the first and last samples, with 46461–50522 points per frame. The median combined wall time for a tick and a disk write was 131 ms. All 100 frames took longer than the 50 ms simulation step. An independent comparison with the same settings yielded 32 valid feature matches, 25 with reprojection error below 3 px. The median was 1.06 px. After one tick returned, we waited for both images and then paused for an additional 0.10 seconds. The world frame ID and simulation time stayed unchanged throughout.
+## 11 unregistered blueprints
 
-Controlled runs also covered moving optical flow, DVS light transitions, moving radar targets, an RGB color chart, depth at two distances, occlusion between two vehicles of the same class and V2X range. [Motion and light transitions](CONTROLLED_MOTION.md) · [Colors, planes, instances and radio range](CONTROLLED_TARGETS.md)
+Require CLI capture, offline decoding, controlled tests and negative cases before registration. Prefix the names below with `sensor.`.
 
-## Requirements for the remaining 11 local blueprints
-
-The following items await implementation. Before adding a writer to the supported list, verify it through the standard CLI, offline decoding, controlled scenes and negative regression tests. These thresholds apply to the project's initial controlled scenes.
-
-| Full blueprint ID | Minimum live scene and criteria |
+| Blueprint | Proposed checks |
 | --- | --- |
-| `sensor.camera.normals` | Save raw BGRA. Look down at a known horizontal road surface and decode the RGB components using 2v/255−1. In the central 9×9 pixels, the median normal magnitude must be within 0.03 of 1 and the median vertical component must exceed 0.95. [Normals](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#normals-camera) |
-| `sensor.camera.rgb_fisheye` | Save raw pixels and rasterized lens parameters. Compare co-located cameras with a fixed Kannala–Brandt model. Require at least 12 feature pairs with reprojection error <3 px and a median match error <3 px. Check the dominant channel separately for red, green and blue targets. Linux raster samples at Low quality showed color and texture artifacts. Repeat the test with the intended render settings. [Fisheye cameras](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.camera.depth_fisheye` | Decode lossless raw RGB24 into meters. At the optical center, compare against a known plane and ray-cast distance. Require median error ≤0.15 m. Repeat ray and plane comparisons at two off-axis angles. Record the observed depth convention, projection and validity mask. [Fisheye cameras](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.camera.semantic_segmentation_fisheye` | Save raw class IDs. Compare with the instance channel at the same pose and lens settings. In road and vehicle regions away from contours, ≥99% of pixels must match the known class for each region. [Fisheye cameras](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.camera.instance_segmentation_fisheye` | Select one interior region per vehicle in a frame containing two vehicles of the same class. Require ≥99% of each region to share one instance code. The vehicles must have different codes and retain their associations over three stationary frames. Test known bytes to confirm that G is the low byte and B the high byte. [Fisheye cameras](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) |
-| `sensor.other.collision` | In one simulation, park in isolation and then make low-speed contact with a known fixed obstacle. Expect zero events while parked. Contact must return both actor identities, the absolute frame and a finite impulse with positive magnitude (N·s). Retain separate collisions with multiple objects in one frame. Replay a pair of events to check for overwrites. [Collision](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#collision-detector) |
-| `sensor.other.lane_invasion` | Follow a lane and then cross a known lane marking. Require zero events in the first segment and at least one during the crossing. Match the marking type to OpenDRIVE for the road segment and retain all markings in each event. [Lane invasion](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#lane-invasion-detector) |
-| `sensor.other.obstacle` | Set a finite detection range and known radius. Test the same stationary target inside and outside the range. An in-range event must identify the target and report distance in meters within 0.2 m of the true distance along the path to the target surface. Require zero events outside the range and on an empty road. [Obstacle detection](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#obstacle-detector) |
-| `sensor.other.autoware_gnss` | Record three noise-free frames alongside a standard GNSS sensor at the same pose. Compare against the map projection. Latitude and longitude errors must be ≤10⁻⁶ degrees and elevation error ≤0.10 m. Check the Python output in geographic coordinates. The ROS 2 MGRS topic is a separate interface. [Autoware GNSS](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#autoware-gnss-sensor) |
-| `sensor.other.vehicle_status` | Python callbacks expose only frame, time and transform. Check mount geometry and clocks over three frames. For vehicle motion and control values, compare `carla.Vehicle` with the existing `vehicle_status.csv` at the same frame. If the six ROS 2 report types are integrated separately, check the message type, timestamp and fields of each. [Vehicle status](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#vehicle-status-sensor) |
-| `sensor.other.rss` | The local server lists the blueprint, but the bundled wheel does not export `RssSensor` or `RssResponse`. First obtain a valid, decodable response from matching client and server versions. Then compare an empty road with a nearby slow lead vehicle to verify that constraints change with risk. Save response validity, frame IDs and applied constraints. This capability is unavailable with the current release combination. |
+| [camera.normals](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#normals-camera) | Raw BGRA. On a horizontal road decode RGB as 2v/255−1. Central 9×9 median norm 1±0.03, vertical median >0.95. |
+| [camera.rgb_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | Preserve pixels and calibration. Co-located Kannala–Brandt needs ≥12 matches under 3 px and median <3 px. Check primary patches after Low texture/color anomalies. |
+| [camera.depth_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | Decode raw RGB24. Central plane median error ≤0.15 m against rays. Check two off-axis angles, depth convention, projection and mask. |
+| [camera.semantic_segmentation_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | Compare raw labels to paired instance images. Road and car interiors each ≥99% correct. |
+| [camera.instance_segmentation_fisheye](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#fisheye-cameras) | Two same-class cars, distinct codes stable over three static frames, ≥99% purity each. Test low G, high B. |
+| [other.collision](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#collision-detector) | No isolated events. Slow contact must yield both IDs, frame and finite nonzero impulse (N·s). Replay two hits in one frame without loss. |
+| [other.lane_invasion](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#lane-invasion-detector) | No in-lane events. Require ≥1 crossing event, recording all markings against OpenDRIVE. |
+| [other.obstacle](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#obstacle-detector) | Known radius and range. Match target and surface distance within 0.2 m. No events out of range or on empty roads. |
+| [other.autoware_gnss](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#autoware-gnss-sensor) | Three noiseless paired GNSS frames. Map errors ≤1e-6° and ≤0.10 m. Check ROS 2 MGRS separately. |
+| [other.vehicle_status](https://carla-ue5.readthedocs.io/en/latest/ref_sensors/#vehicle-status-sensor) | Python only reports frame, time and transform. Verify three frames. Match motion/control via `carla.Vehicle` and `vehicle_status.csv`. Check six ROS 2 reports separately. |
+| `other.rss` | Unavailable. Wheel lacks `RssSensor` and `RssResponse`. Require valid decoded responses and compare per-frame constraints on clear roads and behind a nearby slow car. |
 
-## Rerun locally
+## Rerun
 
-Start a dedicated CARLA 1.0 rendering server and run the commands in sequence on its port. The last command also works offline. Substitute the actual recording directory. On corruption it returns a nonzero exit code and identifies the file or sensor, frame and cause.
+Run sequentially on a dedicated server. Replace the recording path for the final offline command. Corruption returns nonzero with frame, sensor or file and cause.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests
